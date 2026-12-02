@@ -199,7 +199,7 @@ object Tests extends Suite(m"Fury tests"):
       test(m"an error is printed with its label"):
         BuildError(BuildError.Reason.Extract).labelled.text
 
-      . assert(_ == t"[↯/f.33.11.8] build file: an extract needs three values")
+      . assert(_ == t"↯/f.33.11.8 build file: an extract needs three values")
 
       test(m"a rejected value's diagnostic carries the code of Fury's validator"):
         val tel = misapplied.read[Tel]
