@@ -38,6 +38,7 @@ import codepages.utf8Codepage
 import errorDiagnostics.emptyDiagnostics
 import parsing.trackPositions
 import proscenium.List
+import sortingAlgorithms.timsort
 import pyrocosm.Resources
 import strategies.throwUnsafely
 
@@ -91,52 +92,55 @@ object Tests extends Suite(m"Fury tests"):
   // hold a record of their own. What a scalar must look like, which fields are required and
   // which are flags are the written schema's alone to say, and are not compared.
   private def differences(derived: Tels, written: Tels): List[Text] =
-    type Texts = scala.List[Text]
-    var seen: scala.collection.immutable.Set[(Text, Text)] = scala.collection.immutable.Set()
+    var seen: List[(Text, Text)] = Nil
 
-    def struct(schema: Tels, fieldType: Tels.Type): Option[(Text, Tels.Struct)] = fieldType match
-      case struct: Tels.Struct =>
-        Some((t"", struct))
+    def struct(schema: Tels, fieldType: Tels.Type): Optional[(Text, Tels.Struct)] =
+      fieldType match
+        case struct: Tels.Struct =>
+          (t"", struct)
 
-      case Tels.Reference(name) =>
-        schema.records.to[List].stdlib.find(_.name == name).map: record =>
-          (name, Tels.Struct(record.members, record.validators))
+        case Tels.Reference(name) =>
+          schema.records.to[List].seek(_.name == name).let: record =>
+            (name, Tels.Struct(record.members, record.validators))
 
-      case _ =>
-        None
+        case _ =>
+          Unset
 
-    def fields(struct: Tels.Struct): scala.List[Tels.Field] =
-      struct.members.to[List].stdlib.collect { case field: Tels.Field => field }
+    def fields(struct: Tels.Struct): List[Tels.Field] =
+      struct.members.to[List].sweep { case field: Tels.Field => field }
 
-    def compare(path: Text, left: Tels.Struct, right: Tels.Struct): Texts =
+    def compare(path: Text, left: Tels.Struct, right: Tels.Struct): List[Text] =
       val model = fields(left)
       val schema = fields(right)
-      val modelKeywords: Text = model.map(_.keyword.s).mkString(" ").tt
-      val schemaKeywords: Text = schema.map(_.keyword.s).mkString(" ").tt
+      val modelKeywords: Text = model.map(_.keyword).join(t" ")
+      val schemaKeywords: Text = schema.map(_.keyword).join(t" ")
 
       if modelKeywords != schemaKeywords
-      then scala.List(t"$path: the model has $modelKeywords, the schema $schemaKeywords")
-      else model.zip(schema).flatMap: (model, schema) =>
+      then List(t"$path: the model has $modelKeywords, the schema $schemaKeywords")
+      else model.zip(schema).bind: (model, schema) =>
         val here = t"$path/${model.keyword}"
 
-        val repeats: Texts =
+        val repeats: List[Text] =
           if (model.repeatable == Tels.Polarity.Loose) == (schema.repeatable == Tels.Polarity.Loose)
-          then scala.Nil
-          else scala.List(t"$here: repeatable in one alone")
+          then Nil
+          else List(t"$here: repeatable in one alone")
 
-        val nested: Texts =
-          (struct(derived, model.fieldType), struct(written, schema.fieldType)) match
-            case (Some((left, modelStruct)), Some((right, schemaStruct))) =>
-              if left != t"" && seen.contains((left, right)) then scala.Nil else
-                seen = seen + ((left, right))
-                compare(here, modelStruct, schemaStruct)
+        val modelStruct = struct(derived, model.fieldType)
+        val schemaStruct = struct(written, schema.fieldType)
 
-            case (None, None) => scala.Nil
-            case _            => scala.List(t"$here: a record in one alone")
+        val alone: List[Text] = List(t"$here: a record in one alone")
 
-        repeats ++ nested
+        val nested: List[Text] =
+          modelStruct.lay(if schemaStruct.absent then Nil else alone):
+            (left, modelStruct) =>
+              schemaStruct.lay(alone): (right, schemaStruct) =>
+                if left != t"" && seen.exists(_ == (left, right)) then Nil else
+                  seen = (left, right) :: seen
+                  compare(here, modelStruct, schemaStruct)
 
-    List.from(compare(t"", derived.document, written.document))
+        repeats + nested
+
+    compare(t"", derived.document, written.document)
 
   private def document(name: Text): Tel =
     Resources.text(t"specimens/$name").or(abort(SchemaError(SchemaError.Reason.Absent(name))))
@@ -254,12 +258,12 @@ object Tests extends Suite(m"Fury tests"):
     broad.sub(passage, replacement)
 
   // What the lint finds in a build file, as each finding's code and place.
-  private def found(source: Text): scala.List[(Text, Text)] =
-    Buildfile.examine(source, t"build.tel").findings.stdlib.map: finding =>
+  private def found(source: Text): List[(Text, Text)] =
+    Buildfile.examine(source, t"build.tel").findings.map: finding =>
       (finding.code.let(_.text).or(t""), finding.location.let(_.text).or(t""))
 
-  private def tones(source: Text): scala.List[pyrocosm.Tone] =
-    Buildfile.examine(source, t"build.tel").findings.stdlib.map(_.tone)
+  private def tones(source: Text): List[pyrocosm.Tone] =
+    Buildfile.examine(source, t"build.tel").findings.map(_.tone)
 
   // A toolchain reference may not be capitalized.
   private val misapplied: Text = List(
@@ -284,26 +288,26 @@ object Tests extends Suite(m"Fury tests"):
       test(m"build.tel validates against build.schema.tel"):
         Buildfile.invalidities(document(t"build.tel"), Schemas.build)
 
-      . assert(_.isEmpty)
+      . assert(_.nil)
 
       test(m"local.tel validates against local.schema.tel"):
         Buildfile.invalidities(document(t"local.tel"), Schemas.load(t"local.schema.tel"))
 
-      . assert(_.isEmpty)
+      . assert(_.nil)
 
       test(m"scalac.tool.tel validates against tool.schema.tel"):
         Buildfile.invalidities(document(t"scalac.tool.tel"), Schemas.load(t"tool.schema.tel"))
 
-      . assert(_.isEmpty)
+      . assert(_.nil)
 
     suite(m"The build schema's lineage"):
       test(m"the specimen build file names the schema fury reads"):
-        specimen(t"build.tel").cut(t"\n").stdlib.head
+        specimen(t"build.tel").cut(t"\n").head
 
       . assert(_ == t"tel 1.0 ${Schemas.signature}")
 
       test(m"at least one schema has been published"):
-        Schemas.published.stdlib.length
+        Schemas.published.count(_ => true)
 
       . assert(_ >= 1)
 
@@ -368,7 +372,7 @@ object Tests extends Suite(m"Fury tests"):
 
       test(m"what such a file says is still held to the schema it names"):
         val source = t"tel 1.0 ${Schemas.signature(richer)}\n\nproject lira\n  license MIT\n"
-        Buildfile.parse(source, t"build.tel", Schemas.build, List(richer))(1).stdlib.length
+        Buildfile.parse(source, t"build.tel", Schemas.build, List(richer))(1).count(_ => true)
 
       . assert(_ == 1)
 
@@ -386,96 +390,92 @@ object Tests extends Suite(m"Fury tests"):
 
     suite(m"The model"):
       test(m"the specimen build file decodes to its ten modules"):
-        decoded(document(t"build.tel")).project.stdlib.map(_.module.stdlib.length)
+        decoded(document(t"build.tel")).project.map(_.module.count(_ => true))
 
-      . assert(_ == scala.List(10))
+      . assert(_ == List(10))
 
       test(m"a module's own tool block is a delta, with what it adds and what it takes away"):
         val build = decoded(document(t"build.tel"))
-        val module = build.project.stdlib.flatMap(_.module.stdlib).find(_.name == t"fork-test")
+        val module = build.project.bind(_.module).seek(_.name == t"fork-test")
 
-        module.map(_.tool.stdlib).getOrElse(scala.Nil).map: tool =>
-          (tool.name, tool.unflag.stdlib, tool.set.stdlib.map { setting => setting.key })
+        module.lay(List[Model.Tool]())(_.tool).map: tool =>
+          (tool.name, tool.unflag, tool.set.map { setting => setting.key })
 
-      . assert(_ == scala.List((t"scalac", scala.List(t"experimental"), scala.List(t"encoding"))))
+      . assert(_ == List((t"scalac", List(t"experimental"), List(t"encoding"))))
 
       test(m"a dependency may be provided, and is otherwise not"):
         val build = decoded(document(t"build.tel"))
-        val core = build.project.stdlib.flatMap(_.module.stdlib).find(_.name == t"core")
+        val core = build.project.bind(_.module).seek(_.name == t"core")
 
-        core.map(_.include.stdlib).getOrElse(scala.Nil).filter(_.provided).map(_.module)
+        core.lay(List[Model.Include]())(_.include).filter(_.provided).map(_.module)
 
-      . assert(_ == scala.List(t"soundness.dev/compiler-api"))
+      . assert(_ == List(t"soundness.dev/compiler-api"))
 
       test(m"a constituent built by the build names its module, and has its own settings"):
         val build = decoded(document(t"build.tel"))
 
-        for
-          toolchain <- build.toolchain.stdlib
-          child     <- toolchain.toolchain.stdlib
-          tool      <- child.tool.stdlib
-          edge      <- tool.edge.stdlib
-          component <- edge.component.stdlib
-        yield (component.name, component.module.or(t""), component.set.stdlib.map(_.value))
+        build.toolchain.bind(_.toolchain).bind(_.tool).bind(_.edge).bind(_.component).map:
+          component => (component.name, component.module.or(t""), component.set.map(_.value))
 
-      . assert(_ == scala.List((t"style", t"example/style", scala.List(t"100"))))
+      . assert(_ == List((t"style", t"example/style", List(t"100"))))
 
       test(m"artifact names, types and filenames are read positionally"):
         val build = decoded(document(t"build.tel"))
-        val app = build.project.stdlib.flatMap(_.module.stdlib).find(_.name == t"app")
+        val app = build.project.bind(_.module).seek(_.name == t"app")
 
-        app.map: module =>
-          module.artifact.stdlib.map: artifact =>
+        app.lay(List[(Text, Text, Optional[Text])]()): module =>
+          module.artifact.map: artifact =>
             (artifact.name, artifact.`type`, artifact.filename)
 
       . assert:
-          _ == Some(scala.List(
+          _ == List[(Text, Text, Optional[Text])](
             (t"linux-x86", t"native-exe/x86_64-linux-gnu", t"example"),
             (t"linux-arm", t"native-exe/aarch64-linux-gnu", t"example"),
             (t"windows-x86", t"native-exe/x86_64-windows-msvc", t"example.exe"),
-            (t"macos-arm", t"native-exe/aarch64-apple-darwin", t"example")))
+            (t"macos-arm", t"native-exe/aarch64-apple-darwin", t"example"))
 
       test(m"a declared argument is read with its default"):
         val build = decoded(document(t"build.tel"))
-        val command = build.command.stdlib.find(_.name == t"test")
-        command.map(_.arg.stdlib.map(declared))
+        val command = build.command.seek(_.name == t"test")
+        command.lay(List[(Text, Optional[Text])]())(_.arg.map(declared))
 
-      . assert(_ == Some(scala.List((t"only", t"*"))))
+      . assert(_ == List[(Text, Optional[Text])]((t"only", t"*")))
 
     suite(m"The lint"):
       test(m"a small build validates and lints clean"):
         val tel = milestone.read[Tel]
         val violations = Buildfile.invalidities(tel, Schemas.build)
-        (violations.isEmpty, Lint(decoded(tel)).stdlib.map(_.message))
+        (violations.nil, Lint(decoded(tel)).map(_.message))
 
-      . assert(_ == (true, scala.Nil))
+      . assert(_ == (true, Nil))
 
       test(m"a build of many universes, toolchains and artifacts lints clean"):
         found(broad)
 
-      . assert(_ == scala.Nil)
+      . assert(_ == Nil)
 
       test(m"the specimen build file invents a flag and two settings, and nothing else is found"):
         found(specimen(t"build.tel")).map(_(0))
 
-      . assert(_ == scala.List(t"↯/f.35.6.6", t"↯/f.35.6.4", t"↯/f.35.6.6"))
+      . assert(_ == List(t"↯/f.35.6.6", t"↯/f.35.6.4", t"↯/f.35.6.6"))
 
       test(m"a finding is a diagnostic at its line, from the keyword to the end of its atoms"):
         val source = changed(t"      flag cc-new", t"      flag cc-newer")
         val examined = Buildfile.examine(source, t"build.tel")
 
-        examined.findings.stdlib.map: finding =>
-          val notes = finding.excerpt.stdlib.collect:
-            case code: pyrocosm.Block.Code => code.notes.stdlib.map { note => (note.start, note.end) }
+        examined.findings.map: finding =>
+          val notes = finding.excerpt.bind:
+            case code: pyrocosm.Block.Code => code.notes.map { note => (note.start, note.end) }
+            case _                         => Nil
 
-          (finding.tone, finding.location.let(_.text).or(t""), message(finding), notes.flatten)
+          (finding.tone, finding.location.let(_.text).or(t""), message(finding), notes)
 
       . assert:
-          _ == scala.List:
+          _ == List:
             ( pyrocosm.Tone.Failure,
               t"build.tel:68:7",
               t"project example: module test: tool scalac: flag cc-newer: scalac has no such flag",
-              scala.List((6, 19)) )
+              List((6, 19)) )
 
       test(m"a flag, a setting or an edge which a built-in tool does not have is an error"):
         val flag = found(changed(t"      flag cc-new", t"      flag hasty"))
@@ -484,14 +484,14 @@ object Tests extends Suite(m"Fury tests"):
         (flag, setting, edge)
 
       . assert:
-          _ == ( scala.List((t"↯/f.35.6.4", t"build.tel:68:7")),
-                 scala.List((t"↯/f.35.6.6", t"build.tel:17:5")),
-                 scala.List((t"↯/f.35.6.8", t"build.tel:19:5")) )
+          _ == ( List((t"↯/f.35.6.4", t"build.tel:68:7")),
+                 List((t"↯/f.35.6.6", t"build.tel:17:5")),
+                 List((t"↯/f.35.6.8", t"build.tel:19:5")) )
 
       test(m"a tool which is neither built in nor given by a module is an error"):
         found(changed(t"  tool entities example.com/entities", t"  tool entities"))
 
-      . assert(_ == scala.List((t"↯/f.35.6.1", t"build.tel:22:3")))
+      . assert(_ == List((t"↯/f.35.6.1", t"build.tel:22:3")))
 
       test(m"an unflag of a flag which is not set is a warning, and in a root toolchain too"):
         val unset = changed(t"      unflag experimental", t"      unflag cc-new")
@@ -499,23 +499,23 @@ object Tests extends Suite(m"Fury tests"):
         (tones(unset), found(unset), found(root).map(_(0)))
 
       . assert:
-          _ == ( scala.List(pyrocosm.Tone.Warning),
-                 scala.List((t"↯/f.35.6.10", t"build.tel:27:7")),
-                 scala.List(t"↯/f.35.6.9", t"↯/f.35.6.10") )
+          _ == ( List(pyrocosm.Tone.Warning),
+                 List((t"↯/f.35.6.10", t"build.tel:27:7")),
+                 List(t"↯/f.35.6.9", t"↯/f.35.6.10") )
 
       test(m"a constituent built from a module the build does not have is an error"):
         found(changed(t"          module example/plugin", t"          module example/plugins"))
 
-      . assert(_ == scala.List((t"↯/f.35.6.11", t"build.tel:30:11")))
+      . assert(_ == List((t"↯/f.35.6.11", t"build.tel:30:11")))
 
       test(m"a toolchain which is not declared cannot be applied"):
         val project = found(changed(t"  apply tools/strict", t"  apply tools/lax"))
         val module = found(changed(t"    apply tools", t"    apply tool"))
-        (project.take(1), module)
+        (project.map(_(0)), module)
 
       . assert:
-          _ == ( scala.List((t"↯/f.35.7.2", t"build.tel:33:3")),
-                 scala.List((t"↯/f.35.8.14", t"build.tel:57:5")) )
+          _ == ( List(t"↯/f.35.7.2", t"↯/f.35.8.18", t"↯/f.35.6.10"),
+                 List((t"↯/f.35.8.14", t"build.tel:57:5")) )
 
       test(m"a universe, an application type or a presumption kind the registry lacks is an error"):
         val universe = found(changed(t"    universe nir", t"    universe llvm"))
@@ -525,15 +525,15 @@ object Tests extends Suite(m"Fury tests"):
         (universe, family, bare, kind)
 
       . assert:
-          _ == ( scala.List((t"↯/f.35.8.1", t"build.tel:41:5")),
-                 scala.List((t"↯/f.35.8.16", t"build.tel:46:5")),
-                 scala.List((t"↯/f.35.8.16", t"build.tel:48:5")),
-                 scala.List((t"↯/f.35.8.19", t"build.tel:39:5")) )
+          _ == ( List((t"↯/f.35.8.1", t"build.tel:41:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:46:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:48:5")),
+                 List((t"↯/f.35.8.19", t"build.tel:39:5")) )
 
       test(m"a generator must be a tool of the toolchain its module applies"):
         found(changed(t"    generate entities", t"    generate tables"))
 
-      . assert(_ == scala.List((t"↯/f.35.8.18", t"build.tel:38:5")))
+      . assert(_ == List((t"↯/f.35.8.18", t"build.tel:38:5")))
 
       test(m"what a command builds, runs or selects must be declared"):
         val module = found(changed(t"  build example/app", t"  build example/apps"))
@@ -545,11 +545,11 @@ object Tests extends Suite(m"Fury tests"):
         (module, artifact, unselected, argument, selection)
 
       . assert:
-          _ == ( scala.List((t"↯/f.35.4.11", t"build.tel:4:3")),
-                 scala.List((t"↯/f.35.4.8", t"build.tel:5:5")),
-                 scala.List((t"↯/f.35.4.9", t"build.tel:4:3")),
-                 scala.List((t"↯/f.35.4.10", t"build.tel:10:3")),
-                 scala.List((t"↯/f.35.4.7", t"build.tel:6:5")) )
+          _ == ( List((t"↯/f.35.4.11", t"build.tel:4:3")),
+                 List((t"↯/f.35.4.8", t"build.tel:5:5")),
+                 List((t"↯/f.35.4.9", t"build.tel:4:3")),
+                 List((t"↯/f.35.4.10", t"build.tel:10:3")),
+                 List((t"↯/f.35.4.7", t"build.tel:6:5")) )
 
       test(m"a module, an artifact or a universe may be declared once"):
         val module = found(changed(t"  module image", t"  module app"))
@@ -558,26 +558,85 @@ object Tests extends Suite(m"Fury tests"):
         (module.map(_(0)), artifact.map(_(0)), universe.map(_(0)))
 
       . assert:
-          _ == ( scala.List(t"↯/f.35.8.13"),
-                 scala.List(t"↯/f.35.8.17"),
-                 scala.List(t"↯/f.35.8.20") )
+          _ == ( List(t"↯/f.35.8.13"),
+                 List(t"↯/f.35.8.17"),
+                 List(t"↯/f.35.8.20") )
 
       test(m"a module which assembles one the build does not have is an error"):
         found(changed(t"    assemble app", t"    assemble apps"))
 
-      . assert(_ == scala.List((t"↯/f.35.8.15", t"build.tel:60:5")))
+      . assert(_ == List((t"↯/f.35.8.15", t"build.tel:60:5")))
 
       test(m"an extraction into a source glob is a feedback loop"):
-        Lint(decoded(feedback.read[Tel])).stdlib.filter(_.error).map(_.message)
+        Lint(decoded(feedback.read[Tel])).filter(_.error).map(_.message)
 
       . assert:
-          _ == scala.List:
+          _ == List:
             t"command jar: extract to dist/lira.jar matches source dist/*.jar (a feedback loop)"
 
       test(m"a feedback loop's finding has its code"):
-        Lint(decoded(feedback.read[Tel])).stdlib.filter(_.error).map(_.code.text)
+        Lint(decoded(feedback.read[Tel])).filter(_.error).map(_.code.text)
 
-      . assert(_ == scala.List(t"↯/f.35.9"))
+      . assert(_ == List(t"↯/f.35.9"))
+
+    suite(m"The plan"):
+      test(m"a module's steps are what it includes and what its toolchain is built from"):
+        Plan(decoded(broad.read[Tel]), t"example/app") match
+          case plan: Plan.Planned => plan.steps.linearized.map(_.reference)
+          case fault: Plan.Fault  => List(fault.message)
+
+      . assert(_ == List(t"example/plugin", t"example/core", t"example/app"))
+
+      test(m"each step points at each step it needs"):
+        Plan(decoded(broad.read[Tel]), t"example/image") match
+          case fault: Plan.Fault  => Nil
+          case plan: Plan.Planned =>
+            plan.steps.edges.to[List].map { (step, needed) => t"${step.module} ${needed.module}" }
+            . order(_.s)
+
+      . assert:
+          _ == List
+                 ( t"app core", t"app plugin", t"core plugin", t"image app", t"image plugin" )
+
+      test(m"a module which is not in the build has no plan"):
+        Plan(decoded(broad.read[Tel]), t"example/apps") match
+          case fault: Plan.Fault => (fault.bolt.text, fault.message)
+          case plan              => (t"", t"")
+
+      . assert(_ == (t"↯/f.33.15", t"there is no module example/apps in this build"))
+
+      test(m"a step which needs a module the build does not have has no plan"):
+        val included = t"    include core\n    artifact fast"
+        val source = changed(included, t"    include kernel\n    artifact fast")
+
+        Plan(decoded(source.read[Tel]), t"example/app") match
+          case fault: Plan.Fault => (fault.bolt.text, fault.message)
+          case plan              => (t"", t"")
+
+      . assert:
+          _ == ( t"↯/f.33.16",
+                 t"example/app needs example/kernel, which is not a module of this build" )
+
+      test(m"modules which need each other have no plan, and the circle is given"):
+        val source = changed(t"    generate entities", t"    include test")
+
+        Plan(decoded(source.read[Tel]), t"example/test") match
+          case fault: Plan.Fault => (fault.bolt.text, fault.message)
+          case plan              => (t"", t"")
+
+      . assert:
+          _ == ( t"↯/f.33.17",
+                 t"these modules need each other: example/test → example/core → example/test" )
+
+      test(m"the plan is drawn as a DAG without the needs which others imply, its target marked"):
+        Plan(decoded(broad.read[Tel]), t"example/app") match
+          case fault: Plan.Fault  => (List[Text](), 0, false)
+          case plan: Plan.Planned =>
+            val graph = Building.graph(plan)
+            val marked = graph.vertices.filter(_.tone.present).map(_.id)
+            (marked, graph.edges.count(_ => true), safely(graph.dag).present)
+
+      . assert(_ == (List(t"example/app"), 2, true))
 
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):
@@ -600,7 +659,7 @@ object Tests extends Suite(m"Fury tests"):
           (diagnostic.code.let(_.text).or(t""), message(diagnostic))
 
       . assert:
-          _ == scala.List:
+          _ == List:
             ( t"↯/s.118.1/t.3.10/f.33.13.8",
               t"the TEL document is invalid because a scalar value or struct failed a named " +
                 t"validator: a toolchain reference is a /-separated path of kebab-case names" )

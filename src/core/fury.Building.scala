@@ -1,0 +1,114 @@
+                                                                                                  /*
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                                                                                                  ┃
+┃                                 ╭───╮╭───╮                                                       ┃
+┃                                 │   ││   │                                                       ┃
+┃                                 │   │╰───╯                                                       ┃
+┃                                 │   │╭───╮╭───╮╌────╮╭─────────╮                                 ┃
+┃                                 │   ││   ││   ╭──╮  ││   ╭─╮   │                                 ┃
+┃                                 │   ││   ││   │  ╰──╯│   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   ╰─╯   │                                 ┃
+┃                                 ╰───╯╰───╯╰───╯      ╰─────╌╰──╯                                 ┃
+┃                                                                                                  ┃
+┃    LIRA, version 0.1.0.                                                                          ┃
+┃    © Copyright 2026 Jon Pretty, Propensive OÜ.                                                   ┃
+┃                                                                                                  ┃
+┃    The primary distribution site is:                                                             ┃
+┃                                                                                                  ┃
+┃        https://lira.nexus/                                                                       ┃
+┃                                                                                                  ┃
+┃    Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file     ┃
+┃    except in compliance with the License. You may obtain a copy of the License at                ┃
+┃                                                                                                  ┃
+┃        https://www.apache.org/licenses/LICENSE-2.0                                               ┃
+┃                                                                                                  ┃
+┃    Unless required by applicable law or agreed to in writing,  software distributed under the    ┃
+┃    License is distributed on an "AS IS" BASIS,  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,    ┃
+┃    either express or implied. See the License for the specific language governing permissions    ┃
+┃    and limitations under the License.                                                            ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                                                                                  */
+package fury
+
+import soundness.*
+
+import pyrocosm.{Block, Inline, TerminalRenderer, Tone}
+import pyrocosm.standardRendering.given
+
+object NoPlan extends Status(4, t"the build has no plan")
+
+// `fury build <module>`: find the build file, plan the build of one of its modules (`Plan`),
+// and show the plan as a lane diagram, each step beneath the steps which need it. Nothing is
+// resolved and nothing is built: the plan is what a build would do, were there one.
+//
+// The module is named as `<project>/<module>`, and the modules of the build file at or above
+// the working directory are what tab-completion offers for it.
+object Building:
+  type Outcome = Exit | NoBuildFile.type | CheckFailed.type | NoPlan.type
+
+  // The modules of the build file, as suggestions for the argument which names one: each with
+  // its description, or its project's name.
+  def suggest(arguments: List[Argument], directory: Text)(using Cli): Unit =
+    arguments.head.let: argument =>
+      val modules: List[Suggestion] =
+        Buildfile.in(directory).let(_.build).lay(List[Suggestion]()): build =>
+          build.project.bind: project =>
+            project.module.map: module =>
+              val description: Optional[Text] = module.description.or(project.name)
+              Suggestion(t"${project.id}/${module.name}", description, operand = true)
+
+      summon[Cli].suggest(argument, modules, t"", t"")
+
+  def run(directory: Text, target: Optional[Text], width: Int)(using Stdio, Environment): Outcome =
+    Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
+      reading.build.lay[Outcome](Check.failed(reading, width)): build =>
+        if !Check.report(reading, width) then CheckFailed else
+          target.lay[Outcome](unnamed(build)): target =>
+            Plan(build, target) match
+              case fault: Plan.Fault =>
+                Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+                NoPlan
+
+              case plan: Plan.Planned =>
+                show(plan, width)
+                Exit.Ok
+
+  // No module was named (↯/f.33.18): the commands of the build file say what its author means
+  // to be built, so they are listed.
+  private def unnamed(build: Model.Build)(using Stdio): NoPlan.type =
+    val label: Text = FuryBolts(FuryBolts.core, 18).label
+    Out.println(t"fury: $label name the module to build, as fury build <project>/<module>")
+
+    build.command.each: command =>
+      command.build.each: step =>
+        Out.println(t"  command ${command.name} builds ${step.module}")
+
+    NoPlan
+
+  // The plan as Pyrocosm's graph, which the terminal draws in lanes: a vertex for each step,
+  // the one to be built marked, and an edge from each step to one it needs.
+  //
+  // Not every need is an edge. A step which needs two others, one of which needs the other,
+  // is drawn with an edge to the first alone: the second is reached through it, and an edge
+  // for each need of a module which everything needs would be most of the diagram. This is the
+  // plan's transitive reduction, which has the same steps.
+  def graph(plan: Plan.Planned): Block.Graph =
+    val reduced: Dag[Plan.Step] = plan.steps.reduction
+
+    val vertices: List[Block.Vertex] = reduced.linearized.map: step =>
+      val tone: Optional[Tone] = if step == plan.target then Tone.Accent else Unset
+      Block.Vertex(step.reference, Inline.text(step.reference), tone)
+
+    val edges: List[Block.Edge] = reduced.edges.to[List].map: (step, needed) =>
+      Block.Edge(step.reference, needed.reference)
+
+    Block.Graph(vertices, edges)
+
+  private def show(plan: Plan.Planned, width: Int)(using Stdio, Environment): Unit =
+    val count: Int = plan.steps.size
+    val steps: Text = if count == 1 then t"1 step" else t"$count steps"
+    Out.println(t"$steps to build ${plan.target.reference}, each beneath those it needs:")
+    Out.println(t"")
+    TerminalRenderer().printOut(List(graph(plan)), width)

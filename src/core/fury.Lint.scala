@@ -32,8 +32,6 @@
                                                                                                   */
 package fury
 
-import scala.collection.immutable as sci
-
 import soundness.*
 
 // What `fury check` finds in a build file which is valid against its schema (fury.md §9): what
@@ -65,62 +63,60 @@ import soundness.*
 // ↯/f.35.6.7, ↯/f.35.7 and ↯/f.35.8.2 to ↯/f.35.8.12.
 //
 // A finding also has its place: the keyword path (a TELP's components) of the line it is about,
-// by which `Buildfile` finds that line in the file.
+// by which `Buildfile` finds that line in the file. It is held last component first, as it is
+// made: a line's place is its parent's with a keyword and an index before it.
 object Lint:
-  case class Finding(error: Boolean, code: fulminate.Bolt, message: Text, place: sci.List[Text]):
+  case class Finding(error: Boolean, code: fulminate.Bolt, message: Text, place: List[Text]):
     def severity: Text = if error then t"error" else t"warning"
 
   // A keyword path under construction: a keyword, and its index among the lines of that keyword
   // where the keyword repeats.
-  private case class Place(components: sci.List[Text] = sci.Nil):
-    def /(keyword: Text): Place = Place(components :+ keyword)
-    def /(keyword: Text, index: Int): Place = Place(components :+ keyword :+ t"$index")
+  private case class Place(components: List[Text] = Nil):
+    def /(keyword: Text): Place = Place(keyword :: components)
+    def /(keyword: Text, index: Ordinal): Place = Place(t"${index.n0}" :: keyword :: components)
 
   // A tool as a toolchain makes it usable: the flags which are set, and whether its descriptor
   // is its release's rather than the registry's.
-  private case class Usable(flags: sci.Set[Text], distributed: Boolean)
-  private type Tools = sci.Map[Text, Usable]
+  private case class Usable(flags: Set[Text], distributed: Boolean)
+  private type Tools = Map[Text, Usable]
 
   // What the whole file declares, which a part of it may name.
   private case class Scope
-    ( modules:    sci.Map[(Text, Text), Model.Module],
-      toolchains: sci.Map[Text, Tools] )
+    ( modules:    Map[(Text, Text), Model.Module],
+      toolchains: Map[Text, Tools] )
 
   def apply(build: Model.Build): List[Finding] =
     // A name which is declared twice is that of its first declaration.
-    val modules: sci.Map[(Text, Text), Model.Module] =
-      build.project.stdlib.flatMap: project =>
-        project.module.stdlib.map { module => (project.id, module.name) -> module }
+    val modules: Map[(Text, Text), Model.Module] =
+      build.project.bind: project =>
+        project.module.map { module => (project.id, module.name) -> module }
 
-      . reverse.toMap
+      . reverse.to[Map]
 
     val scope = Scope(modules, toolchains(build))
 
-    val registries = build.registry.stdlib.zipWithIndex.map: (registry, index) =>
+    val registries = build.registry.indexed.map: (registry, index) =>
       val place = Place() / (t"registry", index)
       val layer = t"registry layer ${registry.coordinate}"
       refuse(code(1), place, t"$layer: registry layers are not supported")
 
-    val commands = build.command.stdlib.zipWithIndex.flatMap: (command, index) =>
+    val commands = build.command.indexed.bind: (command, index) =>
       this.command(scope, command, Place() / (t"command", index))
 
-    val declared = build.toolchain.stdlib.zipWithIndex.flatMap: (toolchain, index) =>
+    val declared = build.toolchain.indexed.bind: (toolchain, index) =>
       val place = Place() / (t"toolchain", index)
       this.toolchain(scope, toolchain, toolchain.name, place, Unset)
 
-    val projects = build.project.stdlib.zipWithIndex.flatMap: (project, index) =>
+    val projects = build.project.indexed.bind: (project, index) =>
       this.project(scope, project, Place() / (t"project", index))
 
-    val all: sci.List[Finding] =
-      registries ++
-        commands ++
-        duplicates(build.toolchain.stdlib.map(_.name), Place(), t"toolchain", code(5, 1), t"") ++
-        declared ++
-        duplicates(build.project.stdlib.map(_.id), Place(), t"project", code(7, 1), t"") ++
-        projects ++
+    registries +
+        commands +
+        duplicates(build.toolchain.map(_.name), Place(), t"toolchain", code(5, 1), t"") +
+        declared +
+        duplicates(build.project.map(_.id), Place(), t"project", code(7, 1), t"") +
+        projects +
         extractions(build)
-
-    List.from(all)
 
   private def code(error: Int, variant: Int = 0): fulminate.Bolt =
     FuryBolts(FuryBolts.lint, error, variant)
@@ -133,30 +129,41 @@ object Lint:
 
   // Each name after the first of those which are the same, at its own line.
   private def duplicates
-    ( names: sci.List[Text], parent: Place, keyword: Text, code: fulminate.Bolt, at: Text )
-  :   sci.List[Finding] =
+    ( names: List[Text], parent: Place, keyword: Text, code: fulminate.Bolt, at: Text )
+  :   List[Finding] =
 
-    names.zipWithIndex.flatMap: (name, index) =>
-      if names.indexOf(name) == index then sci.Nil
-      else sci.List(refuse(code, parent / (keyword, index), t"$at$keyword $name is declared twice"))
+    names.indexed.group(_(0)).values.bind:
+      case _ :: again =>
+        again.map: (name, index) =>
+          refuse(code, parent / (keyword, index), t"$at$keyword $name is declared twice")
+
+      case _ =>
+        Nil
 
   // The tools each toolchain makes usable, by the toolchain's path: a child's are its parent's,
   // changed by its own declarations.
-  private def toolchains(build: Model.Build): sci.Map[Text, Tools] =
-    def recur(toolchain: Model.Toolchain, path: Text, inherited: Tools): sci.List[(Text, Tools)] =
-      val tools: Tools = varied(inherited, toolchain.tool.stdlib)
+  private def toolchains(build: Model.Build): Map[Text, Tools] =
+    def recur(toolchain: Model.Toolchain, path: Text, inherited: Tools): List[(Text, Tools)] =
+      val tools: Tools = varied(inherited, toolchain.tool)
 
-      (path -> tools) :: toolchain.toolchain.stdlib.flatMap: child =>
+      val children: List[(Text, Tools)] = toolchain.toolchain.bind: child =>
         recur(child, t"$path/${child.name}", tools)
 
-    build.toolchain.stdlib.flatMap(toolchain => recur(toolchain, toolchain.name, sci.Map())).toMap
+      (path -> tools) :: children
+
+    build.toolchain.bind { toolchain => recur(toolchain, toolchain.name, Map()) }.to[Map]
 
   // The tools of a toolchain after declarations which are deltas over it.
-  private def varied(tools: Tools, deltas: sci.List[Model.Tool]): Tools =
-    deltas.foldLeft(tools): (tools, delta) =>
-      val prior: Usable = tools.getOrElse(delta.name, Usable(sci.Set(), false))
-      val flags: sci.Set[Text] = prior.flags ++ delta.flag.stdlib -- delta.unflag.stdlib
-      tools.updated(delta.name, Usable(flags, prior.distributed || delta.module.present))
+  private def varied(tools: Tools, deltas: List[Model.Tool]): Tools =
+    deltas.fold(tools): (tools, delta) =>
+      val prior: Usable = tools.at(delta.name).or(Usable(Set(), false))
+      val unset: Set[Text] = delta.unflag.to[Set]
+      val set: List[Text] = delta.flag.fold(prior.flags.to[List]) { (set, flag) => flag :: set }
+      val flags: Set[Text] = set.filter(!unset.has(_)).to[Set]
+      val usable = Usable(flags, prior.distributed || delta.module.present)
+
+      // A map is made whole, and not edited: this one has a tool or two.
+      ((delta.name -> usable) :: tools.to[List].filter(_(0) != delta.name)).to[Map]
 
   // A module of the build by a reference to it from `project`, or from no project: `Unset` when
   // the reference is to a module of this build which does not exist, and the reference itself
@@ -164,17 +171,13 @@ object Lint:
   private def resolve(scope: Scope, reference: Text, project: Optional[Text])
   :   Optional[Text | Model.Module] =
 
-    reference.cut(t"/").stdlib match
-      case sci.List(name) =>
+    reference.cut(t"/") match
+      case name :: Nil =>
         project.lay(Unset): project =>
-          if name.contains(t".") then reference else scope.modules.get((project, name)) match
-            case Some(module) => module
-            case None         => Unset
+          if name.contains(t".") then reference else scope.modules.at((project, name))
 
-      case sci.List(owner, name) =>
-        if owner.contains(t".") then reference else scope.modules.get((owner, name)) match
-          case Some(module) => module
-          case None         => Unset
+      case owner :: name :: Nil =>
+        if owner.contains(t".") then reference else scope.modules.at((owner, name))
 
       case _ =>
         Unset
@@ -186,70 +189,72 @@ object Lint:
       case module: Model.Module => module
       case _                    => Unset
 
-  private def command(scope: Scope, command: Model.Command, place: Place): sci.List[Finding] =
+  private def command(scope: Scope, command: Model.Command, place: Place): List[Finding] =
     val at = t"command ${command.name}"
-    val arguments: sci.Set[Text] = command.arg.stdlib.map(_.name).toSet
+    val arguments: Set[Text] = command.arg.map(_.name).to[Set]
 
     def missing(keyword: Text, reference: Text, place: Place): Finding =
       refuse(code(4, 11), place, t"$at: $keyword $reference: there is no such module in this build")
 
-    def selections(module: Model.Module, set: sci.List[Model.Selection], step: Place, line: Text)
-    :   sci.List[Finding] =
+    def selections(module: Model.Module, set: List[Model.Selection], step: Place, line: Text)
+    :   List[Finding] =
 
-      set.zipWithIndex.flatMap: (selection, index) =>
+      set.indexed.bind: (selection, index) =>
         val here = t"$at: $line: set ${selection.option} ${selection.`case`}"
         val place = step / (t"set", index)
 
-        module.option.stdlib.find(_.name == selection.option) match
-          case None =>
-            sci.List:
-              refuse(code(4, 6), place, t"$here: the module has no option ${selection.option}")
+        val absent: List[Finding] =
+          List(refuse(code(4, 6), place, t"$here: the module has no option ${selection.option}"))
 
-          case Some(axis) =>
-            if axis.`case`.stdlib.exists(_.name == selection.`case`) then sci.Nil else sci.List:
-              val option = t"option ${selection.option}"
-              refuse(code(4, 7), place, t"$here: $option has no case ${selection.`case`}")
+        module.option.seek(_.name == selection.option).lay(absent): axis =>
+          if axis.`case`.exists(_.name == selection.`case`) then Nil else List:
+            val option = t"option ${selection.option}"
+            refuse(code(4, 7), place, t"$here: $option has no case ${selection.`case`}")
 
-    val builds = command.build.stdlib.zipWithIndex.flatMap: (build, index) =>
+    val builds = command.build.indexed.bind: (build, index) =>
       val step = place / (t"build", index)
       val line = t"build ${build.module}"
 
-      val absent = sci.List(missing(t"build", build.module, step))
+      val absent = List(missing(t"build", build.module, step))
 
       local(scope, build.module, Unset).lay(absent): module =>
-        val names: sci.List[Text] = module.artifact.stdlib.map(_.name)
+        val names: List[Text] = module.artifact.map(_.name)
 
-        val artifacts = build.artifact.stdlib.zipWithIndex.flatMap: (artifact, index) =>
-          if names.contains(artifact) then sci.Nil else sci.List:
+        val artifacts = build.artifact.indexed.bind: (artifact, index) =>
+          if names.exists(_ == artifact) then Nil else List:
             val message = t"$at: $line: artifact $artifact: the module has no artifact of that name"
             refuse(code(4, 8), step / (t"artifact", index), message)
 
         val unselected =
-          if names.length < 2 || !build.artifact.nil then sci.Nil else sci.List:
-            val list = names.mkString(", ").tt
+          val several: Boolean = names match
+            case _ :: _ :: _ => true
+            case _           => false
+
+          if !several || !build.artifact.nil then Nil else List:
+            val list = names.join(t", ")
             val message = t"$at: $line: the module has several artifacts, and none is named: $list"
             refuse(code(4, 9), step, message)
 
-        artifacts ++ unselected ++ selections(module, build.set.stdlib, step, line)
+        artifacts + unselected + selections(module, build.set, step, line)
 
-    val runs = command.run.stdlib.zipWithIndex.flatMap: (run, index) =>
+    val runs = command.run.indexed.bind: (run, index) =>
       val step = place / (t"run", index)
       val line = t"run ${run.module}"
 
-      val undeclared = run.argument.stdlib.flatMap: argument =>
-        if !argument.starts(t"$$") || arguments.contains(argument.skip(1)) then sci.Nil
-        else sci.List:
+      val undeclared = run.argument.bind: argument =>
+        if !argument.starts(t"$$") || arguments.has(argument.skip(1)) then Nil
+        else List:
           refuse(code(4, 10), step, t"$at: $line: $argument is not an argument of the command")
 
-      undeclared ++
-        local(scope, run.module, Unset).lay(sci.List(missing(t"run", run.module, step))): module =>
-          selections(module, run.set.stdlib, step, line)
+      undeclared +
+        local(scope, run.module, Unset).lay(List(missing(t"run", run.module, step))): module =>
+          selections(module, run.set, step, line)
 
-    val extracts = command.extract.stdlib.zipWithIndex.flatMap: (extract, index) =>
-      if local(scope, extract.module, Unset).present then sci.Nil
-      else sci.List(missing(t"extract", extract.module, place / (t"extract", index)))
+    val extracts = command.extract.indexed.bind: (extract, index) =>
+      if local(scope, extract.module, Unset).present then Nil
+      else List(missing(t"extract", extract.module, place / (t"extract", index)))
 
-    builds ++ runs ++ extracts
+    builds + runs + extracts
 
   private def toolchain
     ( scope:     Scope,
@@ -257,22 +262,26 @@ object Lint:
       path:      Text,
       place:     Place,
       inherited: Optional[Tools] )
-  :   sci.List[Finding] =
+  :   List[Finding] =
 
     val at = t"toolchain $path"
-    val tools = toolchain.tool.stdlib
+    val tools = toolchain.tool
 
-    val declared = tools.zipWithIndex.flatMap: (tool, index) =>
-      val before: Tools = varied(inherited.or(sci.Map()), tools.take(index))
-      this.tool(scope, tool, at, place / (t"tool", index), before, inherited.absent)
+    // Each declaration is a delta over those before it.
+    var before: Tools = inherited.or(Map())
 
-    val children = toolchain.toolchain.stdlib.zipWithIndex.flatMap: (child, index) =>
-      val usable: Tools = varied(inherited.or(sci.Map()), tools)
+    val declared = tools.indexed.bind: (tool, index) =>
+      val found = this.tool(scope, tool, at, place / (t"tool", index), before, inherited.absent)
+      before = varied(before, List(tool))
+      found
+
+    val children = toolchain.toolchain.indexed.bind: (child, index) =>
+      val usable: Tools = varied(inherited.or(Map()), tools)
       this.toolchain(scope, child, t"$path/${child.name}", place / (t"toolchain", index), usable)
 
-    val names = toolchain.toolchain.stdlib.map(_.name)
+    val names = toolchain.toolchain.map(_.name)
 
-    declared ++ duplicates(names, place, t"toolchain", code(5, 1), t"$at: ") ++ children
+    declared + duplicates(names, place, t"toolchain", code(5, 1), t"$at: ") + children
 
   // One declaration of a tool, in a toolchain or as a delta over one: `inherited` is what was
   // usable before it, and `root` says that nothing was.
@@ -283,104 +292,102 @@ object Lint:
       place:     Place,
       inherited: Tools,
       root:      Boolean )
-  :   sci.List[Finding] =
+  :   List[Finding] =
 
     val here = t"$at: tool ${tool.name}"
-    val prior: Option[Usable] = inherited.get(tool.name)
-    val descriptor: Option[Builtins.Tool] = Builtins.tools.get(tool.name)
-    val distributed: Boolean = tool.module.present || prior.exists(_.distributed)
+    val prior: Optional[Usable] = inherited.at(tool.name)
+    val descriptor: Optional[Builtins.Tool] = Builtins.tools.at(tool.name)
+    val distributed: Boolean = tool.module.present || prior.lay(false)(_.distributed)
 
     val unknown =
-      if Builtins.names.contains(tool.name) || distributed then sci.Nil else sci.List:
+      if Builtins.names.has(tool.name) || distributed then Nil else List:
         val message = t"$here: it is not a built-in tool, and no module is named to provide it"
         refuse(code(6, 1), place, message)
 
-    val unflags = tool.unflag.stdlib.zipWithIndex.flatMap: (flag, index) =>
+    val unflags = tool.unflag.indexed.bind: (flag, index) =>
       val line = place / (t"unflag", index)
 
-      if root then sci.List:
+      if root then List:
         val message = t"$here: unflag $flag: a root toolchain has nothing to take a flag from"
         caution(code(6, 9), line, message)
-      else if prior.exists(_.flags.contains(flag)) then sci.Nil
-      else sci.List(caution(code(6, 10), line, t"$here: unflag $flag: the flag is not set"))
+      else if prior.lay(false)(_.flags.has(flag)) then Nil
+      else List(caution(code(6, 10), line, t"$here: unflag $flag: the flag is not set"))
 
-    val constituents = tool.edge.stdlib.zipWithIndex.flatMap: (edge, index) =>
+    val constituents = tool.edge.indexed.bind: (edge, index) =>
       val block = place / (t"edge", index)
 
-      edge.component.stdlib.zipWithIndex.flatMap: (component, index) =>
-        component.module.lay(sci.Nil): module =>
-          if resolve(scope, module, Unset).present then sci.Nil else sci.List:
+      edge.component.indexed.bind: (component, index) =>
+        component.module.lay(Nil): module =>
+          if resolve(scope, module, Unset).present then Nil else List:
             val what = t"$here: edge ${edge.name}: component ${component.name}"
             val message = t"$what: there is no module $module in this build"
             refuse(code(6, 11), block / (t"component", index) / t"module", message)
 
-    val described = descriptor.fold(sci.Nil): descriptor =>
+    val described = descriptor.lay(List[Finding]()): descriptor =>
       val name = tool.name
 
-      val flags = (tool.flag.stdlib.map(_ -> t"flag") ++ tool.unflag.stdlib.map(_ -> t"unflag"))
-      val counts = scala.collection.mutable.Map[Text, Int]()
+      def flags(keyword: Text, flags: List[Text]): List[Finding] =
+        flags.indexed.bind: (flag, index) =>
+          if descriptor.flags.defines(flag) then Nil else List:
+            val message = t"$here: $keyword $flag: $name has no such flag"
+            refuse(code(6, 4), place / (keyword, index), message)
 
-      val unknownFlags = flags.flatMap: (flag, keyword) =>
-        val index = counts.getOrElse(keyword, 0)
-        counts(keyword) = index + 1
+      val unknownFlags = flags(t"flag", tool.flag) + flags(t"unflag", tool.unflag)
 
-        if descriptor.flags.contains(flag) then sci.Nil
-        else sci.List:
-          val message = t"$here: $keyword $flag: $name has no such flag"
-          refuse(code(6, 4), place / (keyword, index), message)
-
-      val settings = tool.set.stdlib.zipWithIndex.flatMap: (setting, index) =>
-        if descriptor.settings.contains(setting.key) then sci.Nil else sci.List:
+      val settings = tool.set.indexed.bind: (setting, index) =>
+        if descriptor.settings.defines(setting.key) then Nil else List:
           val message = t"$here: set ${setting.key}: $name has no such setting"
           refuse(code(6, 6), place / (t"set", index), message)
 
-      val edges = tool.edge.stdlib.zipWithIndex.flatMap: (edge, index) =>
+      val edges = tool.edge.indexed.bind: (edge, index) =>
         val block = place / (t"edge", index)
 
-        descriptor.edges.get(edge.name) match
-          case None =>
-            sci.List(refuse(code(6, 8), block, t"$here: edge ${edge.name}: $name has no such edge"))
+        val absent: List[Finding] =
+          List(refuse(code(6, 8), block, t"$here: edge ${edge.name}: $name has no such edge"))
 
-          case Some(known) =>
-            edge.set.stdlib.zipWithIndex.flatMap: (setting, index) =>
-              val key = setting.key
+        descriptor.edges.at(edge.name).lay(absent): known =>
+          edge.set.indexed.bind: (setting, index) =>
+            val key = setting.key
 
-              if known.settings.contains(key) || descriptor.settings.contains(key) then sci.Nil
-              else sci.List:
-                val message = t"$here: edge ${edge.name}: set $key: $name has no such setting"
-                refuse(code(6, 6), block / (t"set", index), message)
+            if known.settings.defines(key) || descriptor.settings.defines(key) then Nil
+            else List:
+              val message = t"$here: edge ${edge.name}: set $key: $name has no such setting"
+              refuse(code(6, 6), block / (t"set", index), message)
 
-      unknownFlags ++ settings ++ edges
+      unknownFlags + settings + edges
 
-    unknown ++ described ++ unflags ++ constituents
+    unknown + described + unflags + constituents
 
-  private def project(scope: Scope, project: Model.Project, place: Place): sci.List[Finding] =
+  private def project(scope: Scope, project: Model.Project, place: Place): List[Finding] =
     val at = t"project ${project.id}"
 
     def applied(reference: Optional[Text], at: Text, place: Place, code: fulminate.Bolt)
-    :   sci.List[Finding] =
+    :   List[Finding] =
 
-      reference.lay(sci.Nil): reference =>
-        if scope.toolchains.contains(reference) then sci.Nil else sci.List:
+      reference.lay(Nil): reference =>
+        if scope.toolchains.defines(reference) then Nil else List:
           refuse(code, place / t"apply", t"$at: apply $reference: there is no such toolchain")
 
-    val modules = project.module.stdlib.zipWithIndex.flatMap: (module, index) =>
+    val modules = project.module.indexed.bind: (module, index) =>
       val here = t"$at: module ${module.name}"
       val line = place / (t"module", index)
       val path: Optional[Text] = module.apply.or(project.apply)
-      val inherited: Tools = path.let(scope.toolchains.get(_).getOrElse(sci.Map())).or(sci.Map())
-      val deltas = module.tool.stdlib
+      val inherited: Tools = path.let(scope.toolchains.at(_)).or(Map())
+      val deltas = module.tool
       val usable: Tools = varied(inherited, deltas)
 
-      val tools = deltas.zipWithIndex.flatMap: (tool, index) =>
-        val before: Tools = varied(inherited, deltas.take(index))
-        this.tool(scope, tool, here, line / (t"tool", index), before, false)
+      var before: Tools = inherited
 
-      val universes = module.universe.stdlib.zipWithIndex.flatMap: (universe, index) =>
+      val tools = deltas.indexed.bind: (tool, index) =>
+        val found = this.tool(scope, tool, here, line / (t"tool", index), before, false)
+        before = varied(before, List(tool))
+        found
+
+      val universes = module.universe.indexed.bind: (universe, index) =>
         val block = line / (t"universe", index)
 
         val unknown =
-          if Builtins.universes.contains(universe.name) then sci.Nil else sci.List:
+          if Builtins.universes.has(universe.name) then Nil else List:
             val message = t"$here: universe ${universe.name}: the registry has no such universe"
             refuse(code(8, 1), block, message)
 
@@ -388,67 +395,66 @@ object Lint:
 
         val axes = (universe.integration, universe.option)
 
-        unknown ++ overlay(scope, there, block, usable, universe.tool, universe.presume, axes)
+        unknown + overlay(scope, there, block, usable, universe.tool, universe.presume, axes)
 
-      val assemble = module.assemble.lay(sci.Nil): assembly =>
-        if resolve(scope, assembly.module, project.id).present then sci.Nil else sci.List:
+      val assemble = module.assemble.lay(Nil): assembly =>
+        if resolve(scope, assembly.module, project.id).present then Nil else List:
           val message = t"$here: assemble ${assembly.module}: there is no such module in this build"
           refuse(code(8, 15), line / t"assemble", message)
 
-      val artifacts = module.artifact.stdlib.zipWithIndex.flatMap: (artifact, index) =>
-        val family: Text = artifact.`type`.cut(t"/").stdlib.head
+      val artifacts = module.artifact.indexed.bind: (artifact, index) =>
+        val family: Text = artifact.`type`.cut(t"/").head
         val bound: Boolean = artifact.`type`.contains(t"/")
         val what = t"$here: artifact ${artifact.name}"
         val block = line / (t"artifact", index)
 
-        Builtins.deliverables.get(family) match
-          case None =>
-            val message = t"$what: the registry has no application type $family"
-            sci.List(refuse(code(8, 16), block, message))
+        val unknown: List[Finding] =
+          List(refuse(code(8, 16), block, t"$what: the registry has no application type $family"))
 
-          case Some(Builtins.Parameter.None) if bound =>
+        Builtins.deliverables.at(family).lay(unknown):
+          case Builtins.Parameter.None if bound =>
             val message = t"$what: the application type $family takes no parameter"
-            sci.List(refuse(code(8, 16), block, message))
+            List(refuse(code(8, 16), block, message))
 
-          case Some(Builtins.Parameter.Required) if !bound =>
+          case Builtins.Parameter.Required if !bound =>
             val message = t"$what: the application type $family needs a parameter after a /"
-            sci.List(refuse(code(8, 16), block, message))
+            List(refuse(code(8, 16), block, message))
 
           case _ =>
-            sci.Nil
+            Nil
 
-      val generates = module.generate.stdlib.zipWithIndex.flatMap: (generator, index) =>
-        if usable.contains(generator) then sci.Nil else sci.List:
+      val generates = module.generate.indexed.bind: (generator, index) =>
+        if usable.defines(generator) then Nil else List:
           val where: Text = path.lay(t"the module applies no toolchain which has"): path =>
             t"toolchain $path has no"
 
           val message = t"$here: generate $generator: $where tool $generator"
           refuse(code(8, 18), line / (t"generate", index), message)
 
-      val artifactNames = module.artifact.stdlib.map(_.name)
+      val artifactNames = module.artifact.map(_.name)
 
-      applied(module.apply, here, line, code(8, 14)) ++
-        tools ++
-        kinds(here, line, t"presume", module.presume) ++
-        kinds(here, line, t"guarantee", module.guarantee) ++
-        assemble ++
-        artifacts ++
-        duplicates(artifactNames, line, t"artifact", code(8, 17), t"$here: ") ++
-        generates ++
-        axes(scope, here, line, usable, (module.integration, module.option)) ++
-        universes ++
-        duplicates(module.universe.stdlib.map(_.name), line, t"universe", code(8, 20), t"$here: ")
+      applied(module.apply, here, line, code(8, 14)) +
+        tools +
+        kinds(here, line, t"presume", module.presume) +
+        kinds(here, line, t"guarantee", module.guarantee) +
+        assemble +
+        artifacts +
+        duplicates(artifactNames, line, t"artifact", code(8, 17), t"$here: ") +
+        generates +
+        axes(scope, here, line, usable, (module.integration, module.option)) +
+        universes +
+        duplicates(module.universe.map(_.name), line, t"universe", code(8, 20), t"$here: ")
 
-    applied(project.apply, at, place, code(7, 2)) ++
-      duplicates(project.module.stdlib.map(_.name), place, t"module", code(8, 13), t"$at: ") ++
+    applied(project.apply, at, place, code(7, 2)) +
+      duplicates(project.module.map(_.name), place, t"module", code(8, 13), t"$at: ") +
       modules
 
   // A presumption or a guarantee is of a kind, which decides the discipline it is held to.
   private def kinds(at: Text, place: Place, keyword: Text, presumptions: List[Model.Presumption])
-  :   sci.List[Finding] =
+  :   List[Finding] =
 
-    presumptions.stdlib.zipWithIndex.flatMap: (presumption, index) =>
-      if Builtins.kinds.contains(presumption.kind) then sci.Nil else sci.List:
+    presumptions.indexed.bind: (presumption, index) =>
+      if Builtins.kinds.has(presumption.kind) then Nil else List:
         val what = t"$keyword ${presumption.kind} ${presumption.name}"
         val message = t"$at: $what: the registry has no presumption kind ${presumption.kind}"
         refuse(code(8, 19), place / (keyword, index), message)
@@ -463,16 +469,19 @@ object Lint:
       tools:       List[Model.Tool],
       presume:     List[Model.Presumption],
       axes:        (List[Model.Axis], List[Model.Axis]) )
-  :   sci.List[Finding] =
+  :   List[Finding] =
 
-    val deltas = tools.stdlib
+    val deltas = tools
 
-    val declared = deltas.zipWithIndex.flatMap: (tool, index) =>
-      val before: Tools = varied(usable, deltas.take(index))
-      this.tool(scope, tool, at, place / (t"tool", index), before, false)
+    var before: Tools = usable
 
-    declared ++
-      kinds(at, place, t"presume", presume) ++
+    val declared = deltas.indexed.bind: (tool, index) =>
+      val found = this.tool(scope, tool, at, place / (t"tool", index), before, false)
+      before = varied(before, List(tool))
+      found
+
+    declared +
+      kinds(at, place, t"presume", presume) +
       this.axes(scope, at, place, varied(usable, deltas), axes)
 
   // A module's axes, or a block's: the integrations, then the options.
@@ -482,30 +491,29 @@ object Lint:
       place:  Place,
       usable: Tools,
       axes:   (List[Model.Axis], List[Model.Axis]) )
-  :   sci.List[Finding] =
+  :   List[Finding] =
 
-    def each(keyword: Text, axes: List[Model.Axis]): sci.List[Finding] =
-      axes.stdlib.zipWithIndex.flatMap: (axis, index) =>
+    def each(keyword: Text, axes: List[Model.Axis]): List[Finding] =
+      axes.indexed.bind: (axis, index) =>
         val block = place / (keyword, index)
         val here = t"$at: $keyword ${axis.name}"
 
-        duplicates(axis.`case`.stdlib.map(_.name), block, t"case", code(8, 22), t"$here: ") ++
-          axis.`case`.stdlib.zipWithIndex.flatMap: (choice, index) =>
+        duplicates(axis.`case`.map(_.name), block, t"case", code(8, 22), t"$here: ") +
+          axis.`case`.indexed.bind: (choice, index) =>
             val there = t"$here: case ${choice.name}"
             val line = block / (t"case", index)
             val nested = (choice.integration, choice.option)
             overlay(scope, there, line, usable, choice.tool, choice.presume, nested)
 
-    each(t"integration", axes(0)) ++ each(t"option", axes(1))
+    each(t"integration", axes(0)) + each(t"option", axes(1))
 
   // The feedback-loop lint (builds.md §14.5): an extraction destination matched by any source
   // glob would feed the next build's inputs.
-  private def extractions(build: Model.Build): sci.List[Finding] =
-    val globs: sci.List[Text] =
-      build.project.stdlib.flatMap(_.module.stdlib.flatMap(_.source.stdlib.map(_.glob)))
+  private def extractions(build: Model.Build): List[Finding] =
+    val globs: List[Text] = build.project.bind(_.module.bind(_.source.map(_.glob)))
 
-    build.command.stdlib.zipWithIndex.flatMap: (command, index) =>
-      command.extract.stdlib.zipWithIndex.flatMap: (extract, step) =>
+    build.command.indexed.bind: (command, index) =>
+      command.extract.indexed.bind: (extract, step) =>
         globs.filter { glob => globMatches(glob, extract.path) }.map: glob =>
           val at = t"command ${command.name}: extract to ${extract.path}"
           val place = Place() / (t"command", index) / (t"extract", step)

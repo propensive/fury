@@ -32,8 +32,6 @@
                                                                                                   */
 package fury
 
-import scala.collection.immutable as sci
-
 import soundness.*
 
 // What Fury knows of the world before it has resolved anything (fury.md §7): the universes, the
@@ -59,25 +57,25 @@ object Builtins:
   case class Setting(option: Text, effect: Effect = Effect.Output, repeats: Boolean = false)
 
   case class Edge
-    ( components: sci.Set[Text]          = sci.Set(),
-      settings:   sci.Map[Text, Setting] = sci.Map() )
+    ( components: Set[Text]          = Set(),
+      settings:   Map[Text, Setting] = Map() )
 
   case class Tool
-    ( edges:    sci.Map[Text, Edge],
-      flags:    sci.Map[Text, Flag]    = sci.Map(),
-      settings: sci.Map[Text, Setting] = sci.Map() )
+    ( edges:    Map[Text, Edge],
+      flags:    Map[Text, Flag]    = Map(),
+      settings: Map[Text, Setting] = Map() )
 
   // The universes of the base schema. Those `catalog.md` reserves for a schema layer (`js`,
   // `klib`, `wasmc`, `wasm-object`, `native/<triple>`) are not here until a layer brings them.
-  val universes: sci.Set[Text] = sci.Set(t"jvm", t"sjsir", t"nir")
+  val universes: Set[Text] = Set(t"jvm", t"sjsir", t"nir")
 
   // The application types, each with whether it is a family which takes a parameter
   // (`native-exe/<triple>`), may take one (`oci-image`), or takes none.
   enum Parameter:
     case None, Optional, Required
 
-  val deliverables: sci.Map[Text, Parameter] =
-    sci.Map
+  val deliverables: Map[Text, Parameter] =
+    Map
       ( t"jvm-app"        -> Parameter.None,
         t"android-app"    -> Parameter.None,
         t"xek-bundle"     -> Parameter.None,
@@ -93,7 +91,7 @@ object Builtins:
         t"lira-tool"      -> Parameter.None )
 
   // The presumption kinds which have, or are to have, a discipline (builds.md §12).
-  val kinds: sci.Set[Text] = sci.Set(t"envvar", t"command", t"file", t"dataset")
+  val kinds: Set[Text] = Set(t"envvar", t"command", t"file", t"dataset")
 
   private def output(option: Text): Flag = Flag(option)
   private def diagnostic(option: Text): Flag = Flag(option, Effect.Nothing)
@@ -103,12 +101,12 @@ object Builtins:
   private val scalac: Tool =
     Tool
       ( edges =
-          sci.Map
-            ( t"jvm"   -> Edge(settings = sci.Map(t"release" -> Setting(t"-release"))),
-              t"sjsir" -> Edge(sci.Set(t"scala-js"), sci.Map(t"module" -> Setting(t"-scalajs"))),
-              t"nir"   -> Edge(sci.Set(t"scala-native")) ),
+          Map
+            ( t"jvm"   -> Edge(settings = Map(t"release" -> Setting(t"-release"))),
+              t"sjsir" -> Edge(Set(t"scala-js"), Map(t"module" -> Setting(t"-scalajs"))),
+              t"nir"   -> Edge(Set(t"scala-native")) ),
         flags =
-          sci.Map
+          Map
             ( t"experimental"         -> output(t"-experimental"),
               t"new-syntax"           -> output(t"-new-syntax"),
               t"preview"              -> output(t"-preview"),
@@ -141,7 +139,7 @@ object Builtins:
               t"unboxed-pure-types"   -> output(t"-Zunboxed-pure-types"),
               t"union-captures"       -> output(t"-Zunion-captures") ),
         settings =
-          sci.Map
+          Map
             ( t"encoding"    -> Setting(t"-encoding"),
               t"max-inlines" -> Setting(t"-Xmax-inlines"),
               t"language"    -> Setting(t"-language:", repeats = true),
@@ -150,19 +148,19 @@ object Builtins:
 
   private val javac: Tool =
     Tool
-      ( edges    = sci.Map(t"jvm" -> Edge(settings = sci.Map(t"release" -> Setting(t"--release")))),
-        flags    = sci.Map(t"verbose" -> diagnostic(t"-verbose")),
-        settings = sci.Map(t"encoding" -> Setting(t"-encoding")) )
+      ( edges    = Map(t"jvm" -> Edge(settings = Map(t"release" -> Setting(t"--release")))),
+        flags    = Map(t"verbose" -> diagnostic(t"-verbose")),
+        settings = Map(t"encoding" -> Setting(t"-encoding")) )
 
   // The built-in tools whose descriptors Fury has: what a build file says of one of them is
   // held to its descriptor.
-  val tools: sci.Map[Text, Tool] = sci.Map(t"scalac" -> scalac, t"javac" -> javac)
+  val tools: Map[Text, Tool] = Map(t"scalac" -> scalac, t"javac" -> javac)
 
   // Every built-in tool, by name. One which has no descriptor here is usable, and what is said
   // of it is not checked, as it is not for a tool which is a LIRA release, whose descriptor is
   // its release's to give. A tool which is neither built in nor a release does not exist.
-  val names: sci.Set[Text] =
-    tools.keySet ++
-      sci.Set
+  val names: Set[Text] =
+    tools.keys.to[Set] +
+      Set
         ( t"kotlinc", t"tsc", t"rustc", t"sjs-linker", t"wasm-ld", t"jar", t"d8", t"native-image",
           t"xek", t"docker", t"oci", t"clang" )

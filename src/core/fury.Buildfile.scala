@@ -32,8 +32,6 @@
                                                                                                   */
 package fury
 
-import scala.collection.immutable as sci
-
 import soundness.*
 
 import charsets.utf8Charset
@@ -41,6 +39,7 @@ import errorDiagnostics.emptyDiagnostics
 import filesystemBackends.javaBaseFilesystem
 import parsing.trackPositions
 import pyrocosm.{Block, Inline, Memo, Tone}
+import sortingAlgorithms.timsort
 import textSanitizers.skipSanitizer
 
 // A project's build file, `build.tel`: found, read, checked and decoded to the model, and kept
@@ -110,9 +109,9 @@ object Buildfile:
   // The accrual accumulator: each violation with its focus, newest first. An `Error`, because a
   // contingency accrual must be a `Hazard`; the position-tracked parse (`trackPositions`) is
   // what lets `Tel.Type.assign` give each focus a span.
-  private case class Accrued(items: sci.List[(Optional[Tel.Focus], Tel.Error)] = sci.Nil)
+  private case class Accrued(items: List[(Optional[Tel.Focus], Tel.Error)] = Nil)
     ( using Diagnostics )
-  extends fulminate.Error(m"${items.length} TEL errors"):
+  extends fulminate.Error(m"${items.count(_ => true)} TEL errors"):
     def add(focus: Optional[Tel.Focus], error: Tel.Error): Accrued =
       Accrued((focus, error) :: items)
 
@@ -207,14 +206,14 @@ object Buildfile:
             val written: Tels = compatible(document.metadata.pragma, schema, lineage)
 
             invalidities(tel, written) match
-              case sci.Nil =>
+              case Nil =>
                 // Decoding after validation finds nothing unless the model and the schema have
                 // drifted apart, which the suite is there to prevent; were it to, what it finds
                 // is reported as a violation is.
                 var build: Optional[Model.Build] = Unset
 
                 violations { build = Model.decode(tel) } match
-                  case sci.Nil =>
+                  case Nil =>
                     val found = build.lay(List[Block.Diagnostic]())(findings(_, tel, path, source))
                     Examined(build, List[Block.Diagnostic](), found)
 
@@ -257,13 +256,13 @@ object Buildfile:
         written
 
   // Every violation of `schema` by `document`, under Fury's validators.
-  def invalidities(document: Tel, schema: Tels): sci.List[(Optional[Tel.Focus], Tel.Error)] =
+  def invalidities(document: Tel, schema: Tels): List[(Optional[Tel.Focus], Tel.Error)] =
     violations(Tel.Type.assign(document, schema, Validators.registry))
 
   // Every `Tel.Error` raised by `action`, oldest first, each with the focus it was raised at:
   // the accrual boundary collects them where fail-fast would stop at the first.
   def violations(action: (Tactic[Tel.Error], Foci[Tel.Focus]) ?=> Any)
-  :   sci.List[(Optional[Tel.Focus], Tel.Error)] =
+  :   List[(Optional[Tel.Focus], Tel.Error)] =
 
     val accrued: Accrued =
       validate[Tel.Focus](Accrued()):
@@ -279,19 +278,18 @@ object Buildfile:
   // the span of the compound it names; the path is given too, since a validator's rejection says
   // nothing else about which field it was.
   private def diagnostics
-    ( errors: sci.List[(Optional[Tel.Focus], Tel.Error)], document: Tel, path: Text, source: Text )
+    ( errors: List[(Optional[Tel.Focus], Tel.Error)], document: Tel, path: Text, source: Text )
   :   List[Block.Diagnostic] =
 
-    List.from:
-      errors.map: (focus, error) =>
-        val located: Optional[Tel.Focus] = focus.let(_.withSpan(document))
-        val span: Span = located.lay(error.span)(_.span)
+    errors.map: (focus, error) =>
+      val located: Optional[Tel.Focus] = focus.let(_.withSpan(document))
+      val span: Span = located.lay(error.span)(_.span)
 
-        val detail: List[Block] = located.lay(Nil): (focus: Tel.Focus) =>
-          val pointer: Text = focus.pointer.components.stdlib.map(_.s).mkString("/").tt
-          List(Block.paragraph(t"at $pointer"))
+      val detail: List[Block] = located.lay(Nil): (focus: Tel.Focus) =>
+        val pointer: Text = focus.pointer.components.join(t"/")
+        List(Block.paragraph(t"at $pointer"))
 
-        diagnostic(error, path, source, span).copy(detail = detail)
+      diagnostic(error, path, source, span).copy(detail = detail)
 
   // The lint's findings as diagnostics, in the order of the lines they are about: each has its
   // code and what it says, and the lines of the build file around the line it is about,
@@ -299,12 +297,12 @@ object Buildfile:
   def findings(build: Model.Build, document: Tel, path: Text, source: Text)
   :   List[Block.Diagnostic] =
 
-    val found: sci.List[Lint.Finding] = Lint(build).stdlib
+    val found: List[Lint.Finding] = Lint(build)
 
-    if found.isEmpty then Nil else
+    if found.nil then Nil else
       val lines: List[Block.Line] = pyrocosm.TelSyntax.lines(source)
 
-      val located: sci.List[(Int, Block.Diagnostic)] = found.map: finding =>
+      val located: List[(Int, Block.Diagnostic)] = found.map: finding =>
         val span: Span = place(document, finding.place)
 
         val (tone, style) =
@@ -326,16 +324,20 @@ object Buildfile:
 
         (span.startLine.lay(0)(_.n0), diagnostic)
 
-      List.from(located.sortBy(_(0)).map(_(1)))
+      located.order(_(0)).map(_(1))
 
-  // Where in the document a keyword path leads: the line it names, from its keyword to the end
-  // of the atoms which follow the keyword on that line. A path the document has no line for —
-  // one which ends at an atom written on its parent's line — is its parent's.
-  private def place(document: Tel, components: sci.List[Text]): Span =
-    if components.isEmpty then Span.empty else
-      val pointer: Telp = Telp(List.from(components))
+  // Where in the document a keyword path leads, given last component first: the line it names,
+  // from its keyword to the end of the atoms which follow the keyword on that line. A path the
+  // document has no line for — one which ends at an atom written on its parent's line — is its
+  // parent's.
+  private def place(document: Tel, components: List[Text]): Span = components match
+    case Nil =>
+      Span.empty
 
-      document.locateKey(pointer).lay(place(document, components.init)): key =>
+    case _ :: parent =>
+      val pointer: Telp = Telp(components.reverse)
+
+      document.locateKey(pointer).lay(place(document, parent)): key =>
         val start: Int = key.column
         val keyword: Int = start + key.length.or(0)
 

@@ -53,17 +53,20 @@ object Check:
     Buildfile.in(directory).lay[Outcome](missing(directory)): reading =>
       reading.build.lay[Outcome](failed(reading, width)): build =>
         summarize(reading.file, build)
+        if report(reading, width) then Exit.Ok else CheckFailed
 
-        val findings = reading.findings
-        val errors: Int = findings.stdlib.count(_.tone == pyrocosm.Tone.Failure)
-        val warnings: Int = findings.stdlib.length - errors
+  // The lint's findings, shown, with how many there are: `false` when any is an error.
+  def report(reading: Buildfile.Reading, width: Int)(using Stdio, Environment): Boolean =
+    val findings = reading.findings
+    val errors: Int = findings.count(_.tone == pyrocosm.Tone.Failure)
+    val warnings: Int = findings.count(_.tone != pyrocosm.Tone.Failure)
 
-        if !findings.nil then
-          Out.println(t"")
-          TerminalRenderer().printOut(findings, width)
-          Out.println(t"$errors errors and $warnings warnings")
+    if !findings.nil then
+      Out.println(t"")
+      TerminalRenderer().printOut(findings, width)
+      Out.println(t"$errors errors and $warnings warnings")
 
-        if errors > 0 then CheckFailed else Exit.Ok
+    errors == 0
 
   // What any command which needs the build does when there is none to be had: the reason is
   // printed, and the status says which it was.
@@ -82,17 +85,17 @@ object Check:
   private def summarize(file: Path on Linux, build: Model.Build)(using Stdio): Unit =
     Out.println(t"${file.encode}: valid")
 
-    build.command.stdlib.foreach: (command: Model.Command) =>
+    build.command.each: (command: Model.Command) =>
       Out.println(t"  command ${command.name}")
 
-    build.toolchain.stdlib.foreach: (toolchain: Model.Toolchain) =>
+    build.toolchain.each: (toolchain: Model.Toolchain) =>
       val tools: Text = toolchain.tool.map(_.name).join(t", ")
       Out.println(t"  toolchain ${toolchain.name}: $tools")
 
-    build.project.stdlib.foreach: (project: Model.Project) =>
+    build.project.each: (project: Model.Project) =>
       Out.println(t"  project ${project.id}")
 
-      project.module.stdlib.foreach: (module: Model.Module) =>
-        val sources: Int = module.source.stdlib.length
+      project.module.each: (module: Model.Module) =>
+        val sources: Int = module.source.count(_ => true)
         val includes: Text = module.include.map(_.module).join(t", ")
         Out.println(t"    module ${module.name}: $sources source globs; includes $includes")

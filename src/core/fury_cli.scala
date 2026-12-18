@@ -58,6 +58,7 @@ val Fury: Tool =
 
 object ui:
   val Check = Subcommand("check", "parse and validate the build file")
+  val Build = Subcommand("build", "plan the build of a module, and show the plan")
 
 object Client uses parasite.threads, surveillance.Watcher:
   def run(): Unit =
@@ -83,5 +84,14 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
       ambient:
         Check.run(summon[WorkingDirectory].directory(), width)
 
+    // The suggestions are made here, and not in the command: they are asked for as a command
+    // line is completed, when no command runs.
+    case ui.Build() :: rest =>
+      Building.suggest(rest, summon[Cli].workingDirectory.directory())
+      val target: Optional[Text] = rest.head.let { (argument: Argument) => argument() }
+
+      ambient:
+        Building.run(summon[WorkingDirectory].directory(), target, width)
+
     case _ =>
-      ambient(Fury.usage(List(ui.Check)))
+      ambient(Fury.usage(List(ui.Check, ui.Build)))

@@ -19,6 +19,7 @@ reach another on a different machine; it cannot yet build.
 
 ```sh
 fury check                    # read build.tel, and report its errors and what it names but does not declare
+fury build gossamer/core      # plan the build of a module, and show the plan; nothing is built yet
 fury log                      # what this instance has been doing; --follow keeps showing it until
                               # Ctrl+C, and --log-level fine or warn shows more or less
 fury swarm                    # the connections this daemon keeps, and the callers keeping one to it
@@ -243,6 +244,33 @@ compiler-options
 
 Whether a dependency resolves is not looked at, and nor is whether this Fury could build what the
 file declares: `check` says that a build file means something, not that it can yet be built.
+
+### The plan of a build
+
+`fury build <project>/<module>` plans the build of one module and shows the plan; it does not
+yet build. Tab-completion offers the modules of the `build.tel` at or above the working
+directory. The plan is a DAG of steps, one for each module of the build the named module needs:
+those it includes, the one it assembles, and those its toolchain's constituents are built from,
+as a compiler plugin the build builds is. It is drawn in lanes, each step beneath those it needs,
+without the edges which others imply:
+
+```
+$ fury build abacist/core
+38 steps to build abacist/core, each beneath those it needs:
+
+●                 beneficence/plugin
+│
+│ ●               proscenium/universal
+│ │
+│ │ ●             beneficence/core
+╰─┼─╯
+  ●               proscenium/core
+╭─┤
+● │               prepositional/core
+```
+
+A module which is not in the build, a step which needs one which is not, and modules which need
+each other are each reported, with status 4. Dependencies from beyond the build are not steps.
 
 ### The schema, and how it changes
 
