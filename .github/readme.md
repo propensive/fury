@@ -18,7 +18,7 @@ reach another on a different machine; it cannot yet build.
 ## Usage
 
 ```sh
-fury check                    # parse and validate build.tel, and say what this milestone cannot build
+fury check                    # read build.tel, and report its errors and what it names but does not declare
 fury log                      # what this instance has been doing; --follow keeps showing it until
                               # Ctrl+C, and --log-level fine or warn shows more or less
 fury swarm                    # the connections this daemon keeps, and the callers keeping one to it
@@ -199,13 +199,89 @@ know:
   path fails as a wrong token.
 - A machine has one daemon per user, so a machine pinging itself shows both ends in one log.
 
+## The build file
+
+A project's build is declared in `build.tel`, a [TEL](https://github.com/propensive/tel) document
+at the project's root; [`build.tel`](../build.tel) here is a specimen. Any command which needs the
+build finds the file at or above the working directory, reads it, and holds what it declares in
+the daemon's memory until the file changes. `fury check` does that and no more:
+
+```
+$ fury check
+build.tel:8:9: error ↯/s.118.1/t.3.10/f.33.13.8
+the TEL document is invalid because a scalar value or struct failed a named validator: a toolchain
+reference is a /-separated path of kebab-case names
+
+ 7│ project lira
+ 8│   apply Tools
+ 9│
+
+at project/0/apply
+```
+
+Every problem in the file is reported, each with its place, and the command exits with status 1;
+a directory with no `build.tel` at or above it is status 3.
+
+A file which is valid against the schema is then held to what the schema cannot say. `fury check`
+knows the universes, the application types, the presumption kinds and the built-in tools, with
+the flags, settings and edges of `scalac` and `javac` (`fury.Builtins`, until `registry.tel` is
+read instead), and reports whatever a build file uses which is not among them; and it reports
+what the file names without declaring: a toolchain which is applied, the module a command builds
+or runs, the artifact or option it selects, a module which is assembled, and the tool a
+`generate` line names. Each finding is shown as a problem is, with its lines:
+
+```
+$ fury check
+build.tel:296:5: error ↯/f.35.8.18
+project abscission: module engine: generate compiler-options: toolchain tools/bare has no tool
+compiler-options
+
+ 295│     # The options this build compiles with, as a source: what it recompiles must match
+ 296│     generate compiler-options
+ 297│     tool scalac
+```
+
+Whether a dependency resolves is not looked at, and nor is whether this Fury could build what the
+file declares: `check` says that a build file means something, not that it can yet be built.
+
+### The schema, and how it changes
+
+What a build file may say is [`build.schema.tel`](../build.schema.tel), a TELS schema, and the
+model Fury holds a build in (`fury.Model`) is derived from the same fields. A build file may name
+the schema it was written against on its first line, by that schema's signature:
+
+```
+tel 1.0 dęǣШÆ0ῺÙHẽćϊẄӂЭpώĎðpḋḞӤẉẌX8zγƟĮṽǨ
+```
+
+A file which names none is read as the schema the running Fury reads. One which names a schema
+is read if that schema is one Fury ships — the current one, or one an earlier release was
+published with, kept in [`schemas/build`](../schemas/build) — and is *compatible* with the
+current one, by TEL's subtype relation: everything a file written against it may say, the current
+schema can read. The file is then validated against the schema it names. A file naming a schema
+Fury does not ship, or cannot read, is refused, with the reason.
+
+So the schema may change, and what a change does to existing build files is decided by the suite
+rather than by review:
+
+- a published schema, `schemas/build/<n>.tel`, is never edited or removed;
+- a change to `build.schema.tel` must leave every published schema compatible with it (the test
+  "the schema fury reads can read what was written against each published one"), which adding an
+  optional field does and removing a field, or requiring a new one, does not;
+- `fury.Model` must have the fields of `build.schema.tel`, in its order (the test "the model has
+  the schema's fields, in its order");
+- when a release is to ship a changed schema, the schema is copied to `schemas/build/<n+1>.tel`,
+  and the specimen's first line is given its signature (the test "the specimen build file names
+  the schema fury reads" prints it).
+
 ## The schemas
 
 The TEL schemas a build is written against are at the root of this repository, and ship inside
 fury: `build.schema.tel`, `tool.schema.tel`, `guarantees.schema.tel`, `local.schema.tel`,
 `lock.schema.tel` and `registry.schema.tel`, with `scalac.tool.tel`, the descriptor of the
 built-in Scala tool. `build.tel` and `local.tel` are specimens: the tests validate and decode
-them, and `build.tel` deliberately exercises more than fury can yet build.
+them, and `build.tel` deliberately exercises more than fury can yet build: `fury check` finds in
+it the flag and the two settings it invents.
 
 ## Building
 

@@ -269,11 +269,18 @@ object fury extends Project:
           "lock.schema.tel", "registry.schema.tel", "scalac.tool.tel")
         .map(mill.api.BuildCtx.workspaceRoot / _)*)
 
+    def publishedSchemas = Task.Source(mill.api.BuildCtx.workspaceRoot / "schemas" / "build")
+
     // Mill gives an overriding task its own dest (the parent's is `resources.super/…`), so the
     // copies land in this task's dest, which is added to the parent's list rather than replacing it.
     override def resources = Task:
       val directory = Task.dest / "schemas"
       schemaFiles().foreach(ref => os.copy.over(ref.path, directory / ref.path.last, createFolders = true))
+
+      // The build schema as each earlier release published it (`schemas/build/<n>.tel`).
+      os.list(publishedSchemas().path).filter(_.ext == "tel").foreach: path =>
+        os.copy.over(path, directory / "build" / path.last, createFolders = true)
+
       super.resources() ++ Seq(PathRef(Task.dest))
 
   // The invocation point, ALONE in its own module (`src/launcher/fury_launcher.scala` — just the

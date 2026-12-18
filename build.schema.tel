@@ -67,11 +67,16 @@ record Setting
   field key Identifier
   field value String
 
+# A constituent is named and selector-versioned like a tool; one built by this build is
+# given by its `module` instead, as a compiler plugin the project itself provides is. Its
+# settings are the constituent's own (a plugin's options), classified by its descriptor.
 record Component
   description  A separately-versioned constituent of an edge (builds.md §14.2)
 
   field name Identifier
   field selector Selector optional
+  field module ModuleRef optional
+  field set Setting optional repeatable
 
 # An edge is an invocation kind, named by its output form (scalac/sjsir). In the
 # build file it appears only to configure: components and per-edge settings; the
@@ -84,6 +89,12 @@ record Edge
 # A toolchain entry: built-in by name, or LIRA-distributed by module reference
 # (builds.md §11) — `tool <name> [<module> [<selector>]]`. The version is a
 # selector, not an exact pin (§9.1 gap 1); exact resolution lives in build.lock.
+#
+# Where a tool is declared again — in a child toolchain, on a module, in a universe or a
+# case — the declaration is a delta over the one it inherits: flags, settings and edge
+# components add, a setting replaces one of the same key where the key takes one value,
+# and `unflag` is the subtractive counterpart of `flag`, as `omit` is of `source`. Like
+# every subtractive keyword, `unflag` in a root toolchain is a lint.
 record Tool
   description  One tool made usable by a toolchain
 
@@ -94,6 +105,7 @@ record Tool
   field flag Identifier optional repeatable
   field set Setting optional repeatable
   field edge Edge optional repeatable
+  field unflag Identifier optional repeatable
 
 # Child toolchains are deltas: they shadow edges and inherit the rest (builds.md §11).
 record Toolchain
@@ -196,9 +208,12 @@ record Source
   field glob Glob
   field form Form optional
 
+# A `provided` dependency is compiled against, and is no dependency of what is published:
+# whatever runs the code supplies it. A macro's use of the compiler is the usual case.
 record Include
   field module ModuleRef
   field selector Selector optional
+  field provided Flag optional
 
 # Egress settings under `set` are build-tool config only: closed artifacts are
 # identified by digest, so they never need a manifest home. Platforms instantiate
@@ -280,6 +295,8 @@ record Module
   field option Axis optional repeatable
   field universe Universe optional repeatable
   field host Host optional
+  field description String optional
+  field tool Tool optional repeatable  # a delta over the applied toolchain's tool
 
 record Project
   field id Identifier

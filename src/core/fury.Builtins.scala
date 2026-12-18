@@ -1,0 +1,168 @@
+                                                                                                  /*
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                                                                                                  ┃
+┃                                 ╭───╮╭───╮                                                       ┃
+┃                                 │   ││   │                                                       ┃
+┃                                 │   │╰───╯                                                       ┃
+┃                                 │   │╭───╮╭───╮╌────╮╭─────────╮                                 ┃
+┃                                 │   ││   ││   ╭──╮  ││   ╭─╮   │                                 ┃
+┃                                 │   ││   ││   │  ╰──╯│   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   ╰─╯   │                                 ┃
+┃                                 ╰───╯╰───╯╰───╯      ╰─────╌╰──╯                                 ┃
+┃                                                                                                  ┃
+┃    LIRA, version 0.1.0.                                                                          ┃
+┃    © Copyright 2026 Jon Pretty, Propensive OÜ.                                                   ┃
+┃                                                                                                  ┃
+┃    The primary distribution site is:                                                             ┃
+┃                                                                                                  ┃
+┃        https://lira.nexus/                                                                       ┃
+┃                                                                                                  ┃
+┃    Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file     ┃
+┃    except in compliance with the License. You may obtain a copy of the License at                ┃
+┃                                                                                                  ┃
+┃        https://www.apache.org/licenses/LICENSE-2.0                                               ┃
+┃                                                                                                  ┃
+┃    Unless required by applicable law or agreed to in writing,  software distributed under the    ┃
+┃    License is distributed on an "AS IS" BASIS,  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,    ┃
+┃    either express or implied. See the License for the specific language governing permissions    ┃
+┃    and limitations under the License.                                                            ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                                                                                  */
+package fury
+
+import scala.collection.immutable as sci
+
+import soundness.*
+
+// What Fury knows of the world before it has resolved anything (fury.md §7): the universes, the
+// application types, the presumption kinds, and the built-in tools with their edges, flags and
+// settings. It is written here, from LIRA's `catalog.md`, until `registry.tel` is read in its
+// place; `fury check` holds a build file to it.
+//
+// A flag or a setting has a classification (builds.md §3.1, the hashability law): one which
+// `affects output` enters a step's identity, and one which affects nothing does not. A name the
+// registry does not have cannot be classified, and so cannot be hashed, which is why a build
+// file may not use one.
+//
+// TEL identifiers are lowercase kebab, so a compiler's option is named without its prefix:
+// `-Zbare-equality` is the flag `bare-equality`, and `-Xmax-inlines 32` is `set max-inlines 32`.
+// `option` is what the tool is given for each.
+object Builtins:
+  enum Effect:
+    case Output, Nothing
+
+  // `repeats` is a setting which takes every value it is given, as `-language:` does, where
+  // another takes the last.
+  case class Flag(option: Text, effect: Effect = Effect.Output)
+  case class Setting(option: Text, effect: Effect = Effect.Output, repeats: Boolean = false)
+
+  case class Edge
+    ( components: sci.Set[Text]          = sci.Set(),
+      settings:   sci.Map[Text, Setting] = sci.Map() )
+
+  case class Tool
+    ( edges:    sci.Map[Text, Edge],
+      flags:    sci.Map[Text, Flag]    = sci.Map(),
+      settings: sci.Map[Text, Setting] = sci.Map() )
+
+  // The universes of the base schema. Those `catalog.md` reserves for a schema layer (`js`,
+  // `klib`, `wasmc`, `wasm-object`, `native/<triple>`) are not here until a layer brings them.
+  val universes: sci.Set[Text] = sci.Set(t"jvm", t"sjsir", t"nir")
+
+  // The application types, each with whether it is a family which takes a parameter
+  // (`native-exe/<triple>`), may take one (`oci-image`), or takes none.
+  enum Parameter:
+    case None, Optional, Required
+
+  val deliverables: sci.Map[Text, Parameter] =
+    sci.Map
+      ( t"jvm-app"        -> Parameter.None,
+        t"android-app"    -> Parameter.None,
+        t"xek-bundle"     -> Parameter.None,
+        t"native-image"   -> Parameter.Required,
+        t"native-exe"     -> Parameter.Required,
+        t"js-app"         -> Parameter.None,
+        t"wasm-browser"   -> Parameter.None,
+        t"wasi-component" -> Parameter.None,
+        t"wasi-module"    -> Parameter.None,
+        t"wasi-oci"       -> Parameter.None,
+        t"oci-image"      -> Parameter.Optional,
+        t"oci-index"      -> Parameter.None,
+        t"lira-tool"      -> Parameter.None )
+
+  // The presumption kinds which have, or are to have, a discipline (builds.md §12).
+  val kinds: sci.Set[Text] = sci.Set(t"envvar", t"command", t"file", t"dataset")
+
+  private def output(option: Text): Flag = Flag(option)
+  private def diagnostic(option: Text): Flag = Flag(option, Effect.Nothing)
+
+  // The Scala compiler: Scala's own options, then those of Proscala, the fork whose `-Z` options
+  // each turn on one of its behaviours.
+  private val scalac: Tool =
+    Tool
+      ( edges =
+          sci.Map
+            ( t"jvm"   -> Edge(settings = sci.Map(t"release" -> Setting(t"-release"))),
+              t"sjsir" -> Edge(sci.Set(t"scala-js"), sci.Map(t"module" -> Setting(t"-scalajs"))),
+              t"nir"   -> Edge(sci.Set(t"scala-native")) ),
+        flags =
+          sci.Map
+            ( t"experimental"         -> output(t"-experimental"),
+              t"new-syntax"           -> output(t"-new-syntax"),
+              t"preview"              -> output(t"-preview"),
+              t"no-flexible-types"    -> output(t"-Yno-flexible-types"),
+              t"explicit-nulls"       -> output(t"-Yexplicit-nulls"),
+              t"check-all-patmat"     -> output(t"-Ycheck-all-patmat"),
+              t"cc-new"               -> output(t"-Ycc-new"),
+              t"no-predef"            -> output(t"-Yno-predef"),
+              t"verbose"              -> diagnostic(t"-verbose"),
+              t"feature"              -> diagnostic(t"-feature"),
+              t"deprecation"          -> diagnostic(t"-deprecation"),
+              t"implausible-patterns" -> diagnostic(t"-Wimplausible-patterns"),
+              t"alias-captures"       -> output(t"-Zalias-captures"),
+              t"bare-any"             -> output(t"-Zbare-any"),
+              t"bare-equality"        -> output(t"-Zbare-equality"),
+              t"diagnostic-givens"    -> output(t"-Zdiagnostic-givens"),
+              t"distinct-unions"      -> output(t"-Zdistinct-unions"),
+              t"explanation-givens"   -> output(t"-Zexplanation-givens"),
+              t"frozen-pure"          -> output(t"-Zfrozen-pure"),
+              t"gatherable-patterns"  -> output(t"-Zgatherable-patterns"),
+              t"gatherable-varargs"   -> output(t"-Zgatherable-varargs"),
+              t"given-prefixes"       -> output(t"-Zgiven-prefixes"),
+              t"inline-source-maps"   -> output(t"-Zinline-source-maps"),
+              t"opaque-mutability"    -> output(t"-Zopaque-mutability"),
+              t"pure-iarrays"         -> output(t"-Zpure-iarrays"),
+              t"retains-bounds"       -> output(t"-Zretains-bounds"),
+              t"retains-skolems"      -> output(t"-Zretains-skolems"),
+              t"scrutinee-binders"    -> output(t"-Zscrutinee-binders"),
+              t"spreadable-varargs"   -> output(t"-Zspreadable-varargs"),
+              t"unboxed-pure-types"   -> output(t"-Zunboxed-pure-types"),
+              t"union-captures"       -> output(t"-Zunion-captures") ),
+        settings =
+          sci.Map
+            ( t"encoding"    -> Setting(t"-encoding"),
+              t"max-inlines" -> Setting(t"-Xmax-inlines"),
+              t"language"    -> Setting(t"-language:", repeats = true),
+              t"imports"     -> Setting(t"-Yimports:"),
+              t"unused"      -> Setting(t"-Wunused:", Effect.Nothing, repeats = true) ) )
+
+  private val javac: Tool =
+    Tool
+      ( edges    = sci.Map(t"jvm" -> Edge(settings = sci.Map(t"release" -> Setting(t"--release")))),
+        flags    = sci.Map(t"verbose" -> diagnostic(t"-verbose")),
+        settings = sci.Map(t"encoding" -> Setting(t"-encoding")) )
+
+  // The built-in tools whose descriptors Fury has: what a build file says of one of them is
+  // held to its descriptor.
+  val tools: sci.Map[Text, Tool] = sci.Map(t"scalac" -> scalac, t"javac" -> javac)
+
+  // Every built-in tool, by name. One which has no descriptor here is usable, and what is said
+  // of it is not checked, as it is not for a tool which is a LIRA release, whose descriptor is
+  // its release's to give. A tool which is neither built in nor a release does not exist.
+  val names: sci.Set[Text] =
+    tools.keySet ++
+      sci.Set
+        ( t"kotlinc", t"tsc", t"rustc", t"sjs-linker", t"wasm-ld", t"jar", t"d8", t"native-image",
+          t"xek", t"docker", t"oci", t"clang" )

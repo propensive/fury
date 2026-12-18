@@ -1,4 +1,4 @@
-tel 1.0 ώẅẃЊμḁẍDβĮδ3ΎƏƒŀӁῡϏTӛ8ӛẍḠvęЖί1ȑuΪ
+tel 1.0 ᾱḩΫw6ґǼſȧƝrÇλĥfEMẙḞLƧЌkNοқżЬḋgǼңӤ
 
 # Checked in to the repository; per-user settings live in local.tel beside this file
 # (gitignored): transport overrides for repositories, default option selections, the
@@ -90,6 +90,12 @@ toolchain tools
   # L118 — so publication waits until the fork is published.
   toolchain forked
     tool myscalac example/scalac-fork
+      # A constituent may also be built by this build, and is then named by its module in
+      # place of a selector: a compiler plugin the project provides. Its settings are its own.
+      edge jvm
+        component style
+          module example/style
+          set columns 100
 
 # A repository provides transport and scope for source dependencies — never identity
 # or version authority. Version→commit association comes from published manifests'
@@ -195,6 +201,11 @@ project example # a project with the id "example"
     # A tag selector: the token isn't x.y[.z]-shaped, so it resolves via §12.6 tags
     # (signed, immutable) rather than a version prefix. Same lockfile treatment.
     include soundness.dev/probably jupiter
+
+    # A provided dependency is compiled against, and is no dependency of what is published:
+    # whatever runs the code supplies it, as the compiler does for a macro.
+    include soundness.dev/compiler-api 3.9
+      provided
 
     # An integration axis (§9.5): alternative dependency vectors, selected by
     # dependency resolution (canonical assignment, §13.3). Cases are ranked by
@@ -373,11 +384,24 @@ project example # a project with the id "example"
     include soundness.dev/compiler-core 2.1
     artifact plugin lira-tool
 
-  # A module electing the forked compiler: per-module toolchain selection.
+  # A compiler plugin, compiled as any module is, and a constituent of the forked
+  # toolchain's jvm edge. It is built with the stock `tools`, as `scalac-fork` is: a
+  # toolchain may not be applied to the build of a module it references (lint).
+  module style
+    description  The checker of this project's own style
+    source src/style/*.scala
+
+  # A module electing the forked compiler: per-module toolchain selection. Its `tool` block
+  # is a delta over the toolchain it applies, for this module alone: flags and settings add,
+  # a setting replaces the one of its key, and `unflag` takes a flag away, as `omit` does a
+  # source.
   module fork-test
     apply tools/forked
     source src/fork-test/*.scala
     include core
+    tool scalac
+      unflag experimental
+      set encoding ISO-8859-1
 
 
 # A topology is the common architecture that every environment instantiates: which

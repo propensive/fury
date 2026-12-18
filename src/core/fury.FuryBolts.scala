@@ -39,6 +39,10 @@ package fury
 object FuryBolts:
   // Errors 2 to 10 of `core` are retired: they were the lint's findings, released as such, and
   // are now those of `lint`, ↯/f.35.*. A code is never reused, so no new error takes them.
+  //
+  // Error 11 is retired too: it was a build file which validated and yet could not be decoded by
+  // hand, which the derived decoder has no case of. Error 14 is a build file Fury cannot use,
+  // other than for what TEL finds in it (`Buildfile.Error`).
   final val core     = 33
   final val launcher = 34
 
