@@ -87,11 +87,11 @@ object Lint:
 
   def apply(build: Model.Build): List[Finding] =
     // A name which is declared twice is that of its first declaration.
-    val modules: Map[(Text, Text), Model.Module] =
-      build.project.bind: project =>
-        project.module.map { module => (project.id, module.name) -> module }
-
-      . reverse.to[Map]
+    val modules: Map[(Text, Text), Model.Module] = Map.build: modules =>
+      build.project.each: project =>
+        project.module.each: module =>
+          val name = (project.id, module.name)
+          if !modules.defines(name) then modules(name) = module
 
     val scope = Scope(modules, toolchains(build))
 
@@ -143,27 +143,30 @@ object Lint:
   // The tools each toolchain makes usable, by the toolchain's path: a child's are its parent's,
   // changed by its own declarations.
   private def toolchains(build: Model.Build): Map[Text, Tools] =
-    def recur(toolchain: Model.Toolchain, path: Text, inherited: Tools): List[(Text, Tools)] =
-      val tools: Tools = varied(inherited, toolchain.tool)
+    Map.build: toolchains =>
+      def recur(toolchain: Model.Toolchain, path: Text, inherited: Tools): Unit =
+        val tools: Tools = varied(inherited, toolchain.tool)
+        toolchains(path) = tools
+        toolchain.toolchain.each { child => recur(child, t"$path/${child.name}", tools) }
 
-      val children: List[(Text, Tools)] = toolchain.toolchain.bind: child =>
-        recur(child, t"$path/${child.name}", tools)
-
-      (path -> tools) :: children
-
-    build.toolchain.bind { toolchain => recur(toolchain, toolchain.name, Map()) }.to[Map]
+      build.toolchain.each { toolchain => recur(toolchain, toolchain.name, Map()) }
 
   // The tools of a toolchain after declarations which are deltas over it.
   private def varied(tools: Tools, deltas: List[Model.Tool]): Tools =
-    deltas.fold(tools): (tools, delta) =>
-      val prior: Usable = tools.at(delta.name).or(Usable(Set(), false))
-      val unset: Set[Text] = delta.unflag.to[Set]
-      val set: List[Text] = delta.flag.fold(prior.flags.to[List]) { (set, flag) => flag :: set }
-      val flags: Set[Text] = set.filter(!unset.has(_)).to[Set]
-      val usable = Usable(flags, prior.distributed || delta.module.present)
+    if deltas.nil then tools else
+      val varied = Map.thaw(tools)
 
-      // A map is made whole, and not edited: this one has a tool or two.
-      ((delta.name -> usable) :: tools.to[List].filter(_(0) != delta.name)).to[Map]
+      deltas.each: delta =>
+        val prior: Usable = varied.fetch(delta.name, Usable(Set(), false))
+        val unset: Set[Text] = delta.unflag.to[Set]
+
+        val flags: Set[Text] = Set.build: flags =>
+          prior.flags.each { flag => if !unset.has(flag) then flags.add(flag) }
+          delta.flag.each { flag => if !unset.has(flag) then flags.add(flag) }
+
+        varied(delta.name) = Usable(flags, prior.distributed || delta.module.present)
+
+      Map.freeze(varied)
 
   // A module of the build by a reference to it from `project`, or from no project: `Unset` when
   // the reference is to a module of this build which does not exist, and the reference itself

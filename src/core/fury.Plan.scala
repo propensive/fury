@@ -86,59 +86,58 @@ object Plan:
       case owner :: name :: Nil => if owner.contains(t".") then Unset else Step(owner, name)
       case _                    => Unset
 
-  // The modules of the build which a tool, or one of its constituents, is built from.
-  private def provided(tools: List[Model.Tool]): List[Text] =
-    tools.bind: tool =>
-      val constituents: List[Text] = tool.edge.bind(_.component.bind(_.module.let(List(_)).or(Nil)))
-      tool.module.lay(constituents)(_ :: constituents)
+  // The modules of the build which each of some tools, and each of its constituents, is built
+  // from, added to `modules`.
+  private def provided(tools: List[Model.Tool], modules: List.Builder[Text]^): Unit =
+    tools.each: tool =>
+      tool.module.let(modules.add(_))
+      tool.edge.each(_.component.each(_.module.let(modules.add(_))))
 
   // The same for each toolchain, by its path: a child's are its parent's and its own.
   private def provisions(build: Model.Build): Map[Text, List[Text]] =
-    def recur(toolchain: Model.Toolchain, path: Text, inherited: List[Text])
-    :   List[(Text, List[Text])] =
+    Map.build: provisions =>
+      def recur(toolchain: Model.Toolchain, path: Text, inherited: List[Text]): Unit =
+        val all: List[Text] = List.build: all =>
+          inherited.each(all.add(_))
+          provided(toolchain.tool, all)
 
-      val all: List[Text] = provided(toolchain.tool).fold(inherited) { (all, one) => one :: all }
+        provisions(path) = all
+        toolchain.toolchain.each { child => recur(child, t"$path/${child.name}", all) }
 
-      val children: List[(Text, List[Text])] = toolchain.toolchain.bind: child =>
-        recur(child, t"$path/${child.name}", all)
-
-      (path -> all) :: children
-
-    build.toolchain.bind { toolchain => recur(toolchain, toolchain.name, Nil) }.to[Map]
+      build.toolchain.each { toolchain => recur(toolchain, toolchain.name, Nil) }
 
   // The whole build: each module of the build file, pointing at each step it needs. A step
   // which is needed and is no module of the build file is a node here all the same.
   def graph(build: Model.Build): Digraph[Step] =
     val provisions: Map[Text, List[Text]] = this.provisions(build)
 
-    val needs: List[(Step, Set[Step])] = build.project.bind: project =>
-      project.module.map: module =>
-        val step = Step(project.id, module.name)
-        val applied: Optional[Text] = module.apply.or(project.apply)
+    val needs: Map[Step, Set[Step]] = Map.build: needs =>
+      build.project.each: project =>
+        project.module.each: module =>
+          val step = Step(project.id, module.name)
 
-        val written: List[List[Text]] =
-          List
-            ( module.include.map(_.module),
-              module.universe.bind(_.include.map(_.module)),
-              module.assemble.let { assembly => List(assembly.module) }.or(Nil),
-              applied.let(provisions.at(_)).or(Nil),
-              provided(module.tool),
-              module.universe.bind { universe => provided(universe.tool) } )
+          // What the step needs, as it is written: each a reference from the step's project.
+          val written: List[Text] = List.build: written =>
+            module.include.each { include => written.add(include.module) }
+            module.universe.each(_.include.each { include => written.add(include.module) })
+            module.assemble.let { assembly => written.add(assembly.module) }
+            module.apply.or(project.apply).let(provisions.at(_)).let(_.each(written.add(_)))
+            provided(module.tool, written)
+            module.universe.each { universe => provided(universe.tool, written) }
 
-        val needed: List[Step] = written.bind(_.bind(local(_, project.id).let(List(_)).or(Nil)))
-        step -> needed.filter(_ != step).to[Set]
+          needs(step) = Set.build: needed =>
+            written.each: reference =>
+              local(reference, project.id).let { need => if need != step then needed.add(need) }
 
-    Digraph(needs.to[Map])
+    Digraph(needs)
 
   case class Planned(target: Step, steps: Dag[Step])
 
   // The plan to build the module `reference` names: the steps it reaches, itself among them.
   def apply(build: Model.Build, reference: Text): Planned | Fault =
-    val modules: Set[Step] =
-      build.project.bind: project =>
-        project.module.map { module => Step(project.id, module.name) }
-
-      . to[Set]
+    val modules: Set[Step] = Set.build: modules =>
+      build.project.each: project =>
+        project.module.each { module => modules.add(Step(project.id, module.name)) }
 
     local(reference, t"").let { step => if modules.has(step) then step else Unset }
     . lay[Planned | Fault](Fault.Unknown(reference)): target =>
