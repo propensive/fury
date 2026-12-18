@@ -2,7 +2,7 @@ tel 1.0 specification.tel/tels:1.0.0
 name registry
 
 # Draft TEL schema for registry.tel (fury.md §7; formerly universes.tel), the
-# machine-readable registry whose prose precursor is design/catalog.md: forms,
+# machine-readable registry whose prose precursor is lira's design/catalog.md: forms,
 # parameters, presumption kinds, tools, host-contract families and the schemas the
 # tool ships. One document; each built-in tool's descriptor is a sibling
 # <name>.tool.tel under tool.schema.tel, referenced by name. Edge kinds are not
