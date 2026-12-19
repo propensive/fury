@@ -106,12 +106,12 @@ object Plan:
 
       build.toolchain.each { toolchain => recur(toolchain, toolchain.name, Nil) }
 
-  // The whole build: each module of the build file, pointing at each step it needs. A step
-  // which is needed and is no module of the build file is a node here all the same.
-  def graph(build: Model.Build): Digraph[Step] =
+  // The whole build: each module of the build file, with each step it needs. A step which is
+  // needed and is no module of the build file has no entry of its own.
+  private def needs(build: Model.Build): Map[Step, Set[Step]] =
     val provisions: Map[Text, List[Text]] = this.provisions(build)
 
-    val needs: Map[Step, Set[Step]] = Map.build: needs =>
+    Map.build: needs =>
       build.project.each: project =>
         project.module.each: module =>
           val step = Step(project.id, module.name)
@@ -129,24 +129,45 @@ object Plan:
             written.each: reference =>
               local(reference, project.id).let { need => if need != step then needed.add(need) }
 
-    Digraph(needs)
 
-  case class Planned(target: Step, steps: Dag[Step])
+  def graph(build: Model.Build): Digraph[Step] = Digraph(needs(build))
+
+  // A plan has the steps which were asked for, and every step any of them needs.
+  case class Planned(targets: List[Step], steps: Dag[Step]):
+    def label: Text = targets.map(_.reference).join(t", ")
 
   // The plan to build the module `reference` names: the steps it reaches, itself among them.
-  def apply(build: Model.Build, reference: Text): Planned | Fault =
-    val modules: Set[Step] = Set.build: modules =>
-      build.project.each: project =>
-        project.module.each { module => modules.add(Step(project.id, module.name)) }
+  def apply(build: Model.Build, reference: Text): Planned | Fault = of(build, List(reference))
 
-    local(reference, t"").let { step => if modules.has(step) then step else Unset }
-    . lay[Planned | Fault](Fault.Unknown(reference)): target =>
-        safely(graph(build).descendants(target)).lay[Planned | Fault](Fault.Unknown(reference)):
-          reached =>
-            val absent: Optional[Fault] =
-              reached.edges.to[List].seek { (step, needed) => !modules.has(needed) }.let:
-                (step, needed) => Fault.Absent(step, needed)
+  // The plan to build each module some references name: the steps they reach between them.
+  def of(build: Model.Build, references: List[Text]): Planned | Fault =
+    val needs: Map[Step, Set[Step]] = this.needs(build)
 
-            absent.or:
-              reached.cycle.let(Fault.Circular(_)).or:
-                safely(reached.acyclic).let(Planned(target, _)).or(Fault.Circular(Nil))
+    val unknown: Optional[Fault] =
+      references.seek { reference => !local(reference, t"").lay(false)(needs.defines(_)) }
+      . let(Fault.Unknown(_))
+
+    unknown.or:
+      val targets: List[Step] = references.bind { reference => local(reference, t"").lay(Nil)(List(_)) }
+
+      // What the targets reach, each step with what it needs; a step which is needed and is
+      // no module of the build is reached too, and needs nothing.
+      val reached: Map[Step, Set[Step]] = Map.build: reached =>
+        def visit(step: Step): Unit =
+          if !reached.defines(step) then
+            val needed: Set[Step] = needs.at(step).or(Set())
+            reached(step) = needed
+            needed.each(visit(_))
+
+        targets.each(visit(_))
+
+      val absent: Optional[Fault] =
+        reached.to[List].bind { (step, needed) => needed.to[List].map((step, _)) }
+        . seek { (step, needed) => !needs.defines(needed) }
+        . let { (step, needed) => Fault.Absent(step, needed) }
+
+      absent.or:
+        val graph: Digraph[Step] = Digraph(reached)
+
+        graph.cycle.let(Fault.Circular(_)).or:
+          safely(graph.acyclic).let(Planned(targets, _)).or(Fault.Circular(Nil))

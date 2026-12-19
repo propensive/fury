@@ -55,6 +55,10 @@ scalar Entry
   description  An extractable named entry: an artifact's name, or a container-format name for a §13.6 canonical derivative (jar)
   validate     entry
 
+scalar Parameter
+  description  A command's argument as it is written on the command line: --only
+  validate     parameter
+
 scalar Platform
   description  A value of a parameterized application-type family's parameter, e.g. linux/amd64 (builds.md §15.2)
   validate     form
@@ -136,15 +140,15 @@ record Extract
 # unless `option` names an axis — then supplying it is a selection with a CLI `set`'s
 # standing. Undeclared `key=value` arguments are errors; there is no passthrough tail.
 record Argument
-  description  One named argument, `arg <name> [<default>]`, optionally selecting an option axis
+  description  One named argument, `argument --<name> [<default>]`, optionally selecting an option axis
 
-  field name Identifier
+  field name Parameter
   field default String optional
   field option Identifier optional
 
 record Command
   field name Identifier
-  field arg Argument optional repeatable
+  field argument Argument optional repeatable
   field build Build optional repeatable
   field run Run optional repeatable
   field watch Watch optional repeatable

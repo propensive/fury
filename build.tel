@@ -1,4 +1,4 @@
-tel 1.0 ÞKῡӝҚẂЪȐẋqȑΪḀv6qzCδĿҚȑYήιϏƧẽẽĄx1Ð
+tel 1.0 ąΎûÃAǽiĒƠШęẉλṛЂЖΫQґAưṛῚЪƕӜBΔVẘӟżḢ
 
 # Checked in to the repository; per-user settings live in local.tel beside this file
 # (gitignored): transport overrides for repositories, default option selections, the
@@ -13,9 +13,10 @@ command dev    # continuous compilation, watching all changes
     set optimization debug   # option selection; overridable at the command line
 
 command test   # run the tests
-  # A declared argument (fury.md §12): `fury test only=Foo`; undeclared arguments are
-  # errors, and there is no passthrough tail. Occasion-class: it enters no identity.
-  arg only *
+  # A declared argument (fury.md §12): `fury test --only Foo`, or `--only=Foo`; undeclared
+  # arguments are errors, and there is no passthrough tail. Occasion-class: it enters no
+  # identity. The `run` line has its value as `$only`.
+  argument --only *
   run example/test $only
 
 # Extraction is the one way content leaves the hidden store: entries are named by

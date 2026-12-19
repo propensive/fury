@@ -194,7 +194,7 @@ object Lint:
 
   private def command(scope: Scope, command: Model.Command, place: Place): List[Finding] =
     val at = t"command ${command.name}"
-    val arguments: Set[Text] = command.arg.map(_.name).to[Set]
+    val arguments: Set[Text] = command.argument.map(_.key).to[Set]
 
     def missing(keyword: Text, reference: Text, place: Place): Finding =
       refuse(code(4, 11), place, t"$at: $keyword $reference: there is no such module in this build")
@@ -257,7 +257,13 @@ object Lint:
       if local(scope, extract.module, Unset).present then Nil
       else List(missing(t"extract", extract.module, place / (t"extract", index)))
 
-    builds + runs + extracts
+    // A command is run by its name, as `fury <name>`, and Fury's own subcommands come first.
+    val shadowed =
+      if !Commanding.reserved.has(command.name) then Nil else List:
+        val message = t"$at: fury ${command.name} is fury's own command, so this one cannot be run"
+        caution(code(4, 12), place, message)
+
+    shadowed + builds + runs + extracts
 
   private def toolchain
     ( scope:     Scope,

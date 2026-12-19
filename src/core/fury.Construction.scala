@@ -178,7 +178,7 @@ object Construction:
       recipe.obstacles + recipe.external.filter(supplied(_).absent).map: include =>
         t"it includes ${include.module} from beyond the build, which nothing resolves yet"
 
-    Out.println(t"fury: building ${plan.target.reference} with Scala ${Dotty.version}")
+    Out.println(t"fury: building ${plan.label} with Scala ${Dotty.version}")
 
     val unapplied: List[Text] =
       distinct(order.bind { step => recipes.at(step).lay(List[Text]())(_.unapplied) })
@@ -335,9 +335,9 @@ object Construction:
     val time: Text = seconds(now() - began)
 
     if built == total then
-      Out.println(t"fury: built ${plan.target.reference}: $total steps in $time, into $home")
+      Out.println(t"fury: built ${plan.label}: $total steps in $time, into $home")
       Exit.Ok
     else
-      val target: Text = plan.target.reference
+      val target: Text = plan.label
       Out.println(t"fury: $target was not built: $built of $total steps were, in $time")
       BuildFailed

@@ -20,6 +20,7 @@ reach another on a different machine; it cannot yet build.
 ```sh
 fury check                    # read build.tel, and report its errors and what it names but does not declare
 fury build gossamer/core      # build a module, and each module it needs
+fury test --only Foo          # run a `command` of build.tel by its name, with its arguments
 fury log                      # what this instance has been doing; --follow keeps showing it until
                               # Ctrl+C, and --log-level fine or warn shows more or less
 fury swarm                    # the connections this daemon keeps, and the callers keeping one to it
@@ -309,6 +310,31 @@ This is a first build, and a plain one:
 - Nothing is remembered: every step is compiled every time. The output is in the user's cache,
   under `fury/build`, by the project's path: each step's `classes`, and beside them the
   `options` its compiler was given.
+
+### Commands
+
+A `command` of the build file is a subcommand of `fury`, offered with the rest when a command
+line is completed:
+
+```tel
+command test
+  argument --only *
+  run example/test $only
+```
+
+is run as `fury test`, and its argument is given as `--only Foo` or `--only=Foo`. An argument is
+declared as it is given, with its dashes, and may have a default; a `run` line has its value by
+its name alone, as `$only`. A word which is not a declared argument is an error, and so is an
+operand: a command takes nothing it does not say it takes.
+
+The modules a command builds, and those it runs, are built together, as one plan. That is as far
+as a command is yet carried out: nothing runs a module, extracts from the store or watches a
+file, and a step's choice of artifact or option changes nothing. Each of these is said, and a
+command with a `run` or an `extract` ends with status 7.
+
+Fury's own subcommands come first, so a command named `check`, say, cannot be run, and `fury
+check` warns of it. `build` is the exception: `fury build <project>/<module>` builds a module,
+and `fury build` with no module is the build file's `command build`, where there is one.
 
 ### The schema, and how it changes
 

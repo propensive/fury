@@ -65,14 +65,18 @@ object Model:
   case class Registry(coordinate: Text, selector: Optional[Text] = Unset)
 
   case class Command
-    ( name:    Text,
-      arg:     List[Argument]  = Nil,
-      build:   List[BuildStep] = Nil,
-      run:     List[RunStep]   = Nil,
-      watch:   List[Watch]     = Nil,
-      extract: List[Extract]   = Nil )
+    ( name:     Text,
+      argument: List[Argument]  = Nil,
+      build:    List[BuildStep] = Nil,
+      run:      List[RunStep]   = Nil,
+      watch:    List[Watch]     = Nil,
+      extract:  List[Extract]   = Nil )
 
-  case class Argument(name: Text, default: Optional[Text] = Unset, option: Optional[Text] = Unset)
+  // An argument is named as it is given on the command line, `--only`; `key` is the name alone,
+  // by which a `run` line refers to its value, as `$only`.
+  case class Argument(name: Text, default: Optional[Text] = Unset, option: Optional[Text] = Unset):
+    def key: Text = if name.starts(t"--") then name.skip(2) else name
+
   case class Selection(option: Text, `case`: Text)
   case class BuildStep(module: Text, artifact: List[Text] = Nil, set: List[Selection] = Nil)
   case class RunStep(module: Text, argument: List[Text] = Nil, set: List[Selection] = Nil)
@@ -201,7 +205,7 @@ object Model:
       environment: List[Environment] = Nil )
 
   case class Service
-    ( name:    Text,
+    ( name:     Text,
       deploy:  Optional[Text] = Unset,
       address: Optional[Text] = Unset,
       require: List[Text]     = Nil,

@@ -103,7 +103,7 @@ object Building:
     val reduced: Dag[Plan.Step] = plan.steps.reduction
 
     val vertices: List[Block.Vertex] = reduced.linearized.map: step =>
-      val tone: Optional[Tone] = if step == plan.target then Tone.Accent else Unset
+      val tone: Optional[Tone] = if plan.targets.exists(_ == step) then Tone.Accent else Unset
       Block.Vertex(step.reference, Inline.text(step.reference), tone)
 
     val edges: List[Block.Edge] = reduced.edges.to[List].map: (step, needed) =>
@@ -111,9 +111,9 @@ object Building:
 
     Block.Graph(vertices, edges)
 
-  private def show(plan: Plan.Planned, width: Int)(using Stdio, Environment): Unit =
+  def show(plan: Plan.Planned, width: Int)(using Stdio, Environment): Unit =
     val count: Int = plan.steps.size
     val steps: Text = if count == 1 then t"1 step" else t"$count steps"
-    Out.println(t"$steps to build ${plan.target.reference}, each beneath those it needs:")
+    Out.println(t"$steps to build ${plan.label}, each beneath those it needs:")
     Out.println(t"")
     TerminalRenderer().printOut(List(graph(plan)), width)

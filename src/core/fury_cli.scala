@@ -86,12 +86,47 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
 
     // The suggestions are made here, and not in the command: they are asked for as a command
     // line is completed, when no command runs.
+    // `fury build` with a module builds it; with none, it is the build file's `command build`,
+    // where there is one, and so has that command's arguments.
     case ui.Build() :: rest =>
-      Building.suggest(rest, summon[Cli].workingDirectory.directory())
-      val target: Optional[Text] = rest.head.let { (argument: Argument) => argument() }
+      val directory: Text = summon[Cli].workingDirectory.directory()
+      val words: List[Text] = rest.map { (argument: Argument) => argument() }
+      val target: Optional[Text] = words.seek { word => word != t"" && !word.starts(t"-") }
+
+      val command: Optional[Model.Command] =
+        Buildfile.in(directory).let(_.build).let(_.command.seek(_.name == t"build"))
+
+      Building.suggest(rest, directory)
+      command.let(Commanding.suggest(_, rest))
 
       ambient:
-        Building.run(summon[WorkingDirectory].directory(), target, width)
+        if target.present || command.absent
+        then Building.run(summon[WorkingDirectory].directory(), target, width)
+        else command.lay(Exit.Ok: Commanding.Outcome): command =>
+          Commanding.run(summon[WorkingDirectory].directory(), command, words, width)
+
+    // A command of the build file. Each is tried, so that each is offered as a command line
+    // is completed, when none is yet matched.
+    case head :: rest =>
+      val directory: Text = summon[Cli].workingDirectory.directory()
+      val commands: List[Model.Command] = Commanding.declared(directory)
+      val subcommands: List[Subcommand] = commands.map(Commanding.subcommand(_))
+
+      commands.seek { command => Commanding.subcommand(command).unapply(head) } match
+        case command: Model.Command =>
+          Commanding.suggest(command, rest)
+          val words: List[Text] = rest.map { (argument: Argument) => argument() }
+
+          ambient:
+            Commanding.run(summon[WorkingDirectory].directory(), command, words, width)
+
+        case _ =>
+          ambient(Fury.usage(List(ui.Check, ui.Build) + subcommands))
 
     case _ =>
-      ambient(Fury.usage(List(ui.Check, ui.Build)))
+      val directory: Text = summon[Cli].workingDirectory.directory()
+
+      val subcommands: List[Subcommand] =
+        Commanding.declared(directory).map(Commanding.subcommand(_))
+
+      ambient(Fury.usage(List(ui.Check, ui.Build) + subcommands))

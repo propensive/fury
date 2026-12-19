@@ -60,6 +60,7 @@ object Validators:
           case "entry"         => form(value, 10, t"an entry")
           case "discipline-id" => disciplineId(value)
           case "effect"        => effect(value)
+          case "parameter"     => parameter(value)
           case _               => unknown(method)
 
         case Request.Struct(method, _) => unknown(method)
@@ -126,6 +127,11 @@ object Validators:
   private def effect(value: Text): Response =
     if value == t"output" || value == t"nothing" then Response.Valid
     else fail(value, 12, t"a setting affects `output` or `nothing`")
+
+  // A command's argument, as it is written on the command line: `--`, then a kebab-case name.
+  private def parameter(value: Text): Response =
+    if matches(value, "--" + segment) then Response.Valid
+    else fail(value, 13, t"an argument is named as it is given, --<name>, in kebab-case")
 
   private def toolchainRef(value: Text): Response =
     if matches(value, segment + "(/" + segment + ")*") then Response.Valid
