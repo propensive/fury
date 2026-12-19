@@ -32,6 +32,8 @@
                                                                                                   */
 package fury
 
+import java.util.concurrent.atomic as juca
+
 import soundness.*
 
 import filesystemBackends.javaBaseFilesystem
@@ -59,8 +61,10 @@ object BuildFailed extends Status(5, t"the build failed")
 // beside the `options` its compiler was given.
 //
 // On a terminal the build runs behind a board (`pyrocosm.Board`), as Fuel's compile does: what
-// each step's compiler says, as it ends, above a gauge of the steps which are done and the
-// names of those being compiled. The same is printed once the board has closed, so that it is
+// each step's compiler says, as it ends, above a gauge for each step being compiled, of how far
+// its compiler has got, and beneath those a gauge of the steps which are done. A step's gauge
+// is there from when its compiler starts until it ends, so the band of gauges grows and
+// shrinks as the build goes. The same is printed once the board has closed, so that it is
 // there to scroll back to. Where the input or the output is not a terminal there is no board,
 // and each step is printed as it ends. Leaving the board (Escape, Ctrl+C) abandons the build:
 // no further step is started, and those being compiled are waited for.
@@ -168,6 +172,14 @@ object Construction:
 
   private case class Running(step: Plan.Step, task: Task[Dotty.Run], sources: Int)
 
+  // How far the compiler of a step has got, and at what, while it runs: written by its task,
+  // and read by whichever thread paints the gauges.
+  private class Advance(val step: Plan.Step):
+    val state: juca.AtomicReference[Compiler.Progress] =
+      juca.AtomicReference(Compiler.Progress(0.0, t""))
+
+    val ended: juca.AtomicBoolean = juca.AtomicBoolean(false)
+
   // A notice about more lines than a reader wants to be shown is about the first of them.
   private val tall: Int = 12
 
@@ -217,16 +229,43 @@ object Construction:
     val total: Int = order.count { _ => true }
     val ended: java.util.concurrent.atomic.AtomicInteger = java.util.concurrent.atomic.AtomicInteger(0)
 
-    // The gauge: the steps whose end is known over all of them, and those being compiled.
-    def gauge(running: List[Running]): Unit = board.let: board =>
+    // Every step whose compiler has been started, oldest first: those which have ended are
+    // dropped as each new one starts.
+    val advances: juca.AtomicReference[List[Advance]] = juca.AtomicReference(Nil)
+
+    def begun(step: Plan.Step): Advance =
+      val advance = Advance(step)
+      advances.updateAndGet { known => known.nn.filter(!_.ended.get) + List(advance) }
+      advance
+
+    // The gauges: one for each step being compiled, of how far its compiler has got and at
+    // what, and beneath them the steps whose end is known over all of them. It is painted
+    // whenever a step starts or ends, and whenever a compiler says it has got further.
+    def gauge(): Unit = board.let: board =>
       val count: Int = ended.get
-      val names: List[Text] = running.map(_.step.reference)
-      val steps: Text = t"$count of $total steps done"
 
-      val caption: Text =
-        if names.nil then steps else t"$steps; compiling ${names.join(t", ")}"
+      val compiling: List[pyrocosm.Activity] =
+        advances.get.nn.filter(!_.ended.get).map: advance =>
+          val progress: Compiler.Progress = advance.state.get.nn
 
-      board.gauge(pyrocosm.Status.Fraction(count.toDouble/total.max(1)), caption)
+          // Several phases which the compiler runs as one are named by the first of them.
+          val stage: Text =
+            if !progress.stage.starts(t"MegaPhase{") then progress.stage
+            else progress.stage.skip(10).cut(t",").head.cut(t"}").head
+
+          pyrocosm.Activity
+            ( advance.step.reference,
+              pyrocosm.Inline.text(advance.step.reference),
+              pyrocosm.Status.Fraction(progress.complete),
+              state = if stage == t"" then Nil else pyrocosm.Inline.text(stage) )
+
+      val whole: pyrocosm.Activity =
+        pyrocosm.Activity
+          ( t"progress",
+            pyrocosm.Inline.text(t"$count of $total steps done"),
+            pyrocosm.Status.Fraction(count.toDouble/total.max(1)) )
+
+      board.interface.activities() = (compiling + List(whole)).to[Sequence]
 
     journal.line(t"fury: building ${plan.label} with Scala ${Dotty.version}")
 
@@ -275,6 +314,13 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           // The task holds the monitor it runs under, which outlives the build; it is vouched
           // pure so that those running can be kept in a list. Each source is read in it, and
           // is named by its path, which is how a diagnostic names it.
+          val advance: Advance = begun(recipe.step)
+
+          val progress: Compiler.Progress -> Unit =
+            scala.caps.unsafe.unsafeAssumePure: (progress: Compiler.Progress) =>
+              advance.state.set(progress)
+              gauge()
+
           val task: Task[Dotty.Run] =
             scala.caps.unsafe.unsafeAssumePure:
               async:
@@ -282,7 +328,10 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                   files.each: file =>
                     texts(file) = path(file).let(Filing.text(_)).or(t"")
 
-                Dotty.compile(options, entries, texts, target)
+                try Dotty.compile(options, entries, texts, target)(progress)
+                finally
+                  advance.ended.set(true)
+                  gauge()
 
           Running(recipe.step, task, files.count { _ => true })
 
@@ -353,7 +402,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         if abandoned || running.count { _ => true } >= width then Unset
         else waiting.seek(settled(_))
 
-      gauge(running)
+      gauge()
 
       // Nothing can start: the oldest of those running is waited for, and when none is
       // running, every step has its verdict.

@@ -310,8 +310,10 @@ module core
 ```
 
 On a terminal the build runs behind a board, which fills the screen: the same report, growing
-as each step ends, above a bar which fills as the steps are done and says how many are, and
-which are being compiled. When the build ends the board closes and the whole report is printed,
+as each step ends, above a bar which fills as the steps are done and says how many are. Above
+that bar is one for each step being compiled, which fills as its compiler goes and names the
+phase it is at: it is there from when the compiler starts until it ends, so the report has
+the rows these bars leave it. When the build ends the board closes and the whole report is printed,
 to scroll back to. Escape or Ctrl+C abandons the build: no further step is started, and those
 being compiled are waited for. Where the input or the output is not a terminal there is no
 board, and each step is printed as it ends.

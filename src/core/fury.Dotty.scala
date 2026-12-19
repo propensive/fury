@@ -101,9 +101,11 @@ object Dotty:
     else Classpath.Entry.Jar(path)
 
   // One run of the compiler: `sources`, each the text of the file it is named for, compiled
-  // against `classpath` into `directory`. It returns when the run has ended.
+  // against `classpath` into `directory`, with `progress` told how far it has got whenever
+  // that changes. It returns when the run has ended.
   def compile
     ( options: List[Text], classpath: List[Text], sources: Map[Text, Text], directory: Path on Linux )
+    ( progress: Compiler.Progress -> Unit )
     ( using Monitor )
   :   Run =
 
@@ -128,7 +130,18 @@ object Dotty:
 
     safely:
       val process = scalac(LocalClasspath(classpath.map(entry(_))*))(sources, directory)
+
+      // Each change in how far the compiler has got is passed on as it comes. The feed ends
+      // when the run does.
+      val watcher: Task[Unit] =
+        scala.caps.unsafe.unsafeAssumePure:
+          async:
+            process.updates.records.each:
+              case Compiler.Process.Update.Progressed(update) => progress(update)
+              case _                                          => ()
+
       val result = process.complete()
+      safely(watcher.await())
       Run(result, process.notices.map(located(_)), elapsed)
 
     . or(refused)
