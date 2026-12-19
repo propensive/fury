@@ -6,8 +6,7 @@ store, on this machine or across a swarm of them. It is deliberately language-ag
 everything that knows what a `.scala` file is lives in
 [Fever](https://github.com/propensive/fever), which Fury reaches only through the `lira.tool`
 contract. Its design and roadmap are
-[`design/fury.md`](https://github.com/propensive/lira/blob/main/design/fury.md) in the lira
-repository.
+[`doc/fury.md`](../doc/fury.md).
 
 Fury runs as an [Ethereal](https://soundness.dev/ethereal/) daemon and is a
 [Pyrocosm](https://github.com/propensive/pyrocosm) tool, so the subcommands and configuration
@@ -205,7 +204,7 @@ know:
 The TEL schemas a build is written against are at the root of this repository, and ship inside
 fury: `build.schema.tel`, `tool.schema.tel`, `guarantees.schema.tel`, `local.schema.tel`,
 `lock.schema.tel` and `registry.schema.tel`, with `scalac.tool.tel`, the descriptor of the
-built-in Scala tool. `wire.schema.tel` is the schema of the protocol two instances speak. `build.tel` and `local.tel` are specimens: the tests validate and decode
+built-in Scala tool. `build.tel` and `local.tel` are specimens: the tests validate and decode
 them, and `build.tel` deliberately exercises more than fury can yet build.
 
 ## Building
