@@ -61,7 +61,8 @@ case class Recipe
     options:   List[Text],
     includes:  List[Plan.Step],
     requires:  List[Plan.Step],
-    external:  List[Model.Include],
+    external:  List[Model.Dependency],
+    supplied:  List[Model.Dependency],
     plugins:   List[Plan.Step],
     unapplied: List[Text],
     obstacles: List[Text] )
@@ -178,14 +179,15 @@ object Recipe:
             (module.source + jvm.lay(List[Model.Source]())(_.source)).filter: source =>
               !omitted.has(source.glob)
 
-          val included: List[Model.Include] =
-            (module.include + jvm.lay(List[Model.Include]())(_.include)).filter: include =>
+          val included: List[Model.Dependency] =
+            (module.include + jvm.lay(List[Model.Dependency]())(_.include)).filter: include =>
               !excluded.has(include.module)
 
-          // A requirement from beyond the build is taken as a provided inclusion is: the
-          // step is compiled against it, and it is no part of what the step puts before others.
-          val required: List[Text] =
-            (module.require + jvm.lay(List[Text]())(_.require)).filter(!excluded.has(_))
+          // A requirement is no part of what the step puts before others, whether it is a
+          // step of the build or is from beyond it.
+          val required: List[Model.Dependency] =
+            (module.require + jvm.lay(List[Model.Dependency]())(_.require)).filter: require =>
+              !excluded.has(require.module)
 
           val deltas: List[Model.Tool] =
             ( module.apply.or(project.apply).let(chains.at(_)).or(Nil) + module.tool +
@@ -221,13 +223,13 @@ object Recipe:
                 includes  = included.bind { include =>
                               Plan.local(include.module, project.id).lay(List[Plan.Step]()): need =>
                                 if need == step then Nil else List(need) },
-                requires  = required.bind { reference =>
-                              Plan.local(reference, project.id).lay(List[Plan.Step]()): need =>
+                requires  = required.bind { require =>
+                              Plan.local(require.module, project.id).lay(List[Plan.Step]()): need =>
                                 if need == step then Nil else List(need) },
                 external  = included.filter { include =>
-                              Plan.local(include.module, project.id).absent } +
-                            required.filter(Plan.local(_, project.id).absent).map: reference =>
-                              Model.Include(reference, provided = true),
+                              Plan.local(include.module, project.id).absent },
+                supplied  = required.filter { require =>
+                              Plan.local(require.module, project.id).absent },
                 plugins   = constituents.bind { component =>
                               component.module.let(Plan.local(_, project.id))
                               . lay(List[Plan.Step]())(List(_)) },

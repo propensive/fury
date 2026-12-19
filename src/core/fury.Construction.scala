@@ -88,7 +88,7 @@ object Construction:
   private val reporting: List[Text] = List(t"-Zbolt-codes")
 
   // What answers a coordinate from beyond the build, or nothing.
-  private def supplied(include: Model.Include): Optional[List[Text]] =
+  private def supplied(include: Model.Dependency): Optional[List[Text]] =
     include.module.cut(t"/") match
       case t"scala-lang.org" :: artifact :: Nil =>
         Dotty.distribution.at(artifact).let(Dotty.jars(_)).let: found =>
@@ -198,7 +198,7 @@ object Construction:
       order.each: step =>
         recipes.at(step).let: recipe =>
           val beyond: List[Text] =
-            recipe.external.filter(!_.provided).bind(supplied(_).or(Nil))
+            recipe.external.bind(supplied(_).or(Nil))
 
           exports(step) =
             distinct(out(step) :: recipe.includes.bind(exports.fetch(_, Nil)) + beyond)
@@ -208,11 +208,11 @@ object Construction:
     def classpath(recipe: Recipe): List[Text] =
       distinct
         ( (recipe.includes + recipe.requires).bind(exports.at(_).or(Nil)) +
-            recipe.external.bind(supplied(_).or(Nil)) + standard )
+            (recipe.external + recipe.supplied).bind(supplied(_).or(Nil)) + standard )
 
     def obstacles(recipe: Recipe): List[Text] =
-      recipe.obstacles + recipe.external.filter(supplied(_).absent).map: include =>
-        t"it includes ${include.module} from beyond the build, which nothing resolves yet"
+      recipe.obstacles + (recipe.external + recipe.supplied).filter(supplied(_).absent).map: need =>
+        t"it needs ${need.module} from beyond the build, which nothing resolves yet"
 
     val board: Optional[Board] = Boards.board(t"fury: build ${plan.label}")
     val journal: Journal = Journal(board, columns)

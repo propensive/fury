@@ -403,13 +403,17 @@ object Tests extends Suite(m"Fury tests"):
 
       . assert(_ == List((t"scalac", List(t"experimental"), List(t"encoding"))))
 
-      test(m"a dependency may be provided, and is otherwise not"):
+      test(m"a requirement is selected as an inclusion is, or is not selected"):
         val build = decoded(document(t"build.tel"))
         val core = build.project.bind(_.module).seek(_.name == t"core")
 
-        core.lay(List[Model.Include]())(_.include).filter(_.provided).map(_.module)
+        core.lay(List[Model.Dependency]())(_.require).map: require =>
+          (require.module, require.selector.or(t"none"))
 
-      . assert(_ == List(t"soundness.dev/compiler-api"))
+      . assert:
+          _ == List
+                 ( (t"java.base", t"none"), (t"java.rmi", t"none"),
+                   (t"soundness.dev/compiler-api", t"3.9") )
 
       test(m"a constituent built by the build names its module, and has its own settings"):
         val build = decoded(document(t"build.tel"))

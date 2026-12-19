@@ -179,7 +179,7 @@ record Presumption
   field kind Kind
   field name String
   field predicate String optional
-  field schema Include optional
+  field schema Dependency optional
 
 # The context path is the consumer's declaration: where the assembled module's
 # (platform-matched) artifact lands in this module's input tree, full path
@@ -199,7 +199,7 @@ record Source
   field glob Glob
   field form Form optional
 
-record Include
+record Dependency
   field module ModuleRef
   field selector Selector optional
 
@@ -232,9 +232,9 @@ record Case
   field ephemeral Flag optional
   field source Source optional repeatable
   field omit Glob optional repeatable
-  field include Include optional repeatable
+  field include Dependency optional repeatable
   field exclude ModuleRef optional repeatable
-  field require ModuleRef optional repeatable
+  field require Dependency optional repeatable
   field obviate ModuleRef optional repeatable
   field presume Presumption optional repeatable
   field host Host optional
@@ -258,9 +258,9 @@ record Universe
   field ephemeral Flag optional
   field source Source optional repeatable
   field omit Glob optional repeatable
-  field include Include optional repeatable
+  field include Dependency optional repeatable
   field exclude ModuleRef optional repeatable
-  field require ModuleRef optional repeatable
+  field require Dependency optional repeatable
   field obviate ModuleRef optional repeatable
   field presume Presumption optional repeatable
   field host Host optional
@@ -272,10 +272,10 @@ record Module
   field name Identifier
   field apply ToolchainRef optional
   field source Source optional repeatable
-  field require ModuleRef optional repeatable
+  field require Dependency optional repeatable
   field presume Presumption optional repeatable
   field guarantee Presumption optional repeatable  # packaging modules: builds.md §15
-  field include Include optional repeatable
+  field include Dependency optional repeatable
   field assemble Assembly optional
   field artifact Product optional repeatable
   field generate Identifier optional repeatable  # codegen tools, verified against form-based resolution (fury.md §12)

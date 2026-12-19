@@ -203,7 +203,7 @@ record Presumption
   field kind Kind
   field name String
   field predicate String optional
-  field schema Include optional
+  field schema Dependency optional
 
 # The context path is the consumer's declaration: where the assembled module's
 # (platform-matched) artifact lands in this module's input tree, full path
@@ -223,12 +223,13 @@ record Source
   field glob Glob
   field form Form optional
 
-# A `provided` dependency is compiled against, and is no dependency of what is published:
-# whatever runs the code supplies it. A macro's use of the compiler is the usual case.
-record Include
+# What a module is compiled against from beyond itself, with the version or the tag which
+# selects it. It is the keyword which says what becomes of it: an `include` is part of the
+# module, and of whatever includes the module; a `require` is for the module's compiler
+# alone, as a macro's use of the compiler is, and whatever runs the code supplies it.
+record Dependency
   field module ModuleRef
   field selector Selector optional
-  field provided Flag optional
 
 # Egress settings under `set` are build-tool config only: closed artifacts are
 # identified by digest, so they never need a manifest home. Platforms instantiate
@@ -259,9 +260,9 @@ record Case
   field ephemeral Flag optional
   field source Source optional repeatable
   field omit Glob optional repeatable
-  field include Include optional repeatable
+  field include Dependency optional repeatable
   field exclude ModuleRef optional repeatable
-  field require ModuleRef optional repeatable
+  field require Dependency optional repeatable
   field obviate ModuleRef optional repeatable
   field presume Presumption optional repeatable
   field host Host optional
@@ -285,9 +286,9 @@ record Universe
   field ephemeral Flag optional
   field source Source optional repeatable
   field omit Glob optional repeatable
-  field include Include optional repeatable
+  field include Dependency optional repeatable
   field exclude ModuleRef optional repeatable
-  field require ModuleRef optional repeatable
+  field require Dependency optional repeatable
   field obviate ModuleRef optional repeatable
   field presume Presumption optional repeatable
   field host Host optional
@@ -299,10 +300,10 @@ record Module
   field name Identifier
   field apply ToolchainRef optional
   field source Source optional repeatable
-  field require ModuleRef optional repeatable
+  field require Dependency optional repeatable
   field presume Presumption optional repeatable
   field guarantee Presumption optional repeatable  # packaging modules: builds.md §15
-  field include Include optional repeatable
+  field include Dependency optional repeatable
   field assemble Assembly optional
   field artifact Product optional repeatable
   field generate Identifier optional repeatable  # codegen tools, verified against form-based resolution (fury.md §12)

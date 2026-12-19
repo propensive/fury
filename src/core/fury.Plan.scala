@@ -120,8 +120,8 @@ object Plan:
           val written: List[Text] = List.build: written =>
             module.include.each { include => written.add(include.module) }
             module.universe.each(_.include.each { include => written.add(include.module) })
-            module.require.each(written.add(_))
-            module.universe.each(_.require.each(written.add(_)))
+            module.require.each { require => written.add(require.module) }
+            module.universe.each(_.require.each { require => written.add(require.module) })
             module.assemble.let { assembly => written.add(assembly.module) }
             module.apply.or(project.apply).let(provisions.at(_)).let(_.each(written.add(_)))
             provided(module.tool, written)

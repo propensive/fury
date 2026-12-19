@@ -1,4 +1,4 @@
-tel 1.0 ąΎûÃAǽiĒƠШęẉλṛЂЖΫQґAưṛῚЪƕӜBΔVẘӟżḢ
+tel 1.0 zӪᾱZГӪļbỲÆƒṛAƟŠjӖϕЪḋẓȈДΎåƧǓÅŀyƥFḡ
 
 # Checked in to the repository; per-user settings live in local.tel beside this file
 # (gitignored): transport overrides for repositories, default option selections, the
@@ -156,6 +156,11 @@ project example # a project with the id "example"
     require java.base    # host-provided (hosts.md); snapshot via the jdk-19 tag above
     require java.rmi
 
+    # A requirement from beyond the build is selected as an inclusion is. It is compiled
+    # against, and is no dependency of what is published: whatever runs the code supplies it,
+    # as the compiler does for a macro.
+    require soundness.dev/compiler-api 3.9
+
     # Presumptions: guarantees this code assumes about its runtime. The grammar is
     # `presume <kind> <name> [<predicate>]`, where the kind word resolves through the
     # registry to the discipline currently governing it (envvar -> envvar/1;
@@ -203,10 +208,6 @@ project example # a project with the id "example"
     # (signed, immutable) rather than a version prefix. Same lockfile treatment.
     include soundness.dev/probably jupiter
 
-    # A provided dependency is compiled against, and is no dependency of what is published:
-    # whatever runs the code supplies it, as the compiler does for a macro.
-    include soundness.dev/compiler-api 3.9
-      provided
 
     # An integration axis (§9.5): alternative dependency vectors, selected by
     # dependency resolution (canonical assignment, §13.3). Cases are ranked by

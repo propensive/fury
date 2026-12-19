@@ -125,10 +125,10 @@ object Model:
     ( name:        Text,
       apply:       Optional[Text]     = Unset,
       source:      List[Source]       = Nil,
-      require:     List[Text]         = Nil,
+      require:     List[Dependency]   = Nil,
       presume:     List[Presumption]  = Nil,
       guarantee:   List[Presumption]  = Nil,
-      include:     List[Include]      = Nil,
+      include:     List[Dependency]   = Nil,
       assemble:    Optional[Assembly] = Unset,
       artifact:    List[Product]      = Nil,
       generate:    List[Text]         = Nil,
@@ -141,10 +141,8 @@ object Model:
 
   case class Source(glob: Text, form: Optional[Text] = Unset)
 
-  case class Include
-    ( module:   Text,
-      selector: Optional[Text] = Unset,
-      provided: Boolean        = false )
+  // What a module is compiled against, as `include` or as `require` names it.
+  case class Dependency(module: Text, selector: Optional[Text] = Unset)
 
   case class Host(domain: Optional[Text] = Unset, tag: Text)
   case class Assembly(module: Text, path: Optional[Text] = Unset)
@@ -153,7 +151,7 @@ object Model:
     ( kind:      Text,
       name:      Text,
       predicate: Optional[Text]    = Unset,
-      schema:    Optional[Include] = Unset )
+      schema:    Optional[Dependency] = Unset )
 
   case class Product
     ( name:     Text,
@@ -173,9 +171,9 @@ object Model:
       ephemeral:   Boolean            = false,
       source:      List[Source]       = Nil,
       omit:        List[Text]         = Nil,
-      include:     List[Include]      = Nil,
+      include:     List[Dependency]   = Nil,
       exclude:     List[Text]         = Nil,
-      require:     List[Text]         = Nil,
+      require:     List[Dependency]   = Nil,
       obviate:     List[Text]         = Nil,
       presume:     List[Presumption]  = Nil,
       host:        Optional[Host]     = Unset,
@@ -188,9 +186,9 @@ object Model:
       ephemeral:   Boolean            = false,
       source:      List[Source]       = Nil,
       omit:        List[Text]         = Nil,
-      include:     List[Include]      = Nil,
+      include:     List[Dependency]   = Nil,
       exclude:     List[Text]         = Nil,
-      require:     List[Text]         = Nil,
+      require:     List[Dependency]   = Nil,
       obviate:     List[Text]         = Nil,
       presume:     List[Presumption]  = Nil,
       host:        Optional[Host]     = Unset,
