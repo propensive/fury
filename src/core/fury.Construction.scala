@@ -49,7 +49,7 @@ object BuildFailed extends Status(5, t"the build failed")
 // needs are done, and several at once.
 //
 // This is Fever's work (fury.md §4), done here until Fever can `compile`: the compiler is the
-// one Fury itself was built with (`Dotty`), so a build file's own word about its compiler's
+// one Fury itself was built with, which Anthology drives (`Dotty`), so a build file's own word about its compiler's
 // version is not yet heeded. What a step takes from beyond the build is had only where that
 // compiler's own distribution has it, which is most `scala-lang.org` coordinates; a step which
 // needs anything else, or a generator, or a Java compiler, is not built, and nor is a step
@@ -81,11 +81,9 @@ object Construction:
   // heap.
   private val width: Int = 4
 
-  // What Fury asks of the compiler for its own sake: the code of each diagnostic, which changes
-  // nothing that is compiled. The markup of a message (`-Zsemantic-diagnostics`) is not asked
-  // for: a compiler driven through its public entry point answers that option by writing its
-  // diagnostics to its own output, and reports none.
-  private val reporting: List[Text] = List(t"-Zbolt-codes")
+  // What Fury asks of the compiler for its own sake, neither of which changes anything that is
+  // compiled: the code of each diagnostic, and its message with its markup.
+  private val reporting: List[Text] = List(t"-Zbolt-codes", t"-Zsemantic-diagnostics")
 
   // What answers a coordinate from beyond the build, or nothing.
   private def supplied(include: Model.Dependency): Optional[List[Text]] =
@@ -263,20 +261,28 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             t"-Xplugin:${exports.at(plugin).or(Nil).join(t":")}"
 
           val options: List[Text] =
-            recipe.options + reporting + plugins +
-              List(t"-sourceroot", root, t"-d", directory) +
-              List(t"-classpath", classpath(recipe).join(t":"))
+            recipe.options + reporting + plugins + List(t"-sourceroot", root)
+
+          val entries: List[Text] = classpath(recipe)
 
           // What the compiler was given, beside what it made, for whoever wonders.
           path(t"$home/${recipe.step.project}/${recipe.step.module}/options").let: file =>
-            Filing.replace(file, options.join(t"", t"\n", t"\n"))
+            val written: List[Text] =
+              options + List(t"-d", directory, t"-classpath", entries.join(t":"))
 
-          val arguments: List[Text] = options + files
+            Filing.replace(file, written.join(t"", t"\n", t"\n"))
 
           // The task holds the monitor it runs under, which outlives the build; it is vouched
-          // pure so that those running can be kept in a list.
+          // pure so that those running can be kept in a list. Each source is read in it, and
+          // is named by its path, which is how a diagnostic names it.
           val task: Task[Dotty.Run] =
-            scala.caps.unsafe.unsafeAssumePure(async(Dotty.compile(arguments)))
+            scala.caps.unsafe.unsafeAssumePure:
+              async:
+                val texts: Map[Text, Text] = Map.build: texts =>
+                  files.each: file =>
+                    texts(file) = path(file).let(Filing.text(_)).or(t"")
+
+                Dotty.compile(options, entries, texts, target)
 
           Running(recipe.step, task, files.count { _ => true })
 

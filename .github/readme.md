@@ -281,7 +281,7 @@ steps it includes, a step as soon as those it needs are done, and up to four at 
 is reported as it ends, with what its compiler said of it, in the plan's order:
 
 ```
-fury: building abacist/core with Scala 3.11.0-f6ace59e7934178b-pro-1.7.0
+fury: building abacist/core with Scala 3.11.0-993525155de81015-pro-1.8.1
   ✓ beneficence/plugin: 5 files in 2.8s
   ✓ proscenium/universal: 1 file in 0.9s
   ✓ proscenium/core: 26 files in 6.1s
@@ -325,9 +325,10 @@ build as a compiler plugin.
 This is a first build, and a plain one:
 
 - Only the `jvm` universe is built, and only Scala sources; a `form resource` source is copied.
-- The compiler is the one Fury was built with, whatever version the build file names. It runs
-  inside Fury, in a classloader of its own, so that a macro or a compiler plugin a step compiles
-  is the one a later step uses. Fever is to do this work, and does not yet.
+- The compiler is the one Fury was built with, whatever version the build file names. Anthology
+  drives it (`Scalac`), inside Fury, in a classloader of its own, so that a macro or a compiler
+  plugin a step compiles is the one a later step uses. Fever is to do this work, and does not
+  yet.
 - Nothing from beyond the build is resolved. A `scala-lang.org` coordinate is answered by the
   compiler's own distribution; a step which includes any other coordinate, or names a
   generator, or has Java sources, is reported as not built, with the reason.

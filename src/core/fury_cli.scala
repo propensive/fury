@@ -69,9 +69,17 @@ object Client uses parasite.threads, surveillance.Watcher:
     given executive: exoskeleton.executives.CompletionsExecutive =
       scala.caps.unsafe.unsafeAssumePure(executives.completionsExecutive)
 
+    // Proscala 1.8.1 checks the block given to `standard` as an argument, though `standard` is
+    // inline and expands it in place: it holds the `Cli`, the `Resident` and the `Monitor`
+    // which `standard` is given too, and separation checking refuses that. It is vouched pure,
+    // since `standard` does no more with it than call it.
     cli:
-      Fury.standard:
-        dispatch()
+      val work: Configurator -> Execution =
+        scala.caps.unsafe.unsafeAssumePure: (configurator: Configurator) =>
+          given Configurator = configurator
+          dispatch()
+
+      Fury.standard(work(summon[Configurator]))
 
 // The dispatch is a method rather than the body of the `cli` block: that block runs on a
 // connection's task and may retain only what is durable, a rule the inline body's closures fail

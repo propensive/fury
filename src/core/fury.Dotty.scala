@@ -32,24 +32,22 @@
                                                                                                   */
 package fury
 
-import scala.language.adhocExtensions
-
-import java.lang.reflect as jlr
-import java.net as jn
-
-import dotty.tools.dotc.interfaces as dtdi
-
 import soundness.*
 
-// The Scala compiler, loaded apart from Fury (fury.md §6: a classloader for each release of a
-// tool). Fury is itself made of the libraries it may be asked to build, and a compiler which
-// shared Fury's classloader would find Fury's copy of a macro, or of what a compiler plugin
-// needs, before the one a step had just compiled. So the compiler's own distribution, and
-// nothing else, is loaded by a classloader whose parent has only the JDK and the few Java
-// interfaces a compiler is driven through, which Fury and the compiler must agree on.
+import logging.silentLogging
+import probates.cancelProbate
+import systems.javaBaseSystem
+
+// The Scala compiler, which Anthology drives (`Scalac`). Fury is itself made of the libraries
+// it may be asked to build, and a compiler which shared Fury's classloader would find Fury's
+// copy of a macro, or of what a compiler plugin needs, before the one a step had just
+// compiled. Anthology's compiler is in a classloader of its own (`Scalac.Loading.Own`, which is
+// the choice when none is made): the compiler and the Scala library Fury was built with,
+// defined afresh over the JDK alone, so that a step's macros and plugins are had from the
+// classpath it is given (fury.md §6: a classloader for each release of a tool).
 //
-// The distribution is the one Fury was built with: each of its jars is found by a class it
-// holds, since a launcher may name a jar by its digest.
+// What a step is compiled against is on disk, though, and so the jars of that distribution are
+// found here: each by a class it holds, since a launcher may name a jar by its digest.
 object Dotty:
   private def jar(witness: Text): Optional[Text] =
     try
@@ -94,134 +92,43 @@ object Dotty:
 
   def version: Text = Scalac.version
 
-  // The parent of the compiler's classloader: the JDK's classes, and the interfaces a compiler
-  // is driven through, which are Fury's own, so that a reporter Fury makes is one the compiler
-  // can call.
-  private class Shared(own: ClassLoader) extends ClassLoader(ClassLoader.getPlatformClassLoader):
-    override def loadClass(name: String | Null, resolve: Boolean): Class[?] | Null =
-      if name.nn.startsWith("dotty.tools.dotc.interfaces.") then own.loadClass(name)
-      else super.loadClass(name, resolve)
-
-  private lazy val loader: ClassLoader =
-    val urls = java.util.ArrayList[jn.URL]()
-
-    jars(library + staging).each: jar =>
-      urls.add(java.nio.file.Path.of(jar.s).nn.toUri.nn.toURL.nn)
-      ()
-
-    val shared = Shared(Dotty.getClass.getClassLoader.nn)
-    new jn.URLClassLoader(urls.toArray(new scala.Array[jn.URL | Null](0)), shared)
-
-  private def module(name: Text): AnyRef =
-    loader.loadClass(name.s).nn.getField("MODULE$").nn.get(null).nn
-
-  private def method(owner: AnyRef, name: Text): Optional[jlr.Method] =
-    val methods = owner.getClass.getMethods.nn
-    var found: Optional[jlr.Method] = Unset
-    var index: Int = 0
-
-    // Terminated by the array's length.
-    while index < methods.length do
-      val candidate = methods(index).nn
-      if found.absent && candidate.getName.nn == name.s then found = candidate
-      index += 1
-
-    found
-
-  // What Proscala says of a diagnostic beyond the interface it is reported through: the
-  // message with its markup (`-Zsemantic-diagnostics`), and its code (`-Zbolt-codes`). Each is
-  // had by reflection, from a compiler which may not have it.
-  private def markup(diagnostic: dtdi.Diagnostic): Optional[Text] =
-    try
-      val message: AnyRef = diagnostic.getClass.getMethod("msg").nn.invoke(diagnostic).nn
-      val raw: String = message.getClass.getMethod("message").nn.invoke(message).nn.toString
-      if raw.indexOf('') >= 0 then raw.tt else Unset
-    catch case _: Exception => Unset
-
-  private def code(diagnostic: dtdi.Diagnostic): Optional[fulminate.Bolt] =
-    try
-      val codes: AnyRef = module(t"dotty.tools.dotc.reporting.BoltCodes$$")
-      val message: AnyRef = diagnostic.getClass.getMethod("msg").nn.invoke(diagnostic).nn
-
-      method(codes, t"applies").let: applies =>
-        if applies.invoke(codes, Int.box(diagnostic.level), message) != java.lang.Boolean.TRUE
-        then Unset
-        else method(codes, t"code").let: code =>
-          val bolt = safely(fulminate.Bolt.parse(code.invoke(codes, message).nn.toString.tt))
-          bolt.let { bolt => if bolt.coded then bolt else Unset }
-
-    catch case _: Exception => Unset
-
-  private def notice(diagnostic: dtdi.Diagnostic): Compiler.Notice =
-    val importance: Compiler.Importance = diagnostic.level match
-      case dtdi.Diagnostic.ERROR   => Compiler.Importance.Error
-      case dtdi.Diagnostic.WARNING => Compiler.Importance.Warning
-      case _                       => Compiler.Importance.Info
-
-    val message: Text = diagnostic.message.nn.tt
-    val position: dtdi.SourcePosition | Null = diagnostic.position.nn.orElse(null)
-
-    if position == null
-    then Compiler.Notice(importance, t"", message, Unset, markup(diagnostic), code(diagnostic))
-    else
-      val span: Span =
-        Span.area
-          ( position.startLine.z, position.startColumn.z, position.endLine.z,
-            position.endColumn.z )
-
-      val file: Text = position.source.nn.path.nn.tt
-      Compiler.Notice(importance, file, message, span, markup(diagnostic), code(diagnostic))
-
-  // The notices of one run, newest first. A run reports from one thread at a time.
-  private class Collector() extends dtdi.SimpleReporter:
-    // [field-purity] a run's notices, written by its compiler and read when it has ended
-    @scala.caps.unsafe.untrackedCaptures
-    private var reported: List[Compiler.Notice] = Nil
-
-    def report(diagnostic: dtdi.Diagnostic | Null): Unit =
-      if diagnostic != null then reported = notice(diagnostic) :: reported
-
-    def notices: List[Compiler.Notice] = reported.reverse
-
   case class Run(result: Compiler.Result, notices: List[Compiler.Notice], millis: Long)
 
-  // One run of the compiler, with the arguments it would be given on a command line.
-  def compile(arguments: List[Text]): Run =
+  // A launcher's jar need not be named as one, so an entry is what it is on disk.
+  private def entry(path: Text): Classpath.Entry.Directory | Classpath.Entry.Jar =
+    if java.nio.file.Files.isDirectory(java.nio.file.Path.of(path.s)) || path.ends(t"/")
+    then Classpath.Entry.Directory(path)
+    else Classpath.Entry.Jar(path)
+
+  // One run of the compiler: `sources`, each the text of the file it is named for, compiled
+  // against `classpath` into `directory`. It returns when the run has ended.
+  def compile
+    ( options: List[Text], classpath: List[Text], sources: Map[Text, Text], directory: Path on Linux )
+    ( using Monitor )
+  :   Run =
+
     val started: Long = java.lang.System.currentTimeMillis
-    val collector = Collector()
-    val strings = java.util.ArrayList[String]()
+    def elapsed: Long = java.lang.System.currentTimeMillis - started
+    val scalac = Scalac[3.9](List(Scalac.Option[3.9](options*)))
 
-    arguments.each: argument =>
-      strings.add(argument.s)
-      ()
+    // A compiler which cannot be had, or will not take its options, has not compiled.
+    def refused: Run = Run(Compiler.Result.Failure, Nil, elapsed)
 
-    val array =
-      Universal.cast[scala.Array[String]](strings.toArray(new scala.Array[String | Null](0)).nn)
+    // Anthology's driver names the file of a diagnostic by the last part of the name its source
+    // was given, so each is given its path again, where one source alone ends in that name.
+    def name(path: Text): Text = path.s.substring(path.s.lastIndexOf('/') + 1).nn.tt
+    val names: List[Text] = sources.keys.to[List].map(name(_))
 
-    val result: Compiler.Result =
-      try
-        val main: AnyRef = module(t"dotty.tools.dotc.Main$$")
+    val paths: Map[Text, Text] = Map.build: paths =>
+      sources.keys.each: path =>
+        if names.count(_ == name(path)) == 1 then paths(name(path)) = path
 
-        val process: jlr.Method =
-          main.getClass.getMethod
-            ( "process",
-              array.getClass,
-              classOf[dtdi.SimpleReporter],
-              classOf[dtdi.CompilerCallback] )
-          . nn
+    def located(notice: Compiler.Notice): Compiler.Notice =
+      paths.at(notice.file).let { path => notice.copy(file = path) }.or(notice)
 
-        process.invoke(main, array, collector, null) match
-          case result: dtdi.ReporterResult =>
-            if result.hasErrors then Compiler.Result.Failure else Compiler.Result.Success
+    safely:
+      val process = scalac(LocalClasspath(classpath.map(entry(_))*))(sources, directory)
+      val result = process.complete()
+      Run(result, process.notices.map(located(_)), elapsed)
 
-          case _ =>
-            Compiler.Result.Failure
-
-      catch
-        case error: jlr.InvocationTargetException =>
-          Compiler.Result.Crash(StackTrace(Optional(error.getCause).or(error)))
-
-        case error: Exception =>
-          Compiler.Result.Crash(StackTrace(error))
-
-    Run(result, collector.notices, java.lang.System.currentTimeMillis - started)
+    . or(refused)
