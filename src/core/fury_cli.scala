@@ -86,24 +86,15 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
 
     // The suggestions are made here, and not in the command: they are asked for as a command
     // line is completed, when no command runs.
-    // `fury build` with a module builds it; with none, it is the build file's `command build`,
-    // where there is one, and so has that command's arguments.
     case ui.Build() :: rest =>
       val directory: Text = summon[Cli].workingDirectory.directory()
       val words: List[Text] = rest.map { (argument: Argument) => argument() }
       val target: Optional[Text] = words.seek { word => word != t"" && !word.starts(t"-") }
 
-      val command: Optional[Model.Command] =
-        Buildfile.in(directory).let(_.build).let(_.command.seek(_.name == t"build"))
-
       Building.suggest(rest, directory)
-      command.let(Commanding.suggest(_, rest))
 
       ambient:
-        if target.present || command.absent
-        then Building.run(summon[WorkingDirectory].directory(), target, width)
-        else command.lay(Exit.Ok: Commanding.Outcome): command =>
-          Commanding.run(summon[WorkingDirectory].directory(), command, words, width)
+        Building.run(summon[WorkingDirectory].directory(), target, width)
 
     // A command of the build file. Each is tried, so that each is offered as a command line
     // is completed, when none is yet matched.

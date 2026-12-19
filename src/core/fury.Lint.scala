@@ -257,11 +257,12 @@ object Lint:
       if local(scope, extract.module, Unset).present then Nil
       else List(missing(t"extract", extract.module, place / (t"extract", index)))
 
-    // A command is run by its name, as `fury <name>`, and Fury's own subcommands come first.
+    // A command is run by its name, as `fury <name>`, so it may not have the name of one of
+    // Fury's own subcommands.
     val shadowed =
       if !Commanding.reserved.has(command.name) then Nil else List:
-        val message = t"$at: fury ${command.name} is fury's own command, so this one cannot be run"
-        caution(code(4, 12), place, message)
+        val message = t"$at: fury ${command.name} is fury's own command, so no command may have its name"
+        refuse(code(4, 12), place, message)
 
     shadowed + builds + runs + extracts
 

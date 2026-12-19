@@ -49,22 +49,20 @@ object Unfinished extends Status(7, t"the command has steps which nothing carrie
 // the store or watches a file, and a step's choice of artifact or option changes nothing, so
 // each of these is said, and a command with a `run` or an `extract` does not succeed.
 //
-// Fury's own subcommands come first: a command with the name of one cannot be run. `build` is
-// the exception, since `fury build` with no module to build says nothing else: it is the build
-// file's `command build`, where there is one.
+// Fury's own subcommands are not to be had: a command with the name of one is an error of the
+// build file, and is never run.
 object Commanding:
   type Outcome = Building.Outcome | Misused.type | Unfinished.type
 
   // The subcommands which are Fury's own, or Pyrocosm's for every tool.
   val reserved: Set[Text] =
-    Set(t"check", t"about", t"install", t"quit", t"upgrade", t"swarm", t"serve", t"stop")
+    Set(t"check", t"build", t"about", t"install", t"quit", t"upgrade", t"swarm", t"serve", t"stop")
 
-  // The commands of the build file at or above a directory which are subcommands of their
-  // own: `command build` is not, being what `fury build` does when it is given no module.
+  // The commands of the build file at or above a directory, but for any with a name of Fury's
+  // own, which `fury check` refuses.
   def declared(directory: Text): List[Model.Command] =
     Buildfile.in(directory).let(_.build).lay(List[Model.Command]()): build =>
-      build.command.filter: command =>
-        !reserved.has(command.name) && command.name != t"build"
+      build.command.filter { command => !reserved.has(command.name) }
 
   // What a command does, in a line, for the list of subcommands.
   def description(command: Model.Command): Text =

@@ -332,9 +332,8 @@ as a command is yet carried out: nothing runs a module, extracts from the store 
 file, and a step's choice of artifact or option changes nothing. Each of these is said, and a
 command with a `run` or an `extract` ends with status 7.
 
-Fury's own subcommands come first, so a command named `check`, say, cannot be run, and `fury
-check` warns of it. `build` is the exception: `fury build <project>/<module>` builds a module,
-and `fury build` with no module is the build file's `command build`, where there is one.
+A command may not have the name of one of Fury's own subcommands: `command build` or `command
+check` is an error, which `fury check` reports.
 
 ### The schema, and how it changes
 

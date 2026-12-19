@@ -4,7 +4,7 @@ tel 1.0 ąΎûÃAǽiĒƠШęẉλṛЂЖΫQґAưṛῚЪƕӜBΔVẘӟżḢ
 # (gitignored): transport overrides for repositories, default option selections, the
 # signing key location, and a list of downstream projects to test changes against.
 
-command build  # this is a commandline command
+command image  # this is a commandline command
   build example/image
 
 command dev    # continuous compilation, watching all changes

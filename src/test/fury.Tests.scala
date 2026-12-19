@@ -149,7 +149,7 @@ object Tests extends Suite(m"Fury tests"):
   private val milestone: Text = List(
     t"tel 1.0",
     t"",
-    t"command build",
+    t"command image",
     t"  build lira/lira",
     t"",
     t"toolchain tools",
@@ -745,12 +745,12 @@ object Tests extends Suite(m"Fury tests"):
 
       . assert(_ == List(t"build example/app", t"run example/test"))
 
-      test(m"a command with the name of one of fury's own is warned of, and cannot be run"):
-        val source = changed(t"command test", t"command check")
-        val declared = Commanding.reserved.has(t"check")
-        (tones(source), found(source).map(_(0)), declared)
+      test(m"a command may not have the name of one of fury's own"):
+        List(t"check", t"build").map: name =>
+          val source = changed(t"command test", t"command $name")
+          (tones(source), found(source).map(_(0)))
 
-      . assert(_ == (List(pyrocosm.Tone.Warning), List(t"↯/f.35.4.12"), true))
+      . assert(_ == List.fill(2)((List(pyrocosm.Tone.Failure), List(t"↯/f.35.4.12"))))
 
       test(m"an argument's name is written as it is given, with its dashes"):
         val source = changed(t"  argument --only *", t"  argument only *")
