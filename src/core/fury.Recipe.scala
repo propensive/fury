@@ -39,6 +39,13 @@ import soundness.*
 // output it is compiled against, what it takes from beyond the build, and the compiler plugins
 // which are steps of the build themselves.
 //
+// What a step needs to be compiled is of two kinds (fury.md §6). An inclusion is part of what
+// the step is: whatever includes the step is compiled against it too, and it is there when
+// the step runs. A requirement is needed by the compiler alone, as a macro's own library is,
+// or a file a macro reads: the step is compiled against it, and nothing else is. A module is
+// required with `require`; a file is, by a `source` whose form is `requirement`, as it is a
+// resource by one whose form is `resource`.
+//
 // A module's toolchain is a chain of deltas (fury.md §5): the toolchain it applies, from the
 // root of that toolchain's path down to its last name, then the module's own `tool` blocks,
 // then those of its `universe jvm`. Each may set a flag or unset one, and give a setting a
@@ -51,8 +58,10 @@ case class Recipe
   ( step:      Plan.Step,
     sources:   List[Text],
     resources: List[Text],
+    requirements: List[Text],
     options:   List[Text],
     includes:  List[Plan.Step],
+    requires:  List[Plan.Step],
     external:  List[Model.Include],
     plugins:   List[Plan.Step],
     unapplied: List[Text],
@@ -174,6 +183,11 @@ object Recipe:
             (module.include + jvm.lay(List[Model.Include]())(_.include)).filter: include =>
               !excluded.has(include.module)
 
+          // A requirement from beyond the build is taken as a provided inclusion is: the
+          // step is compiled against it, and it is no part of what the step puts before others.
+          val required: List[Text] =
+            (module.require + jvm.lay(List[Text]())(_.require)).filter(!excluded.has(_))
+
           val deltas: List[Model.Tool] =
             ( module.apply.or(project.apply).let(chains.at(_)).or(Nil) + module.tool +
                 jvm.lay(List[Model.Tool]())(_.tool) )
@@ -204,12 +218,18 @@ object Recipe:
                 sources   = written.filter { source => source.form.absent && scala(source.glob) }
                             . map(_.glob),
                 resources = written.filter(_.form == t"resource").map(_.glob),
+                requirements = written.filter(_.form == t"requirement").map(_.glob),
                 options   = options,
                 includes  = included.bind { include =>
                               Plan.local(include.module, project.id).lay(List[Plan.Step]()): need =>
                                 if need == step then Nil else List(need) },
+                requires  = required.bind { reference =>
+                              Plan.local(reference, project.id).lay(List[Plan.Step]()): need =>
+                                if need == step then Nil else List(need) },
                 external  = included.filter { include =>
-                              Plan.local(include.module, project.id).absent },
+                              Plan.local(include.module, project.id).absent } +
+                            required.filter(Plan.local(_, project.id).absent).map: reference =>
+                              Model.Include(reference, provided = true),
                 plugins   = constituents.bind { component =>
                               component.module.let(Plan.local(_, project.id))
                               . lay(List[Plan.Step]())(List(_)) },

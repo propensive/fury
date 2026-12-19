@@ -290,6 +290,12 @@ fury: building abacist/core with Scala 3.11.0-f6ace59e7934178b-pro-1.7.0
 fury: built abacist/core: 38 steps in 27.8s, into ~/.cache/fury/build/6663590d…
 ```
 
+A step is compiled against two kinds of thing. What it includes (`include`) is part of it:
+whatever includes the step is compiled against that too. What it requires is for its compiler
+alone, as the library of a macro it calls is, or a file that macro reads: a module is required
+with `require`, and a file by a `source` whose form is `requirement`, which is put on the
+step's classpath and left out of what it makes. Neither reaches a step which includes it.
+
 On a terminal the build runs behind a board, which fills the screen: the same report, growing
 as each step ends, above a bar which fills as the steps are done and says how many are, and
 which are being compiled. When the build ends the board closes and the whole report is printed,

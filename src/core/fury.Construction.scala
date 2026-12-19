@@ -189,6 +189,9 @@ object Construction:
     val store: Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
     val home: Text = t"$store/${Digests.of(root)}"
     def out(step: Plan.Step): Text = t"$home/${step.project}/${step.module}/classes"
+
+    // Where the files a step requires are put for its compiler, apart from what it makes.
+    def required(step: Plan.Step): Text = t"$home/${step.project}/${step.module}/requirements"
     val standard: List[Text] = Dotty.jars(Dotty.library)
 
     // What a step puts on the classpath of one which includes it: its own output, what its
@@ -202,10 +205,14 @@ object Construction:
           exports(step) =
             distinct(out(step) :: recipe.includes.bind(exports.fetch(_, Nil)) + beyond)
 
+    // What a step is compiled against: what its inclusions and its requirements put before it,
+    // the files it requires, and what it takes from beyond the build.
     def classpath(recipe: Recipe): List[Text] =
+      val files: List[Text] = if recipe.requirements.nil then Nil else List(required(recipe.step))
+
       distinct
-        ( recipe.includes.bind(exports.at(_).or(Nil)) + recipe.external.bind(supplied(_).or(Nil)) +
-            standard )
+        ( (recipe.includes + recipe.requires).bind(exports.at(_).or(Nil)) + files +
+            recipe.external.bind(supplied(_).or(Nil)) + standard )
 
     def obstacles(recipe: Recipe): List[Text] =
       recipe.obstacles + recipe.external.filter(supplied(_).absent).map: include =>
@@ -237,8 +244,8 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     def sources(recipe: Recipe): List[Text] = recipe.sources.bind(files(root, _))
 
-    def copy(recipe: Recipe, directory: Text): Unit =
-      recipe.resources.each: glob =>
+    def copy(globs: List[Text], directory: Text): Unit =
+      globs.each: glob =>
         val base: Text = if glob.ends(t"/**") then t"$root/${glob.skip(3, Rtl)}" else root
 
         files(root, glob).each: file =>
@@ -253,7 +260,12 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       path(directory).lay(unstarted): target =>
         Filing.wipe(target)
         safely(target.create[Directory](CreateFlag.Parents))
-        copy(recipe, directory)
+        copy(recipe.resources, directory)
+
+        if !recipe.requirements.nil then path(required(recipe.step)).let: requirements =>
+          Filing.wipe(requirements)
+          safely(requirements.create[Directory](CreateFlag.Parents))
+          copy(recipe.requirements, required(recipe.step))
 
         if files.nil then Verdict.Vacant else
           val plugins: List[Text] = recipe.plugins.map: plugin =>
