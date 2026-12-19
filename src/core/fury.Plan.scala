@@ -80,7 +80,7 @@ object Plan:
   // The module a reference names from within `project`, when it is to a module of the build at
   // all: one name is a sibling, and two are a project and its module. A name with a dot is a
   // domain or a host contract, which is from beyond the build.
-  private def local(reference: Text, project: Text): Optional[Step] =
+  def local(reference: Text, project: Text): Optional[Step] =
     reference.cut(t"/") match
       case name :: Nil          => if name.contains(t".") then Unset else Step(project, name)
       case owner :: name :: Nil => if owner.contains(t".") then Unset else Step(owner, name)

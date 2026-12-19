@@ -135,6 +135,7 @@ object settings:
     mvn"dev.propensive:escapade-io:$soundness",              // Teletype <-> Stdio writables
     mvn"dev.propensive:escritoire-core:$soundness",          // the listing tables
     mvn"dev.propensive:ethereal-core:$soundness",            // the resident daemon
+    mvn"dev.propensive:anthology-scala:$soundness",          // the compiler, until Fever compiles
     mvn"dev.propensive:aviation-core:$soundness",            // instants and durations
     mvn"dev.propensive:eucalyptus-core:$soundness",          // typed logging, and its sinks
     mvn"dev.propensive:exoskeleton-completions:$soundness",  // cli + tab-completion
@@ -154,6 +155,8 @@ object settings:
     mvn"dev.propensive:pyrocosm-cli:$pyrocosm",
     mvn"dev.propensive:pyrocosm-model:$pyrocosm",
     mvn"dev.propensive:pyrocosm-terminal:$pyrocosm", // `fury check`'s diagnostics, rendered
+    mvn"dev.propensive:pyrocosm-compiler:$pyrocosm", // a compiler's notices, as diagnostics
+    mvn"dev.propensive:pyrocosm-system:$pyrocosm",   // files, digests and classpath entries
     mvn"dev.propensive:pyrocosm-remote:$pyrocosm",   // machines, the TLS peer, the channel
     mvn"dev.propensive:pyrocosm-bus:$pyrocosm",      // the swarm's wire types
     mvn"dev.propensive:pyrocosm-swarm:$pyrocosm",    // the swarm every daemon is a node of
@@ -247,8 +250,10 @@ trait Pyrocosmic(name: String) extends Component:
     os.write.over(file, buildVersion() + "\n", createFolders = true)
     super.resources() ++ Seq(PathRef(Task.dest))
 
-// Fury, the build tool. Language-agnostic by design: nothing here compiles against a compiler;
-// Scala arrives through Fever as a `lira.tool` plugin.
+// Fury, the build tool. Language-agnostic by design: Scala is to arrive through Fever as a
+// `lira.tool` plugin. Until Fever can compile, `fury build` drives the compiler this build is
+// made with, loaded in a classloader of its own (`fury.Dotty`), which is the one place a
+// compiler is named.
 object fury extends Project:
   // The libraries fury is built on, as released coordinates: the store, the hashing domains and
   // the manifest types of the `lira` jar, and the `lira.tool` contract, both of the propensive/lira

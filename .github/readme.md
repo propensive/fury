@@ -19,7 +19,7 @@ reach another on a different machine; it cannot yet build.
 
 ```sh
 fury check                    # read build.tel, and report its errors and what it names but does not declare
-fury build gossamer/core      # plan the build of a module, and show the plan; nothing is built yet
+fury build gossamer/core      # build a module, and each module it needs
 fury log                      # what this instance has been doing; --follow keeps showing it until
                               # Ctrl+C, and --log-level fine or warn shows more or less
 fury swarm                    # the connections this daemon keeps, and the callers keeping one to it
@@ -247,8 +247,8 @@ file declares: `check` says that a build file means something, not that it can y
 
 ### The plan of a build
 
-`fury build <project>/<module>` plans the build of one module and shows the plan; it does not
-yet build. Tab-completion offers the modules of the `build.tel` at or above the working
+`fury build <project>/<module>` plans the build of one module, shows the plan, and carries it
+out. Tab-completion offers the modules of the `build.tel` at or above the working
 directory. The plan is a DAG of steps, one for each module of the build the named module needs:
 those it includes, the one it assembles, and those its toolchain's constituents are built from,
 as a compiler plugin the build builds is. It is drawn in lanes, each step beneath those it needs,
@@ -271,6 +271,44 @@ $ fury build abacist/core
 
 A module which is not in the build, a step which needs one which is not, and modules which need
 each other are each reported, with status 4. Dependencies from beyond the build are not steps.
+
+### Building
+
+The plan is then carried out: each step's Scala sources are compiled against the output of the
+steps it includes, a step as soon as those it needs are done, and up to four at once. Each step
+is reported as it ends, with what its compiler said of it, in the plan's order:
+
+```
+fury: building abacist/core with Scala 3.11.0-f6ace59e7934178b-pro-1.7.0
+  ✓ beneficence/plugin: 5 files in 2.8s
+  ✓ proscenium/universal: 1 file in 0.9s
+  ✓ proscenium/core: 26 files in 6.1s
+▌ △ lib/proscenium/src/core/proscenium.Hashtable.scala:35:25: warning ↯/p.1.198
+▌ unused import
+  …
+fury: built abacist/core: 38 steps in 27.8s, into ~/.cache/fury/build/6663590d…
+```
+
+A step which fails is shown with its errors, each with the lines of its source highlighted; the
+steps which need it are not attempted, and the status is 5. The options a step is compiled with
+are its toolchain's, from the root of the toolchain it applies down to its own `tool` blocks:
+each flag and setting as the compiler's option, and each constituent which is a module of the
+build as a compiler plugin.
+
+This is a first build, and a plain one:
+
+- Only the `jvm` universe is built, and only Scala sources; a `form resource` source is copied.
+- The compiler is the one Fury was built with, whatever version the build file names. It runs
+  inside Fury, in a classloader of its own, so that a macro or a compiler plugin a step compiles
+  is the one a later step uses. Fever is to do this work, and does not yet.
+- Nothing from beyond the build is resolved. A `scala-lang.org` coordinate is answered by the
+  compiler's own distribution; a step which includes any other coordinate, or names a
+  generator, or has Java sources, is reported as not built, with the reason.
+- A constituent of a toolchain which is from beyond the build, as a released compiler plugin
+  is, is left out, and named at the start.
+- Nothing is remembered: every step is compiled every time. The output is in the user's cache,
+  under `fury/build`, by the project's path: each step's `classes`, and beside them the
+  `options` its compiler was given.
 
 ### The schema, and how it changes
 

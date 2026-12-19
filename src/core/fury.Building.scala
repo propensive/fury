@@ -40,13 +40,13 @@ import pyrocosm.standardRendering.given
 object NoPlan extends Status(4, t"the build has no plan")
 
 // `fury build <module>`: find the build file, plan the build of one of its modules (`Plan`),
-// and show the plan as a lane diagram, each step beneath the steps which need it. Nothing is
-// resolved and nothing is built: the plan is what a build would do, were there one.
+// show the plan as a lane diagram, each step beneath the steps it needs, and carry it out
+// (`Construction`), showing what each step's compiler says.
 //
 // The module is named as `<project>/<module>`, and the modules of the build file at or above
 // the working directory are what tab-completion offers for it.
 object Building:
-  type Outcome = Exit | NoBuildFile.type | CheckFailed.type | NoPlan.type
+  type Outcome = Exit | NoBuildFile.type | CheckFailed.type | NoPlan.type | BuildFailed.type
 
   // The modules of the build file, as suggestions for the argument which names one: each with
   // its description, or its project's name.
@@ -61,7 +61,10 @@ object Building:
 
       summon[Cli].suggest(argument, modules, t"", t"")
 
-  def run(directory: Text, target: Optional[Text], width: Int)(using Stdio, Environment): Outcome =
+  def run(directory: Text, target: Optional[Text], width: Int)
+    ( using Stdio, Environment, Monitor )
+  :   Outcome =
+
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
       reading.build.lay[Outcome](Check.failed(reading, width)): build =>
         if !Check.report(reading, width) then CheckFailed else
@@ -73,7 +76,9 @@ object Building:
 
               case plan: Plan.Planned =>
                 show(plan, width)
-                Exit.Ok
+                Out.println(t"")
+                val root: Text = reading.file.parent.let(_.encode).or(t"/")
+                Construction.run(build, plan, root, width)
 
   // No module was named (↯/f.33.18): the commands of the build file say what its author means
   // to be built, so they are listed.

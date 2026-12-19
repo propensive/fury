@@ -58,7 +58,7 @@ val Fury: Tool =
 
 object ui:
   val Check = Subcommand("check", "parse and validate the build file")
-  val Build = Subcommand("build", "plan the build of a module, and show the plan")
+  val Build = Subcommand("build", "build a module, and each module it needs")
 
 object Client uses parasite.threads, surveillance.Watcher:
   def run(): Unit =

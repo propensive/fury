@@ -1,0 +1,343 @@
+                                                                                                  /*
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                                                                                                  ┃
+┃                                 ╭───╮╭───╮                                                       ┃
+┃                                 │   ││   │                                                       ┃
+┃                                 │   │╰───╯                                                       ┃
+┃                                 │   │╭───╮╭───╮╌────╮╭─────────╮                                 ┃
+┃                                 │   ││   ││   ╭──╮  ││   ╭─╮   │                                 ┃
+┃                                 │   ││   ││   │  ╰──╯│   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   ╰─╯   │                                 ┃
+┃                                 ╰───╯╰───╯╰───╯      ╰─────╌╰──╯                                 ┃
+┃                                                                                                  ┃
+┃    LIRA, version 0.1.0.                                                                          ┃
+┃    © Copyright 2026 Jon Pretty, Propensive OÜ.                                                   ┃
+┃                                                                                                  ┃
+┃    The primary distribution site is:                                                             ┃
+┃                                                                                                  ┃
+┃        https://lira.nexus/                                                                       ┃
+┃                                                                                                  ┃
+┃    Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file     ┃
+┃    except in compliance with the License. You may obtain a copy of the License at                ┃
+┃                                                                                                  ┃
+┃        https://www.apache.org/licenses/LICENSE-2.0                                               ┃
+┃                                                                                                  ┃
+┃    Unless required by applicable law or agreed to in writing,  software distributed under the    ┃
+┃    License is distributed on an "AS IS" BASIS,  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,    ┃
+┃    either express or implied. See the License for the specific language governing permissions    ┃
+┃    and limitations under the License.                                                            ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                                                                                  */
+package fury
+
+import soundness.*
+
+import filesystemBackends.javaBaseFilesystem
+import probates.cancelProbate
+import systems.javaBaseSystem
+import pyrocosm.{Block, Digests, Filing, Notices, TerminalRenderer}
+import pyrocosm.standardRendering.given
+
+object BuildFailed extends Status(5, t"the build failed")
+
+// The plan, carried out, for the `jvm` universe and the Scala compiler alone: each step's
+// sources compiled against the output of the steps it includes, a step as soon as those it
+// needs are done, and several at once.
+//
+// This is Fever's work (fury.md §4), done here until Fever can `compile`: the compiler is the
+// one Fury itself was built with (`Dotty`), so a build file's own word about its compiler's
+// version is not yet heeded. What a step takes from beyond the build is had only where that
+// compiler's own distribution has it, which is most `scala-lang.org` coordinates; a step which
+// needs anything else, or a generator, or a Java compiler, is not built, and nor is a step
+// which needs it. A constituent of a toolchain which is from beyond the build, as a released
+// compiler plugin is, is left out, and said to be. Nothing is remembered from one build to
+// the next: every step is compiled each time, into the user's cache, where its `classes` are
+// beside the `options` its compiler was given.
+object Construction:
+  enum Verdict:
+    case Compiled(notices: List[Compiler.Notice], sources: Int, millis: Long)
+    case Failed(notices: List[Compiler.Notice], millis: Long)
+    case Crashed(trace: Optional[StackTrace])
+    case Vacant
+    case Obstructed(reasons: List[Text])
+    case Unreached(need: Plan.Step)
+
+    def done: Boolean = this match
+      case Compiled(_, _, _) | Vacant => true
+      case _                          => false
+
+  // How many steps are compiled at once: each is a compiler in this JVM, and they share its
+  // heap.
+  private val width: Int = 4
+
+  // What Fury asks of the compiler for its own sake: the code of each diagnostic, which changes
+  // nothing that is compiled. The markup of a message (`-Zsemantic-diagnostics`) is not asked
+  // for: a compiler driven through its public entry point answers that option by writing its
+  // diagnostics to its own output, and reports none.
+  private val reporting: List[Text] = List(t"-Zbolt-codes")
+
+  // What answers a coordinate from beyond the build, or nothing.
+  private def supplied(include: Model.Include): Optional[List[Text]] =
+    include.module.cut(t"/") match
+      case t"scala-lang.org" :: artifact :: Nil =>
+        Dotty.distribution.at(artifact).let(Dotty.jars(_)).let: found =>
+          if found.nil then Unset else found
+
+      case _ =>
+        Unset
+
+  // The notices as diagnostics, each with the lines of its source about it. Pyrocosm's
+  // highlighter recurses once for each token of a file, which is more than an ordinary
+  // thread's stack holds of a long one, so the work is given a thread with a deep stack; and
+  // should that not be enough, the notices are shown without their sources.
+  private def rendered(notices: List[Compiler.Notice], root: Text): List[Block] =
+    val result = java.util.concurrent.atomic.AtomicReference[List[Block]](Nil)
+
+    val work: Runnable = () =>
+      try result.set(Notices.diagnostics(notices, path(_).let(Filing.text(_)), root))
+      catch case _: StackOverflowError =>
+        result.set(Notices.diagnostics(notices, _ => Unset, root))
+
+    val thread = Thread(null, work, "fury-diagnostics", 1L << 29)
+    thread.start()
+    thread.join()
+    result.get.nn
+
+  private def distinct(entries: List[Text]): List[Text] =
+    List.build: distinct =>
+      val seen: Set[Text] = Set.build: seen =>
+        entries.each: entry =>
+          if !seen.has(entry) then
+            seen.add(entry)
+            distinct.add(entry)
+
+  private def path(text: Text): Optional[Path on Linux] = safely(text.as[Path on Linux])
+
+  // The files a glob names, beneath `root`: those of a directory with one ending
+  // (`dir/*.scala`), everything beneath a directory (`dir/**`), or one file.
+  private def files(root: Text, glob: Text): List[Text] =
+    val whole: Text = t"$root/$glob"
+
+    if whole.ends(t"/**") then
+      path(whole.skip(3, Rtl)).lay(List[Text]())(Filing.beneath(_).map(_.encode))
+    else whole.cut(t"/*") match
+      case directory :: ending :: Nil if !ending.contains(t"/") =>
+        path(directory).lay(List[Text]()): directory =>
+          val prefix: Text = t"${directory.encode}/"
+
+          Filing.beneath(directory).map(_.encode).filter: file =>
+            file.ends(ending) && !file.skip(prefix.length).contains(t"/")
+
+      case _ =>
+        if path(whole).let(Filing.exists(_)).or(false) then List(whole) else Nil
+
+  private def now(): Long = java.lang.System.currentTimeMillis
+
+  private case class Running(step: Plan.Step, task: Task[Dotty.Run], sources: Int)
+
+  // A notice about more lines than a reader wants to be shown is about the first of them.
+  private val tall: Int = 12
+
+  private def brief(notice: Compiler.Notice): Compiler.Notice =
+    notice.span.let: span =>
+      if span.lineCount.or(1) <= tall then notice else
+        span.startLine.lay(notice): line =>
+          notice.copy(span = Span.line(line, span.startColumn.or(Prim), 1))
+    . or(notice)
+
+  def run(build: Model.Build, plan: Plan.Planned, root: Text, columns: Int)
+    ( using Stdio, Environment, Monitor )
+  :   Exit | BuildFailed.type =
+
+    val recipes: Map[Plan.Step, Recipe] = Recipe(build)
+    val order: List[Plan.Step] = plan.steps.linearized
+    val store: Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
+    val home: Text = t"$store/${Digests.of(root)}"
+    def out(step: Plan.Step): Text = t"$home/${step.project}/${step.module}/classes"
+    val standard: List[Text] = Dotty.jars(Dotty.library)
+
+    // What a step puts on the classpath of one which includes it: its own output, what its
+    // includes put there, and what it takes from beyond the build and does not keep to itself.
+    val exports: Map[Plan.Step, List[Text]] = Map.build: exports =>
+      order.each: step =>
+        recipes.at(step).let: recipe =>
+          val beyond: List[Text] =
+            recipe.external.filter(!_.provided).bind(supplied(_).or(Nil))
+
+          exports(step) =
+            distinct(out(step) :: recipe.includes.bind(exports.fetch(_, Nil)) + beyond)
+
+    def classpath(recipe: Recipe): List[Text] =
+      distinct
+        ( recipe.includes.bind(exports.at(_).or(Nil)) + recipe.external.bind(supplied(_).or(Nil)) +
+            standard )
+
+    def obstacles(recipe: Recipe): List[Text] =
+      recipe.obstacles + recipe.external.filter(supplied(_).absent).map: include =>
+        t"it includes ${include.module} from beyond the build, which nothing resolves yet"
+
+    Out.println(t"fury: building ${plan.target.reference} with Scala ${Dotty.version}")
+
+    val unapplied: List[Text] =
+      distinct(order.bind { step => recipes.at(step).lay(List[Text]())(_.unapplied) })
+
+    if !unapplied.nil then
+      Out.println(t"fury: not applied, being from beyond the build: ${unapplied.join(t", ")}")
+
+    def sources(recipe: Recipe): List[Text] = recipe.sources.bind(files(root, _))
+
+    def copy(recipe: Recipe, directory: Text): Unit =
+      recipe.resources.each: glob =>
+        val base: Text = if glob.ends(t"/**") then t"$root/${glob.skip(3, Rtl)}" else root
+
+        files(root, glob).each: file =>
+          path(file).let(Filing.data(_)).let: data =>
+            path(t"$directory/${Filing.relative(base, file)}").let(Filing.replace(_, data))
+
+    def start(recipe: Recipe): Running | Verdict =
+      val files: List[Text] = sources(recipe)
+      val directory: Text = out(recipe.step)
+      val unstarted: Running | Verdict = Verdict.Crashed(Unset)
+
+      path(directory).lay(unstarted): target =>
+        Filing.wipe(target)
+        safely(target.create[Directory](CreateFlag.Parents))
+        copy(recipe, directory)
+
+        if files.nil then Verdict.Vacant else
+          val plugins: List[Text] = recipe.plugins.map: plugin =>
+            t"-Xplugin:${exports.at(plugin).or(Nil).join(t":")}"
+
+          val options: List[Text] =
+            recipe.options + reporting + plugins +
+              List(t"-sourceroot", root, t"-d", directory) +
+              List(t"-classpath", classpath(recipe).join(t":"))
+
+          // What the compiler was given, beside what it made, for whoever wonders.
+          path(t"$home/${recipe.step.project}/${recipe.step.module}/options").let: file =>
+            Filing.replace(file, options.join(t"", t"\n", t"\n"))
+
+          val arguments: List[Text] = options + files
+
+          // The task holds the monitor it runs under, which outlives the build; it is vouched
+          // pure so that those running can be kept in a list.
+          val task: Task[Dotty.Run] =
+            scala.caps.unsafe.unsafeAssumePure(async(Dotty.compile(arguments)))
+
+          Running(recipe.step, task, files.count { _ => true })
+
+    def finish(running: Running): Verdict =
+      safely(running.task.await()).lay[Verdict](Verdict.Crashed(Unset)): run =>
+        run.result match
+          case Compiler.Result.Success =>
+            Verdict.Compiled(run.notices, running.sources, run.millis)
+
+          case Compiler.Result.Failure =>
+            Verdict.Failed(run.notices, run.millis)
+
+          case Compiler.Result.Crash(trace) =>
+            Verdict.Crashed(trace)
+
+    def seconds(millis: Long): Text =
+      val tenths: Long = millis/100
+      t"${tenths/10}.${tenths%10}s"
+
+    def notices(notices: List[Compiler.Notice]): Unit =
+      val diagnostics: List[Block] = rendered(notices.map(brief(_)), root)
+
+      if !diagnostics.nil then
+        TerminalRenderer().printOut(diagnostics, columns)
+        Out.println(t"")
+
+    def report(step: Plan.Step, verdict: Verdict): Unit = verdict match
+      case Verdict.Compiled(found, sources, millis) =>
+        val files: Text = if sources == 1 then t"1 file" else t"$sources files"
+        Out.println(t"  ✓ ${step.reference}: $files in ${seconds(millis)}")
+        notices(found)
+
+      case Verdict.Failed(found, millis) =>
+        Out.println(t"  ✗ ${step.reference}: failed in ${seconds(millis)}")
+        notices(found)
+
+      case Verdict.Crashed(trace) =>
+        Out.println(t"  ✗ ${step.reference}: the compiler crashed")
+        trace.let { trace => TerminalRenderer().printOut(List(Block.Trace.of(trace)), columns) }
+
+      case Verdict.Vacant =>
+        Out.println(t"  · ${step.reference}: nothing to compile")
+
+      case Verdict.Obstructed(reasons) =>
+        Out.println(t"  ✗ ${step.reference}: not built")
+        reasons.each { reason => Out.println(t"      $reason") }
+
+      case Verdict.Unreached(need) =>
+        Out.println(t"  - ${step.reference}: not built, since ${need.reference} was not")
+
+    // The steps in the plan's order, each started as soon as every step it needs is done and
+    // there is room for it, and the oldest of those running waited for whenever nothing can
+    // start. `verdicts` is every step whose end is known.
+    def proceed
+      ( waiting: List[Plan.Step], running: List[Running], verdicts: Map[Plan.Step, Verdict] )
+    :   Map[Plan.Step, Verdict] =
+
+      def settled(step: Plan.Step): Boolean =
+        plan.steps.successors(step).to[List].exists { need => !verdicts.defines(need) } == false
+
+      val ready: Optional[Plan.Step] =
+        if running.count { _ => true } >= width then Unset else waiting.seek(settled(_))
+
+      // Nothing can start: the oldest of those running is waited for, and when none is
+      // running, every step has its verdict.
+      def await(): Map[Plan.Step, Verdict] = running.absolve match
+        case Nil =>
+          verdicts
+
+        case oldest :: rest =>
+          val verdict: Verdict = finish(oldest)
+          report(oldest.step, verdict)
+          proceed(waiting, rest, verdicts + Map(oldest.step -> verdict))
+
+      def begin(step: Plan.Step): Map[Plan.Step, Verdict] =
+        val others: List[Plan.Step] = waiting.filter(_ != step)
+
+        val unmet: Optional[Plan.Step] =
+          plan.steps.successors(step).to[List].seek: need =>
+            !verdicts.at(need).let(_.done).or(false)
+
+        def attempt(): Running | Verdict =
+          recipes.at(step).lay[Running | Verdict](Verdict.Vacant): recipe =>
+            val reasons: List[Text] = obstacles(recipe)
+            if reasons.nil then start(recipe) else Verdict.Obstructed(reasons)
+
+        val begun: Running | Verdict =
+          if unmet.absent then attempt() else unmet.lay[Running | Verdict](Verdict.Vacant): need =>
+            Verdict.Unreached(need)
+
+        begun match
+          case verdict: Verdict =>
+            report(step, verdict)
+            proceed(others, running, verdicts + Map(step -> verdict))
+
+          case started: Running =>
+            proceed(others, running + List(started), verdicts)
+
+      if ready.absent then await() else ready.lay(verdicts)(begin(_))
+
+    val began: Long = now()
+    val verdicts: Map[Plan.Step, Verdict] = proceed(order, Nil, Map())
+    val built: Int = order.count { step => verdicts.at(step).let(_.done).or(false) }
+    val total: Int = order.count { _ => true }
+
+    Out.println(t"")
+
+    val time: Text = seconds(now() - began)
+
+    if built == total then
+      Out.println(t"fury: built ${plan.target.reference}: $total steps in $time, into $home")
+      Exit.Ok
+    else
+      val target: Text = plan.target.reference
+      Out.println(t"fury: $target was not built: $built of $total steps were, in $time")
+      BuildFailed

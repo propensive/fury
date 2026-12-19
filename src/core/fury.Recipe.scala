@@ -1,0 +1,190 @@
+                                                                                                  /*
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                                                                                                  ┃
+┃                                 ╭───╮╭───╮                                                       ┃
+┃                                 │   ││   │                                                       ┃
+┃                                 │   │╰───╯                                                       ┃
+┃                                 │   │╭───╮╭───╮╌────╮╭─────────╮                                 ┃
+┃                                 │   ││   ││   ╭──╮  ││   ╭─╮   │                                 ┃
+┃                                 │   ││   ││   │  ╰──╯│   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   ╰─╯   │                                 ┃
+┃                                 ╰───╯╰───╯╰───╯      ╰─────╌╰──╯                                 ┃
+┃                                                                                                  ┃
+┃    LIRA, version 0.1.0.                                                                          ┃
+┃    © Copyright 2026 Jon Pretty, Propensive OÜ.                                                   ┃
+┃                                                                                                  ┃
+┃    The primary distribution site is:                                                             ┃
+┃                                                                                                  ┃
+┃        https://lira.nexus/                                                                       ┃
+┃                                                                                                  ┃
+┃    Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file     ┃
+┃    except in compliance with the License. You may obtain a copy of the License at                ┃
+┃                                                                                                  ┃
+┃        https://www.apache.org/licenses/LICENSE-2.0                                               ┃
+┃                                                                                                  ┃
+┃    Unless required by applicable law or agreed to in writing,  software distributed under the    ┃
+┃    License is distributed on an "AS IS" BASIS,  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,    ┃
+┃    either express or implied. See the License for the specific language governing permissions    ┃
+┃    and limitations under the License.                                                            ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                                                                                  */
+package fury
+
+import soundness.*
+
+// What building one step takes, as the build file says it, for the `jvm` universe: the sources
+// to compile and the resources to copy, the options its compiler is given, the steps whose
+// output it is compiled against, what it takes from beyond the build, and the compiler plugins
+// which are steps of the build themselves.
+//
+// A module's toolchain is a chain of deltas (fury.md §5): the toolchain it applies, from the
+// root of that toolchain's path down to its last name, then the module's own `tool` blocks,
+// then those of its `universe jvm`. Each may set a flag or unset one, and give a setting a
+// value; a flag's last word stands, as does a setting's, unless the setting is one which takes
+// every value it is given.
+//
+// Nothing is read from disk here, and nothing is resolved: a recipe is the build file's own
+// words about one step, put in the order a compiler wants them.
+case class Recipe
+  ( step:      Plan.Step,
+    sources:   List[Text],
+    resources: List[Text],
+    options:   List[Text],
+    includes:  List[Plan.Step],
+    external:  List[Model.Include],
+    plugins:   List[Plan.Step],
+    unapplied: List[Text],
+    obstacles: List[Text] )
+
+object Recipe:
+  private val compiler: Text = t"scalac"
+  private val universe: Text = t"jvm"
+
+  // The `tool` blocks of each toolchain, by its path: a child's are its parent's, then its own.
+  private def chains(build: Model.Build): Map[Text, List[Model.Tool]] =
+    Map.build: chains =>
+      def recur(toolchain: Model.Toolchain, path: Text, inherited: List[Model.Tool]): Unit =
+        val all: List[Model.Tool] = inherited + toolchain.tool
+        chains(path) = all
+        toolchain.toolchain.each { child => recur(child, t"$path/${child.name}", all) }
+
+      build.toolchain.each { toolchain => recur(toolchain, toolchain.name, Nil) }
+
+  // Each of some texts once, where it first is.
+  private def once(texts: List[Text]): List[Text] =
+    List.build: once =>
+      val seen: Set[Text] = Set.build: seen =>
+        texts.each: text =>
+          if !seen.has(text) then
+            seen.add(text)
+            once.add(text)
+
+  // The flags which are set once every delta has had its say, as the compiler's options, in
+  // the order they were first set.
+  private def flags(deltas: List[Model.Tool], descriptor: Builtins.Tool): List[Text] =
+    val standing: Map[Text, Boolean] = Map.build: standing =>
+      deltas.each: delta =>
+        delta.unflag.each { flag => standing(flag) = false }
+        delta.flag.each { flag => standing(flag) = true }
+
+    once(deltas.bind(_.flag)).filter(standing.at(_).or(false)).bind: flag =>
+      descriptor.flags.at(flag).lay(List[Text]()) { known => List(known.option) }
+
+  // A setting as the compiler is given it: an option which ends in a colon takes its value in
+  // the same argument, and any other takes it in the next.
+  private def argument(option: Text, value: Text): List[Text] =
+    if option.ends(t":") then List(t"$option$value") else List(option, value)
+
+  // The settings, in the order their keys were first given: one which repeats with each of
+  // its values, and any other with its last.
+  private def settings(settings: List[Model.Setting], known: Map[Text, Builtins.Setting])
+  :   List[Text] =
+
+    val last: Map[Text, Text] = Map.build: last =>
+      settings.each { setting => last(setting.key) = setting.value }
+
+    once(settings.map(_.key)).bind: key =>
+      known.at(key).lay(List[Text]()): descriptor =>
+        val values: List[Text] =
+          if descriptor.repeats then once(settings.filter(_.key == key).map(_.value))
+          else last.at(key).lay(List[Text]())(List(_))
+
+        values.bind(argument(descriptor.option, _))
+
+  // The constituents of the `jvm` edge, by name, in the order they were first named: a later
+  // delta's word about one replaces an earlier's.
+  private def components(deltas: List[Model.Tool]): List[Model.Component] =
+    val named: List[Model.Component] =
+      deltas.bind(_.edge.filter(_.name == universe).bind(_.component))
+
+    val last: Map[Text, Model.Component] = Map.build: last =>
+      named.each { component => last(component.name) = component }
+
+    once(named.map(_.name)).bind { name => last.at(name).lay(List[Model.Component]())(List(_)) }
+
+  private def scala(glob: Text): Boolean = glob.ends(t".scala")
+  private def java(glob: Text): Boolean = glob.ends(t".java")
+
+  def apply(build: Model.Build): Map[Plan.Step, Recipe] =
+    val chains: Map[Text, List[Model.Tool]] = this.chains(build)
+    val descriptor: Optional[Builtins.Tool] = Builtins.tools.at(compiler)
+
+    Map.build: recipes =>
+      build.project.each: project =>
+        project.module.each: module =>
+          val step = Plan.Step(project.id, module.name)
+          val jvm: Optional[Model.Universe] = module.universe.seek(_.name == universe)
+          val omitted: Set[Text] = jvm.lay(List[Text]())(_.omit).to[Set]
+          val excluded: Set[Text] = jvm.lay(List[Text]())(_.exclude).to[Set]
+
+          val written: List[Model.Source] =
+            (module.source + jvm.lay(List[Model.Source]())(_.source)).filter: source =>
+              !omitted.has(source.glob)
+
+          val included: List[Model.Include] =
+            (module.include + jvm.lay(List[Model.Include]())(_.include)).filter: include =>
+              !excluded.has(include.module)
+
+          val deltas: List[Model.Tool] =
+            ( module.apply.or(project.apply).let(chains.at(_)).or(Nil) + module.tool +
+                jvm.lay(List[Model.Tool]())(_.tool) )
+            . filter(_.name == compiler)
+
+          val constituents: List[Model.Component] = components(deltas)
+
+          val options: List[Text] = descriptor.lay(List[Text]()): descriptor =>
+            val edges: List[Model.Setting] =
+              deltas.bind(_.edge.filter(_.name == universe).bind(_.set))
+
+            val edge: Map[Text, Builtins.Setting] =
+              descriptor.edges.at(universe).let(_.settings).or(Map())
+
+            flags(deltas, descriptor) + settings(deltas.bind(_.set), descriptor.settings) +
+              settings(edges, edge)
+
+          val obstacles: List[Text] = List.build: obstacles =>
+            module.generate.each: generator =>
+              obstacles.add(t"its sources are generated by $generator, which nothing runs yet")
+
+            if written.exists { source => source.form.absent && java(source.glob) }
+            then obstacles.add(t"it has Java sources, which nothing compiles yet")
+
+          recipes(step) =
+            Recipe
+              ( step      = step,
+                sources   = written.filter { source => source.form.absent && scala(source.glob) }
+                            . map(_.glob),
+                resources = written.filter(_.form == t"resource").map(_.glob),
+                options   = options,
+                includes  = included.bind { include =>
+                              Plan.local(include.module, project.id).lay(List[Plan.Step]()): need =>
+                                if need == step then Nil else List(need) },
+                external  = included.filter { include =>
+                              Plan.local(include.module, project.id).absent },
+                plugins   = constituents.bind { component =>
+                              component.module.let(Plan.local(_, project.id))
+                              . lay(List[Plan.Step]())(List(_)) },
+                unapplied = constituents.filter(_.module.absent).map(_.name),
+                obstacles = obstacles )
