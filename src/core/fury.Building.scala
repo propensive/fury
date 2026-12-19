@@ -62,7 +62,7 @@ object Building:
       summon[Cli].suggest(argument, modules, t"", t"")
 
   def run(directory: Text, target: Optional[Text], width: Int)
-    ( using Stdio, Environment, Monitor )
+    ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>

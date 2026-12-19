@@ -37,7 +37,9 @@ import soundness.*
 import filesystemBackends.javaBaseFilesystem
 import probates.cancelProbate
 import systems.javaBaseSystem
-import pyrocosm.{Block, Digests, Filing, Notices, TerminalRenderer}
+import threads.platformThreads
+import pyrocosm.{Block, Board, Boards, Digests, Filing, Notices, TerminalRenderer}
+import pyrocosm.Boards.{show as showBoard}
 import pyrocosm.standardRendering.given
 
 object BuildFailed extends Status(5, t"the build failed")
@@ -55,6 +57,13 @@ object BuildFailed extends Status(5, t"the build failed")
 // compiler plugin is, is left out, and said to be. Nothing is remembered from one build to
 // the next: every step is compiled each time, into the user's cache, where its `classes` are
 // beside the `options` its compiler was given.
+//
+// On a terminal the build runs behind a board (`pyrocosm.Board`), as Fuel's compile does: what
+// each step's compiler says, as it ends, above a gauge of the steps which are done and the
+// names of those being compiled. The same is printed once the board has closed, so that it is
+// there to scroll back to. Where the input or the output is not a terminal there is no board,
+// and each step is printed as it ends. Leaving the board (Escape, Ctrl+C) abandons the build:
+// no further step is started, and those being compiled are waited for.
 object Construction:
   enum Verdict:
     case Compiled(notices: List[Compiler.Notice], sources: Int, millis: Long)
@@ -135,6 +144,30 @@ object Construction:
 
   private def now(): Long = java.lang.System.currentTimeMillis
 
+  // What the build has to say, in order: a line, or blocks for the renderer. With no board each
+  // is printed as it comes; with one, each is shown on it, and kept to be printed after it.
+  private enum Entry:
+    case Line(text: Text)
+    case Blocks(blocks: List[Block])
+
+  private final class Journal(board: Optional[Board], columns: Int)(using Stdio):
+    private val kept: java.util.concurrent.ConcurrentLinkedQueue[Entry] =
+      java.util.concurrent.ConcurrentLinkedQueue()
+
+    private def print(entry: Entry): Unit = entry match
+      case Entry.Line(text)     => Out.println(text)
+      case Entry.Blocks(blocks) => TerminalRenderer().printOut(blocks, columns)
+
+    def line(text: Text): Unit = board.lay(print(Entry.Line(text))): board =>
+      kept.add(Entry.Line(text))
+      if text != t"" then board.append(Block.paragraph(text))
+
+    def blocks(blocks: List[Block]): Unit = board.lay(print(Entry.Blocks(blocks))): board =>
+      kept.add(Entry.Blocks(blocks))
+      blocks.each(board.append(_))
+
+    def replay(): Unit = kept.to[List].each(print(_))
+
   private case class Running(step: Plan.Step, task: Task[Dotty.Run], sources: Int)
 
   // A notice about more lines than a reader wants to be shown is about the first of them.
@@ -148,7 +181,7 @@ object Construction:
     . or(notice)
 
   def run(build: Model.Build, plan: Plan.Planned, root: Text, columns: Int)
-    ( using Stdio, Environment, Monitor )
+    ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | BuildFailed.type =
 
     val recipes: Map[Plan.Step, Recipe] = Recipe(build)
@@ -178,13 +211,29 @@ object Construction:
       recipe.obstacles + recipe.external.filter(supplied(_).absent).map: include =>
         t"it includes ${include.module} from beyond the build, which nothing resolves yet"
 
-    Out.println(t"fury: building ${plan.label} with Scala ${Dotty.version}")
+    val board: Optional[Board] = Boards.board(t"fury: build ${plan.label}")
+    val journal: Journal = Journal(board, columns)
+    val total: Int = order.count { _ => true }
+    val ended: java.util.concurrent.atomic.AtomicInteger = java.util.concurrent.atomic.AtomicInteger(0)
+
+    // The gauge: the steps whose end is known over all of them, and those being compiled.
+    def gauge(running: List[Running]): Unit = board.let: board =>
+      val count: Int = ended.get
+      val names: List[Text] = running.map(_.step.reference)
+      val steps: Text = t"$count of $total steps done"
+
+      val caption: Text =
+        if names.nil then steps else t"$steps; compiling ${names.join(t", ")}"
+
+      board.gauge(pyrocosm.Status.Fraction(count.toDouble/total.max(1)), caption)
+
+    journal.line(t"fury: building ${plan.label} with Scala ${Dotty.version}")
 
     val unapplied: List[Text] =
       distinct(order.bind { step => recipes.at(step).lay(List[Text]())(_.unapplied) })
 
     if !unapplied.nil then
-      Out.println(t"fury: not applied, being from beyond the build: ${unapplied.join(t", ")}")
+journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(t", ")}")
 
     def sources(recipe: Recipe): List[Text] = recipe.sources.bind(files(root, _))
 
@@ -248,32 +297,36 @@ object Construction:
       val diagnostics: List[Block] = rendered(notices.map(brief(_)), root)
 
       if !diagnostics.nil then
-        TerminalRenderer().printOut(diagnostics, columns)
-        Out.println(t"")
+        journal.blocks(diagnostics)
+        journal.line(t"")
 
-    def report(step: Plan.Step, verdict: Verdict): Unit = verdict match
+    def report(step: Plan.Step, verdict: Verdict): Unit =
+      ended.incrementAndGet()
+      said(step, verdict)
+
+    def said(step: Plan.Step, verdict: Verdict): Unit = verdict match
       case Verdict.Compiled(found, sources, millis) =>
         val files: Text = if sources == 1 then t"1 file" else t"$sources files"
-        Out.println(t"  ✓ ${step.reference}: $files in ${seconds(millis)}")
+        journal.line(t"  ✓ ${step.reference}: $files in ${seconds(millis)}")
         notices(found)
 
       case Verdict.Failed(found, millis) =>
-        Out.println(t"  ✗ ${step.reference}: failed in ${seconds(millis)}")
+        journal.line(t"  ✗ ${step.reference}: failed in ${seconds(millis)}")
         notices(found)
 
       case Verdict.Crashed(trace) =>
-        Out.println(t"  ✗ ${step.reference}: the compiler crashed")
-        trace.let { trace => TerminalRenderer().printOut(List(Block.Trace.of(trace)), columns) }
+        journal.line(t"  ✗ ${step.reference}: the compiler crashed")
+        trace.let { trace => journal.blocks(List(Block.Trace.of(trace))) }
 
       case Verdict.Vacant =>
-        Out.println(t"  · ${step.reference}: nothing to compile")
+        journal.line(t"  · ${step.reference}: nothing to compile")
 
       case Verdict.Obstructed(reasons) =>
-        Out.println(t"  ✗ ${step.reference}: not built")
-        reasons.each { reason => Out.println(t"      $reason") }
+        journal.line(t"  ✗ ${step.reference}: not built")
+        reasons.each { reason => journal.line(t"      $reason") }
 
       case Verdict.Unreached(need) =>
-        Out.println(t"  - ${step.reference}: not built, since ${need.reference} was not")
+        journal.line(t"  - ${step.reference}: not built, since ${need.reference} was not")
 
     // The steps in the plan's order, each started as soon as every step it needs is done and
     // there is room for it, and the oldest of those running waited for whenever nothing can
@@ -285,8 +338,13 @@ object Construction:
       def settled(step: Plan.Step): Boolean =
         plan.steps.successors(step).to[List].exists { need => !verdicts.defines(need) } == false
 
+      val abandoned: Boolean = board.let(_.aborted).or(false)
+
       val ready: Optional[Plan.Step] =
-        if running.count { _ => true } >= width then Unset else waiting.seek(settled(_))
+        if abandoned || running.count { _ => true } >= width then Unset
+        else waiting.seek(settled(_))
+
+      gauge(running)
 
       // Nothing can start: the oldest of those running is waited for, and when none is
       // running, every step has its verdict.
@@ -326,11 +384,29 @@ object Construction:
       if ready.absent then await() else ready.lay(verdicts)(begin(_))
 
     val began: Long = now()
-    val verdicts: Map[Plan.Step, Verdict] = proceed(order, Nil, Map())
-    val built: Int = order.count { step => verdicts.at(step).let(_.done).or(false) }
-    val total: Int = order.count { _ => true }
+    // The work is done once, however it is come by: behind the board, or without it if the
+    // terminal will not show one.
+    lazy val outcome: Map[Plan.Step, Verdict] = proceed(order, Nil, Map())
 
+    // The work holds the monitor the board's painter is also given, which the two do not
+    // contend for; it is vouched pure so that it can be handed to the board.
+    val work: () -> Map[Plan.Step, Verdict] =
+      scala.caps.unsafe.unsafeAssumePure(() => outcome)
+
+    val verdicts: Map[Plan.Step, Verdict] =
+      board.lay(outcome): (board: Board) =>
+        unsafely:
+          supervise:
+            recover:
+              case Terminal.Error() => work()
+
+            . protect(board.showBoard()(work()))
+
+    val built: Int = order.count { step => verdicts.at(step).let(_.done).or(false) }
+
+    journal.replay()
     Out.println(t"")
+    if board.let(_.aborted).or(false) then Out.println(t"fury: the build was abandoned")
 
     val time: Text = seconds(now() - began)
 

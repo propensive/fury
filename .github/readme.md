@@ -290,6 +290,13 @@ fury: building abacist/core with Scala 3.11.0-f6ace59e7934178b-pro-1.7.0
 fury: built abacist/core: 38 steps in 27.8s, into ~/.cache/fury/build/6663590d…
 ```
 
+On a terminal the build runs behind a board, which fills the screen: the same report, growing
+as each step ends, above a bar which fills as the steps are done and says how many are, and
+which are being compiled. When the build ends the board closes and the whole report is printed,
+to scroll back to. Escape or Ctrl+C abandons the build: no further step is started, and those
+being compiled are waited for. Where the input or the output is not a terminal there is no
+board, and each step is printed as it ends.
+
 A step which fails is shown with its errors, each with the lines of its source highlighted; the
 steps which need it are not attempted, and the status is 5. The options a step is compiled with
 are its toolchain's, from the root of the toolchain it applies down to its own `tool` blocks:

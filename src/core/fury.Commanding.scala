@@ -148,7 +148,7 @@ object Commanding:
     recur(arguments, false)
 
   def run(directory: Text, command: Model.Command, words: List[Text], width: Int)
-    ( using Stdio, Environment, Monitor )
+    ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
@@ -172,7 +172,7 @@ object Commanding:
 
   private def carry
     ( build: Model.Build, command: Model.Command, values: Map[Text, Text], root: Text, width: Int )
-    ( using Stdio, Environment, Monitor )
+    ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
     val label: Text = FuryBolts(FuryBolts.core, 20).label
