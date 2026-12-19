@@ -144,6 +144,7 @@ object Builtins:
               t"max-inlines" -> Setting(t"-Xmax-inlines"),
               t"language"    -> Setting(t"-language:", repeats = true),
               t"imports"     -> Setting(t"-Yimports:"),
+              t"skip"        -> Setting(t"-Yskip:", repeats = true),
               t"unused"      -> Setting(t"-Wunused:", Effect.Nothing, repeats = true) ) )
 
   private val javac: Tool =

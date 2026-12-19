@@ -135,14 +135,14 @@ object Recipe:
 
   // The settings, in the order their keys were first given: one which repeats with each of
   // its values, and any other with its last.
-  private def settings(settings: List[Model.Setting], known: Map[Text, Builtins.Setting])
+  private def settings(settings: List[Model.Setting], known: Text => Optional[Builtins.Setting])
   :   List[Text] =
 
     val last: Map[Text, Text] = Map.build: last =>
       settings.each { setting => last(setting.key) = setting.value }
 
     once(settings.map(_.key)).bind: key =>
-      known.at(key).lay(List[Text]()): descriptor =>
+      known(key).lay(List[Text]()): descriptor =>
         val values: List[Text] =
           if descriptor.repeats then once(settings.filter(_.key == key).map(_.value))
           else last.at(key).lay(List[Text]())(List(_))
@@ -203,8 +203,9 @@ object Recipe:
             val edge: Map[Text, Builtins.Setting] =
               descriptor.edges.at(universe).let(_.settings).or(Map())
 
+            // An edge may set what is its own, or anything the tool has, for its universe alone.
             flags(deltas, descriptor) + assigned(deltas, descriptor) +
-              settings(edges, edge)
+              settings(edges, key => edge.at(key).or(descriptor.settings.at(key)))
 
           val obstacles: List[Text] = List.build: obstacles =>
             module.generate.each: generator =>
