@@ -190,8 +190,6 @@ object Construction:
     val home: Text = t"$store/${Digests.of(root)}"
     def out(step: Plan.Step): Text = t"$home/${step.project}/${step.module}/classes"
 
-    // Where the files a step requires are put for its compiler, apart from what it makes.
-    def required(step: Plan.Step): Text = t"$home/${step.project}/${step.module}/requirements"
     val standard: List[Text] = Dotty.jars(Dotty.library)
 
     // What a step puts on the classpath of one which includes it: its own output, what its
@@ -206,12 +204,10 @@ object Construction:
             distinct(out(step) :: recipe.includes.bind(exports.fetch(_, Nil)) + beyond)
 
     // What a step is compiled against: what its inclusions and its requirements put before it,
-    // the files it requires, and what it takes from beyond the build.
+    // and what it takes from beyond the build.
     def classpath(recipe: Recipe): List[Text] =
-      val files: List[Text] = if recipe.requirements.nil then Nil else List(required(recipe.step))
-
       distinct
-        ( (recipe.includes + recipe.requires).bind(exports.at(_).or(Nil)) + files +
+        ( (recipe.includes + recipe.requires).bind(exports.at(_).or(Nil)) +
             recipe.external.bind(supplied(_).or(Nil)) + standard )
 
     def obstacles(recipe: Recipe): List[Text] =
@@ -261,11 +257,6 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         Filing.wipe(target)
         safely(target.create[Directory](CreateFlag.Parents))
         copy(recipe.resources, directory)
-
-        if !recipe.requirements.nil then path(required(recipe.step)).let: requirements =>
-          Filing.wipe(requirements)
-          safely(requirements.create[Directory](CreateFlag.Parents))
-          copy(recipe.requirements, required(recipe.step))
 
         if files.nil then Verdict.Vacant else
           val plugins: List[Text] = recipe.plugins.map: plugin =>

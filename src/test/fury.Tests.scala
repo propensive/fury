@@ -703,6 +703,27 @@ object Tests extends Suite(m"Fury tests"):
 
       . assert(_ == Nil)
 
+      test(m"a file is required as the resource of a module which is required"):
+        val source =
+          changed
+            ( t"  module test\n    source src/test/*.scala",
+              t"  module fixtures\n    source req/test/**\n      form resource\n\n"+
+                t"  module test\n    source src/test/*.scala\n    require fixtures" )
+
+        val recipes = Recipe(decoded(source.read[Tel]))
+
+        val fixtures: List[Text] =
+          recipes.at(Plan.Step(t"example", t"fixtures")).lay(List(t"absent")): recipe =>
+            recipe.resources + recipe.sources
+
+        val test: List[Text] =
+          recipes.at(Plan.Step(t"example", t"test")).lay(List(t"absent")): recipe =>
+            recipe.requires.map(_.reference) + recipe.includes.map(_.reference) + recipe.resources
+
+        (fixtures, test)
+
+      . assert(_ == (List(t"req/test/**"), List(t"example/fixtures", t"example/core")))
+
       test(m"a step whose sources are generated cannot yet be built, and says why"):
         recipe(t"core").lay(List[Text]())(_.obstacles)
 

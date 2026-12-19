@@ -292,9 +292,21 @@ fury: built abacist/core: 38 steps in 27.8s, into ~/.cache/fury/build/6663590dâ€
 
 A step is compiled against two kinds of thing. What it includes (`include`) is part of it:
 whatever includes the step is compiled against that too. What it requires is for its compiler
-alone, as the library of a macro it calls is, or a file that macro reads: a module is required
-with `require`, and a file by a `source` whose form is `requirement`, which is put on the
-step's classpath and left out of what it makes. Neither reaches a step which includes it.
+alone, as the library of a macro it calls is, or a file that macro reads. It is always a module
+which is required, with `require`: a file a macro reads is a `form resource` source of a module
+of its own, with nothing to compile, and the step requires that module. What is required is on
+the step's classpath, and reaches neither what the step makes nor a step which includes it.
+
+```
+module datasets
+  source lib/cataclysm/req/core/**
+    form resource
+
+module core
+  source lib/cataclysm/src/core/*.scala
+  require datasets
+  require jacinta/core
+```
 
 On a terminal the build runs behind a board, which fills the screen: the same report, growing
 as each step ends, above a bar which fills as the steps are done and says how many are, and

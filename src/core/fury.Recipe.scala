@@ -42,9 +42,9 @@ import soundness.*
 // What a step needs to be compiled is of two kinds (fury.md §6). An inclusion is part of what
 // the step is: whatever includes the step is compiled against it too, and it is there when
 // the step runs. A requirement is needed by the compiler alone, as a macro's own library is,
-// or a file a macro reads: the step is compiled against it, and nothing else is. A module is
-// required with `require`; a file is, by a `source` whose form is `requirement`, as it is a
-// resource by one whose form is `resource`.
+// or a file a macro reads: the step is compiled against it, and nothing else is. It is always
+// a module which is required, with `require`: a file a macro reads is a resource of a module
+// of its own, which has nothing to compile, and that module is required.
 //
 // A module's toolchain is a chain of deltas (fury.md §5): the toolchain it applies, from the
 // root of that toolchain's path down to its last name, then the module's own `tool` blocks,
@@ -58,7 +58,6 @@ case class Recipe
   ( step:      Plan.Step,
     sources:   List[Text],
     resources: List[Text],
-    requirements: List[Text],
     options:   List[Text],
     includes:  List[Plan.Step],
     requires:  List[Plan.Step],
@@ -218,7 +217,6 @@ object Recipe:
                 sources   = written.filter { source => source.form.absent && scala(source.glob) }
                             . map(_.glob),
                 resources = written.filter(_.form == t"resource").map(_.glob),
-                requirements = written.filter(_.form == t"requirement").map(_.glob),
                 options   = options,
                 includes  = included.bind { include =>
                               Plan.local(include.module, project.id).lay(List[Plan.Step]()): need =>
