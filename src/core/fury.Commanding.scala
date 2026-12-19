@@ -56,7 +56,7 @@ object Commanding:
 
   // The subcommands which are Fury's own, or Pyrocosm's for every tool.
   val reserved: Set[Text] =
-    Set(t"check", t"build", t"about", t"install", t"quit", t"upgrade", t"swarm", t"serve", t"stop")
+    Set(t"check", t"build", t"edit", t"about", t"install", t"quit", t"upgrade", t"swarm", t"serve", t"stop")
 
   // The commands of the build file at or above a directory, but for any with a name of Fury's
   // own, which `fury check` refuses.

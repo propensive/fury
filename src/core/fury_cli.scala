@@ -59,6 +59,8 @@ val Fury: Tool =
 object ui:
   val Check = Subcommand("check", "parse and validate the build file")
   val Build = Subcommand("build", "build a module, and each module it needs")
+  val Edit = Subcommand("edit", "rewrite the build file, keeping what it says")
+  val Reduce = Subcommand("reduce", "delete each dependency a module has anyway")
 
 object Client uses parasite.threads, surveillance.Watcher:
   def run(): Unit =
@@ -96,6 +98,17 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
       ambient:
         Building.run(summon[WorkingDirectory].directory(), target, width)
 
+    case ui.Edit() :: ui.Reduce() :: _ =>
+      ambient:
+        Reduction.run(summon[WorkingDirectory].directory())
+
+    case ui.Edit() :: _ =>
+      ambient:
+        Out.println(t"Usage: fury edit reduce")
+        Out.println(t"")
+        Out.println(t"  reduce  delete each dependency a module has anyway")
+        Tool.UsageError
+
     // A command of the build file. Each is tried, so that each is offered as a command line
     // is completed, when none is yet matched.
     case head :: rest =>
@@ -112,7 +125,7 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
             Commanding.run(summon[WorkingDirectory].directory(), command, words, width)
 
         case _ =>
-          ambient(Fury.usage(List(ui.Check, ui.Build) + subcommands))
+          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Edit) + subcommands))
 
     case _ =>
       val directory: Text = summon[Cli].workingDirectory.directory()
@@ -120,4 +133,4 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
       val subcommands: List[Subcommand] =
         Commanding.declared(directory).map(Commanding.subcommand(_))
 
-      ambient(Fury.usage(List(ui.Check, ui.Build) + subcommands))
+      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Edit) + subcommands))

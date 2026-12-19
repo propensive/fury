@@ -20,6 +20,7 @@ reach another on a different machine; it cannot yet build.
 ```sh
 fury check                    # read build.tel, and report its errors and what it names but does not declare
 fury build gossamer/core      # build a module, and each module it needs
+fury edit reduce              # delete each dependency of the build file which a module has anyway
 fury test --only Foo          # run a `command` of build.tel by its name, with its arguments
 fury log                      # what this instance has been doing; --follow keeps showing it until
                               # Ctrl+C, and --log-level fine or warn shows more or less
@@ -359,6 +360,32 @@ command with a `run` or an `extract` ends with status 7.
 
 A command may not have the name of one of Fury's own subcommands: `command build` or `command
 check` is an error, which `fury check` reports.
+
+### Editing the build file
+
+`fury edit` holds the commands which rewrite `build.tel`. None of them writes the file out anew:
+each makes its changes to the document as it was read, by the operations the TEL specification
+gives for that (§22.2), so every comment, blank line and remark of what is left stays where it
+was. The result is read again before it is written, and the file is left alone unless it is
+still a build which says what it did.
+
+`fury edit reduce` rewrites the build as its transitive reduction. A module is compiled against
+what it includes and requires, and whatever those include in turn, so an `include` says nothing
+when another of the module's inclusions already passes the same module on, and a `require` says
+nothing when any other of its inclusions or requirements does. Those lines are deleted, and no
+others: an inclusion which is reached only through a requirement stays, because a requirement is
+not passed on to the modules which include this one. A dependency written for the whole module is
+deleted only if it is spare in every universe the module is built for, and one written in a
+`universe` block if it is spare there. A dependency from beyond the build is never deleted.
+
+```
+$ fury edit reduce
+fury: build.tel: 1719 dependencies deleted from 512 modules
+```
+
+Two details of the text are not kept, because the TEL presentation model does not record them
+(§18.1): the spaces before a remark become two, so remarks which were aligned in a column no
+longer are, on the lines which are written again.
 
 ### The schema, and how it changes
 

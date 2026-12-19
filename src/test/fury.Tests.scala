@@ -142,6 +142,70 @@ object Tests extends Suite(m"Fury tests"):
 
     compare(t"", derived.document, written.document)
 
+  // A build with dependencies its modules have anyway: `scene` includes `words`, which `verse`
+  // passes on, and requires it too; and `act` includes `verse` for JavaScript, which `scene`
+  // passes on. `act` keeps `words`, which it has otherwise only through a requirement.
+  private def plays: Text =
+    t"""tel 1.0 ${Schemas.signature}
+
+# The plays, and what each is made of
+project plays
+  # Every play is written in words
+  module words
+    source src/words
+    universe sjsir
+
+  module verse
+    include words  # verse is made of words
+    universe sjsir
+
+  module scene
+    # A scene is spoken in verse
+    include verse
+    include words   # which verse has already
+
+    require words
+    universe sjsir
+
+  # An act is last
+  module act
+    require scene
+    include words
+    universe sjsir
+      # as it is played
+      include verse
+      include scene
+"""
+
+  private def reduced: Text =
+    t"""tel 1.0 ${Schemas.signature}
+
+# The plays, and what each is made of
+project plays
+  # Every play is written in words
+  module words
+    source src/words
+    universe sjsir
+
+  module verse
+    include words  # verse is made of words
+    universe sjsir
+
+  module scene
+    # A scene is spoken in verse
+    include verse
+
+    universe sjsir
+
+  # An act is last
+  module act
+    require scene
+    include words
+    universe sjsir
+      # as it is played
+      include scene
+"""
+
   private def document(name: Text): Tel =
     Resources.text(t"specimens/$name").or(abort(SchemaError(SchemaError.Reason.Absent(name))))
     . read[Tel]
@@ -414,6 +478,45 @@ object Tests extends Suite(m"Fury tests"):
           _ == List
                  ( (t"java.base", t"none"), (t"java.rmi", t"none"),
                    (t"soundness.dev/compiler-api", t"3.9") )
+
+      test(m"a dependency a module has anyway is found, and no other"):
+        val (build, problems) = Buildfile.parse(plays, t"build.tel")
+
+        build.lay(List[Text]()): build =>
+          Reduction.excesses(build).map: excess =>
+            val universe: Text = excess.universe.lay(t"")(_ => t" (universe)")
+            t"${excess.owner.module}: ${excess.keyword} ${excess.reference}$universe"
+
+      . assert:
+          _ == List
+                 ( t"scene: include words", t"scene: require words",
+                   t"act: include verse (universe)" )
+
+      test(m"a reduced build file keeps its comments, blank lines and remarks"):
+        val (build, problems) = Buildfile.parse(plays, t"build.tel")
+
+        build.let { build => Reduction.rewritten(plays, Reduction.excesses(build)) }.or(t"")
+
+      . assert(_ == reduced)
+
+      test(m"a reduced build compiles each module against what it did, and has no more to lose"):
+        val before = Buildfile.parse(plays, t"build.tel")(0)
+        val after = Buildfile.parse(reduced, t"build.tel")(0)
+
+        before.lay(false): before =>
+          after.lay(false): after =>
+            Reduction.equivalent(before, after) && Reduction.excesses(after).nil
+
+      . assert(_ == true)
+
+      test(m"a build which has lost a dependency it needed is not equivalent"):
+        val before = Buildfile.parse(plays, t"build.tel")(0)
+        val after = Buildfile.parse(plays.sub(t"    require scene\n", t""), t"build.tel")(0)
+
+        before.lay(true): before =>
+          after.lay(true) { after => Reduction.equivalent(before, after) }
+
+      . assert(_ == false)
 
       test(m"a constituent built by the build names its module, and has its own settings"):
         val build = decoded(document(t"build.tel"))
