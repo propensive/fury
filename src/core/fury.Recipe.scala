@@ -82,15 +82,42 @@ object Recipe:
             once.add(text)
 
   // The flags which are set once every delta has had its say, as the compiler's options, in
-  // the order they were first set.
+  // the order they were first set. A delta's `unset` is heard before its `set`.
   private def flags(deltas: List[Model.Tool], descriptor: Builtins.Tool): List[Text] =
     val standing: Map[Text, Boolean] = Map.build: standing =>
       deltas.each: delta =>
-        delta.unflag.each { flag => standing(flag) = false }
-        delta.flag.each { flag => standing(flag) = true }
+        delta.unset.each { unset => if unset.value.absent then standing(unset.key) = false }
+        delta.set.each { set => if set.value.absent then standing(set.key) = true }
 
-    once(deltas.bind(_.flag)).filter(standing.at(_).or(false)).bind: flag =>
-      descriptor.flags.at(flag).lay(List[Text]()) { known => List(known.option) }
+    once(deltas.bind(_.set).filter(_.value.absent).map(_.key))
+    . filter(standing.at(_).or(false))
+    . bind: flag =>
+        descriptor.flags.at(flag).lay(List[Text]()) { known => List(known.option) }
+
+  // The tool's settings once every delta has had its say, in the order their keys were first
+  // given: one which repeats has each value it was given and has not since lost, and any other
+  // its last. An `unset` with no value takes every value of its key away.
+  private def assigned(deltas: List[Model.Tool], descriptor: Builtins.Tool): List[Text] =
+    val standing: Map[Text, List[Text]] = Map.build: standing =>
+      deltas.each: delta =>
+        delta.unset.each: unset =>
+          if descriptor.settings.defines(unset.key) then
+            val prior: List[Text] = standing.fetch(unset.key, Nil)
+            standing(unset.key) = unset.value.lay(List[Text]()) { value => prior.filter(_ != value) }
+
+        delta.set.each: set =>
+          set.value.let: value =>
+            descriptor.settings.at(set.key).let: known =>
+              val prior: List[Text] = standing.fetch(set.key, Nil)
+
+              standing(set.key) =
+                if !known.repeats then List(value)
+                else if prior.exists(_ == value) then prior
+                else prior + List(value)
+
+    once(deltas.bind(_.set).filter(_.value.present).map(_.key)).bind: key =>
+      descriptor.settings.at(key).lay(List[Text]()): known =>
+        standing.at(key).or(Nil).bind(argument(known.option, _))
 
   // A setting as the compiler is given it: an option which ends in a colon takes its value in
   // the same argument, and any other takes it in the next.
@@ -161,7 +188,7 @@ object Recipe:
             val edge: Map[Text, Builtins.Setting] =
               descriptor.edges.at(universe).let(_.settings).or(Map())
 
-            flags(deltas, descriptor) + settings(deltas.bind(_.set), descriptor.settings) +
+            flags(deltas, descriptor) + assigned(deltas, descriptor) +
               settings(edges, edge)
 
           val obstacles: List[Text] = List.build: obstacles =>

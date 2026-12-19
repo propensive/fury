@@ -67,6 +67,14 @@ record Setting
   field key Identifier
   field value String
 
+# What a tool is told with `set` or `unset`: the name of a flag alone, or the key of a
+# setting and a value for it. Which of the two a name is, the tool's descriptor says.
+record Assignment
+  description  A flag of a tool, or a setting of one and its value
+
+  field key Identifier
+  field value String optional
+
 # A constituent is named and selector-versioned like a tool; one built by this build is
 # given by its `module` instead, as a compiler plugin the project itself provides is. Its
 # settings are the constituent's own (a plugin's options), classified by its descriptor.
@@ -92,9 +100,11 @@ record Edge
 #
 # Where a tool is declared again — in a child toolchain, on a module, in a universe or a
 # case — the declaration is a delta over the one it inherits: flags, settings and edge
-# components add, a setting replaces one of the same key where the key takes one value,
-# and `unflag` is the subtractive counterpart of `flag`, as `omit` is of `source`. Like
-# every subtractive keyword, `unflag` in a root toolchain is a lint.
+# components add, and a setting replaces one of the same key where the key takes one value.
+# `set <flag>` turns a flag on and `set <key> <value>` gives a setting a value; `unset` is
+# the subtractive counterpart, as `omit` is of `source`: `unset <flag>` turns the flag off,
+# `unset <key>` takes away every value of the setting, and `unset <key> <value>` that one
+# value. Like every subtractive keyword, `unset` in a root toolchain is a lint.
 record Tool
   description  One tool made usable by a toolchain
 
@@ -102,10 +112,9 @@ record Tool
   field module ModuleRef optional
   field selector Selector optional
   field version Selector optional
-  field flag Identifier optional repeatable
-  field set Setting optional repeatable
+  field set Assignment optional repeatable
   field edge Edge optional repeatable
-  field unflag Identifier optional repeatable
+  field unset Assignment optional repeatable
 
 # Child toolchains are deltas: they shadow edges and inherit the rest (builds.md §11).
 record Toolchain

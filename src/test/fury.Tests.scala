@@ -196,8 +196,8 @@ object Tests extends Suite(m"Fury tests"):
     t"toolchain tools",
     t"  tool scalac example.com/compiler 1.7",
     t"    version 3.11",
-    t"    flag explicit-nulls",
-    t"    flag experimental",
+    t"    set explicit-nulls",
+    t"    set experimental",
     t"    set max-inlines 32",
     t"    set language experimental.modularity",
     t"    edge sjsir",
@@ -208,7 +208,7 @@ object Tests extends Suite(m"Fury tests"):
     t"",
     t"  toolchain strict",
     t"    tool scalac",
-    t"      unflag experimental",
+    t"      unset experimental",
     t"      edge jvm",
     t"        component style",
     t"          module example/plugin",
@@ -234,7 +234,7 @@ object Tests extends Suite(m"Fury tests"):
     t"      case quick",
     t"      case thorough",
     t"        tool scalac",
-    t"          unflag explicit-nulls",
+    t"          unset explicit-nulls",
     t"",
     t"  module plugin",
     t"    source src/plugin/*.scala",
@@ -249,7 +249,7 @@ object Tests extends Suite(m"Fury tests"):
     t"    source src/test/*.scala",
     t"    include core",
     t"    tool scalac",
-    t"      flag cc-new",
+    t"      set cc-new",
     t"").join(t"\n")
 
   // `broad` with one passage replaced, which must be there to replace.
@@ -399,7 +399,7 @@ object Tests extends Suite(m"Fury tests"):
         val module = build.project.bind(_.module).seek(_.name == t"fork-test")
 
         module.lay(List[Model.Tool]())(_.tool).map: tool =>
-          (tool.name, tool.unflag, tool.set.map { setting => setting.key })
+          (tool.name, tool.unset.map(_.key), tool.set.map(_.key))
 
       . assert(_ == List((t"scalac", List(t"experimental"), List(t"encoding"))))
 
@@ -460,7 +460,7 @@ object Tests extends Suite(m"Fury tests"):
       . assert(_ == List(t"↯/f.35.6.6", t"↯/f.35.6.4", t"↯/f.35.6.6"))
 
       test(m"a finding is a diagnostic at its line, from the keyword to the end of its atoms"):
-        val source = changed(t"      flag cc-new", t"      flag cc-newer")
+        val source = changed(t"      set cc-new", t"      set cc-newer")
         val examined = Buildfile.examine(source, t"build.tel")
 
         examined.findings.map: finding =>
@@ -474,11 +474,11 @@ object Tests extends Suite(m"Fury tests"):
           _ == List:
             ( pyrocosm.Tone.Failure,
               t"build.tel:68:7",
-              t"project example: module test: tool scalac: flag cc-newer: scalac has no such flag",
-              List((6, 19)) )
+              t"project example: module test: tool scalac: set cc-newer: scalac has no such flag",
+              List((6, 18)) )
 
       test(m"a flag, a setting or an edge which a built-in tool does not have is an error"):
-        val flag = found(changed(t"      flag cc-new", t"      flag hasty"))
+        val flag = found(changed(t"      set cc-new", t"      set hasty"))
         val setting = found(changed(t"    set max-inlines 32", t"    set inlines 32"))
         val edge = found(changed(t"    edge sjsir", t"    edge llvm"))
         (flag, setting, edge)
@@ -493,15 +493,27 @@ object Tests extends Suite(m"Fury tests"):
 
       . assert(_ == List((t"↯/f.35.6.1", t"build.tel:22:3")))
 
-      test(m"an unflag of a flag which is not set is a warning, and in a root toolchain too"):
-        val unset = changed(t"      unflag experimental", t"      unflag cc-new")
-        val root = changed(t"    flag experimental", t"    unflag experimental")
+      test(m"an unset of a flag which is not set is a warning, and in a root toolchain too"):
+        val unset = changed(t"      unset experimental", t"      unset cc-new")
+        // Lines of one keyword are together, so the `unset` goes after the `set` lines.
+        val settings = t"    set max-inlines 32\n    set language experimental.modularity"
+        val flagged = t"    set experimental\n$settings"
+        val root = changed(flagged, t"$settings\n    unset experimental")
         (tones(unset), found(unset), found(root).map(_(0)))
 
       . assert:
           _ == ( List(pyrocosm.Tone.Warning),
                  List((t"↯/f.35.6.10", t"build.tel:27:7")),
                  List(t"↯/f.35.6.9", t"↯/f.35.6.10") )
+
+      test(m"a setting with no value, and a flag with one, are errors"):
+        val bare = found(changed(t"    set max-inlines 32", t"    set max-inlines"))
+        val valued = found(changed(t"      set cc-new", t"      set cc-new always"))
+        (bare, valued)
+
+      . assert:
+          _ == ( List((t"↯/f.35.6.12", t"build.tel:17:5")),
+                 List((t"↯/f.35.6.13", t"build.tel:68:7")) )
 
       test(m"a constituent built from a module the build does not have is an error"):
         found(changed(t"          module example/plugin", t"          module example/plugins"))
@@ -657,6 +669,19 @@ object Tests extends Suite(m"Fury tests"):
           _ == List
                  ( t"-Yexplicit-nulls", t"-experimental", t"-Xmax-inlines", t"32",
                    t"-language:experimental.modularity" )
+
+      test(m"an unset of a setting takes its values away, or the one which is named"):
+        def options(unset: Text): List[Text] =
+          val source = changed(t"      set cc-new", t"      set cc-new\n      unset $unset")
+
+          Recipe(decoded(source.read[Tel])).at(Plan.Step(t"example", t"test"))
+          . lay(List[Text]())(_.options)
+
+        (options(t"max-inlines"), options(t"language experimental.modularity"))
+
+      . assert:
+          _ == ( List(t"-Yexplicit-nulls", t"-Ycc-new", t"-language:experimental.modularity"),
+                 List(t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"32") )
 
       test(m"a constituent which is a module of the build is a plugin of the step"):
         recipe(t"app").lay(List[Text]()): recipe =>

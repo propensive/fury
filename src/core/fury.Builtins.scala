@@ -45,8 +45,8 @@ import soundness.*
 // file may not use one.
 //
 // TEL identifiers are lowercase kebab, so a compiler's option is named without its prefix:
-// `-Zbare-equality` is the flag `bare-equality`, and `-Xmax-inlines 32` is `set max-inlines 32`.
-// `option` is what the tool is given for each.
+// `-Zbare-equality` is the flag `bare-equality`, written `set bare-equality`, and
+// `-Xmax-inlines 32` is `set max-inlines 32`. `option` is what the tool is given for each.
 object Builtins:
   enum Effect:
     case Output, Nothing

@@ -83,15 +83,18 @@ object Model:
 
   case class Tool
     ( name:     Text,
-      module:   Optional[Text] = Unset,
-      selector: Optional[Text] = Unset,
-      version:  Optional[Text] = Unset,
-      flag:     List[Text]     = Nil,
-      set:      List[Setting]  = Nil,
-      edge:     List[Edge]     = Nil,
-      unflag:   List[Text]     = Nil )
+      module:   Optional[Text]   = Unset,
+      selector: Optional[Text]   = Unset,
+      version:  Optional[Text]   = Unset,
+      set:      List[Assignment] = Nil,
+      edge:     List[Edge]       = Nil,
+      unset:    List[Assignment] = Nil )
 
   case class Setting(key: Text, value: Text)
+
+  // What a tool is told with `set` or `unset`: a flag is a name with no value, and a setting
+  // a key with one. An `unset` of a setting with no value is of every value it has.
+  case class Assignment(key: Text, value: Optional[Text] = Unset)
   case class Edge(name: Text, component: List[Component] = Nil, set: List[Setting] = Nil)
 
   case class Component

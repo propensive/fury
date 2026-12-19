@@ -91,7 +91,6 @@ record Tool
   field module ModuleRef optional
   field selector Selector optional
   field version Selector optional
-  field flag Identifier optional repeatable
   field set Setting optional repeatable
   field edge Edge optional repeatable
 

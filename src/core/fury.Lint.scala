@@ -45,7 +45,7 @@ import soundness.*
 //    applies, the module a command builds or runs, the artifact or the option it selects, the
 //    argument a `run` line refers to, the module a module assembles or a constituent is built
 //    from, and the tool a `generate` line names.
-//  - What is declared twice where it may be once, and an `unflag` with nothing to take away.
+//  - What is declared twice where it may be once, and an `unset` with nothing to take away.
 //
 // A finding is an error, but for a subtraction which subtracts nothing, which is a warning.
 // Whether a dependency resolves is not looked at: an `include` no source satisfies is `fury
@@ -158,11 +158,11 @@ object Lint:
 
       deltas.each: delta =>
         val prior: Usable = varied.fetch(delta.name, Usable(Set(), false))
-        val unset: Set[Text] = delta.unflag.to[Set]
+        val unset: Set[Text] = delta.unset.filter(_.value.absent).map(_.key).to[Set]
 
         val flags: Set[Text] = Set.build: flags =>
           prior.flags.each { flag => if !unset.has(flag) then flags.add(flag) }
-          delta.flag.each { flag => if !unset.has(flag) then flags.add(flag) }
+          delta.set.each { set => if set.value.absent then flags.add(set.key) }
 
         varied(delta.name) = Usable(flags, prior.distributed || delta.module.present)
 
@@ -307,14 +307,18 @@ object Lint:
         val message = t"$here: it is not a built-in tool, and no module is named to provide it"
         refuse(code(6, 1), place, message)
 
-    val unflags = tool.unflag.indexed.bind: (flag, index) =>
-      val line = place / (t"unflag", index)
+    // An `unset` which takes nothing away. Only a flag is followed down a toolchain, so only
+    // a flag is known not to be set; a setting is held to this in a root toolchain alone.
+    val unsets = tool.unset.indexed.bind: (unset, index) =>
+      val line = place / (t"unset", index)
+      val key = unset.key
 
       if root then List:
-        val message = t"$here: unflag $flag: a root toolchain has nothing to take a flag from"
+        val message = t"$here: unset $key: a root toolchain has nothing to take it from"
         caution(code(6, 9), line, message)
-      else if prior.lay(false)(_.flags.has(flag)) then Nil
-      else List(caution(code(6, 10), line, t"$here: unflag $flag: the flag is not set"))
+      else if unset.value.present || prior.lay(false)(_.flags.has(key)) then Nil
+      else if descriptor.lay(false)(_.settings.defines(key)) then Nil
+      else List(caution(code(6, 10), line, t"$here: unset $key: the flag is not set"))
 
     val constituents = tool.edge.indexed.bind: (edge, index) =>
       val block = place / (t"edge", index)
@@ -329,18 +333,27 @@ object Lint:
     val described = descriptor.lay(List[Finding]()): descriptor =>
       val name = tool.name
 
-      def flags(keyword: Text, flags: List[Text]): List[Finding] =
-        flags.indexed.bind: (flag, index) =>
-          if descriptor.flags.defines(flag) then Nil else List:
-            val message = t"$here: $keyword $flag: $name has no such flag"
-            refuse(code(6, 4), place / (keyword, index), message)
+      // A name with no value is a flag's, and one with a value a setting's key; an `unset`
+      // of a setting may be of its key alone.
+      def assignments(keyword: Text, assignments: List[Model.Assignment]): List[Finding] =
+        assignments.indexed.bind: (assignment, index) =>
+          val key = assignment.key
+          val line = place / (keyword, index)
+          val flag = descriptor.flags.defines(key)
+          val setting = descriptor.settings.defines(key)
 
-      val unknownFlags = flags(t"flag", tool.flag) + flags(t"unflag", tool.unflag)
+          if assignment.value.absent then
+            if flag || setting && keyword == t"unset" then Nil
+            else if setting then List:
+              refuse(code(6, 12), line, t"$here: $keyword $key: the setting needs a value")
+            else List(refuse(code(6, 4), line, t"$here: $keyword $key: $name has no such flag"))
+          else
+            if setting then Nil
+            else if flag then List:
+              refuse(code(6, 13), line, t"$here: $keyword $key: a flag takes no value")
+            else List(refuse(code(6, 6), line, t"$here: $keyword $key: $name has no such setting"))
 
-      val settings = tool.set.indexed.bind: (setting, index) =>
-        if descriptor.settings.defines(setting.key) then Nil else List:
-          val message = t"$here: set ${setting.key}: $name has no such setting"
-          refuse(code(6, 6), place / (t"set", index), message)
+      val assigned = assignments(t"set", tool.set) + assignments(t"unset", tool.unset)
 
       val edges = tool.edge.indexed.bind: (edge, index) =>
         val block = place / (t"edge", index)
@@ -357,9 +370,9 @@ object Lint:
               val message = t"$here: edge ${edge.name}: set $key: $name has no such setting"
               refuse(code(6, 6), block / (t"set", index), message)
 
-      unknownFlags + settings + edges
+      assigned + edges
 
-    unknown + described + unflags + constituents
+    unknown + described + unsets + constituents
 
   private def project(scope: Scope, project: Model.Project, place: Place): List[Finding] =
     val at = t"project ${project.id}"

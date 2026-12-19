@@ -1,4 +1,4 @@
-tel 1.0 ᾱḩΫw6ґǼſȧƝrÇλĥfEMẙḞLƧЌkNοқżЬḋgǼңӤ
+tel 1.0 ÞKῡӝҚẂЪȐẋqȑΪḀv6qzCδĿҚȑYήιϏƧẽẽĄx1Ð
 
 # Checked in to the repository; per-user settings live in local.tel beside this file
 # (gitignored): transport overrides for repositories, default option selections, the
@@ -64,7 +64,7 @@ toolchain tools
   # per-edge settings to theirs.
   tool scalac    # The Scala compiler, which is a built-in name.
     version 3.9            # a selector; build.lock pins the exact release
-    flag experimental      # maps to Tool.flag
+    set experimental       # a flag: a name with no value
 
     # OPEN: a key-value setting has no home in the Tool record (§14);
     # it affects output bytes, so §17 wants it recorded — spec gap
@@ -78,10 +78,10 @@ toolchain tools
       component scala-native 0.5
 
   tool javac
-    flag verbose          # side-effect only: never enters a manifest
+    set verbose           # side-effect only: never enters a manifest
 
   tool docker
-    flag verbose
+    set verbose
 
   # A child toolchain: tools/forked. Shadowing is per-edge: the fork declares only
   # a jvm edge, so it shadows scalac/jvm exactly; scalac's sjsir and nir edges,
@@ -270,9 +270,9 @@ project example # a project with the id "example"
           # OPEN: per-case settings are what distinguish patch-sibling
           # releases, but Tool records can't yet record them — same spec
           # gap as `encoding` above
-          flag optimise
+          set optimise
 
-    # A boolean option: there is no `flag` keyword — two cases, default first.
+    # A boolean option: there is no keyword for one — two cases, default first.
     # The `on` case is ephemeral: instrumented builds are never distributed, only
     # built on demand.
     option instrumented
@@ -393,14 +393,14 @@ project example # a project with the id "example"
 
   # A module electing the forked compiler: per-module toolchain selection. Its `tool` block
   # is a delta over the toolchain it applies, for this module alone: flags and settings add,
-  # a setting replaces the one of its key, and `unflag` takes a flag away, as `omit` does a
+  # a setting replaces the one of its key, and `unset` takes a flag away, as `omit` does a
   # source.
   module fork-test
     apply tools/forked
     source src/fork-test/*.scala
     include core
     tool scalac
-      unflag experimental
+      unset experimental
       set encoding ISO-8859-1
 
 
