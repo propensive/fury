@@ -383,9 +383,10 @@ $ fury edit reduce
 fury: build.tel: 1719 dependencies deleted from 512 modules
 ```
 
-Two details of the text are not kept, because the TEL presentation model does not record them
-(§18.1): the spaces before a remark become two, so remarks which were aligned in a column no
-longer are, on the lines which are written again.
+Two details of the text are not kept. The spaces before a remark become two, so remarks which
+were aligned in a column no longer are: the TEL presentation model does not record them (§18.1).
+And a blank line between a comment and the line after it is lost, which is a fault of the TEL
+library fury reads the file with, not of the format.
 
 ### The schema, and how it changes
 
