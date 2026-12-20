@@ -127,12 +127,15 @@ project example # a project with the id "example"
   use tools
 
   # The target host contracts: steward domain + tag-set (hosts.md §3). A bare
-  # `require java.base` below resolves to adoptium.net/java.base at the release
-  # tagged jdk-19. The domain may be omitted when the toolchain registry carries a
-  # default steward for the contract family; either way the resolution is pinned in
-  # build.lock. Adoptium has not claimed its namespace, so these coordinates are
-  # published under an index stewardship arrangement — see memo.
-  host adoptium.net jdk-19
+  # `require java.base` below resolves to openjdk.org/java.base at the release
+  # tagged jdk-19. The steward is whoever publishes the contract, which is the
+  # platform's surface and not any one distribution of it: every JDK 19, whoever
+  # built it, has the same `java.base` to compile against. The domain may be omitted
+  # when the toolchain registry carries a default steward for the contract family;
+  # either way the resolution is pinned in build.lock. OpenJDK has not claimed its
+  # namespace, so these coordinates are published under an index stewardship
+  # arrangement — see memo.
+  host openjdk.org jdk-19
 
   module api
     source src/api/*.java
@@ -228,7 +231,7 @@ project example # a project with the id "example"
     # (hosts.md §7, §13.4) — see memo.
     integration jdk
       case jdk19
-        host adoptium.net jdk-19   # scoped host target; project-level host is the default
+        host openjdk.org jdk-19   # scoped host target; project-level host is the default
         include soundness.dev/jdk-backports 1.0
 
         # A cell-level refinement: this nested block names an already-declared axis,
@@ -238,7 +241,7 @@ project example # a project with the id "example"
           case rudiments0
             include soundness.dev/jdk-backports-compat 1.0
       case jdk26
-        host adoptium.net jdk-26
+        host openjdk.org jdk-26
 
     # A third axis: Scala compiler lines. The axis is an integration, but the
     # compatibility semantics are not: TASTy readability (patch-stable within a

@@ -280,7 +280,7 @@ project plays
     t"",
     t"project example",
     t"  use strict",
-    t"  host adoptium.net jdk-25",
+    t"  host openjdk.org jdk-25",
     t"",
     t"  module core",
     t"    source src/core/*.scala",
@@ -734,7 +734,7 @@ project plays
       test(m"a requirement of the host with no host to say which release is a warning"):
         val required = t"    include core\n    require java.base\n    tool scalac"
         val hosted = changed(t"    include core\n    tool scalac", required)
-        val unhosted = hosted.sub(t"  host adoptium.net jdk-25\n", t"")
+        val unhosted = hosted.sub(t"  host openjdk.org jdk-25\n", t"")
         (found(hosted), found(unhosted), tones(unhosted))
 
       . assert:
