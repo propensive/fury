@@ -57,7 +57,7 @@ object Validators:
           case "kind"          => kebab(value, 7, t"a presumption kind")
           case "toolchain-ref" => toolchainRef(value)
           case "app-type"      => form(value, 9, t"an application type")
-          case "entry"         => form(value, 10, t"an entry")
+          case "entry"         => nonEmpty(value, 10, t"an entry")
           case "discipline-id" => disciplineId(value)
           case "effect"        => effect(value)
           case "parameter"     => parameter(value)

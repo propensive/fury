@@ -220,11 +220,11 @@ object Lint:
       val absent = List(missing(t"build", build.module, step))
 
       local(scope, build.module, Unset).lay(absent): module =>
-        val names: List[Text] = module.artifact.map(_.name)
+        val names: List[Text] = module.artifact.map(_.path)
 
         val artifacts = build.artifact.indexed.bind: (artifact, index) =>
           if names.exists(_ == artifact) then Nil else List:
-            val message = t"$at: $line: artifact $artifact: the module has no artifact of that name"
+            val message = t"$at: $line: artifact $artifact: the module has no artifact at that path"
             refuse(code(4, 8), step / (t"artifact", index), message)
 
         val unselected =
@@ -234,7 +234,7 @@ object Lint:
 
           if !several || !build.artifact.nil then Nil else List:
             val list = names.join(t", ")
-            val message = t"$at: $line: the module has several artifacts, and none is named: $list"
+            val message = t"$at: $line: the module has several artifacts, and none is chosen: $list"
             refuse(code(4, 9), step, message)
 
         artifacts + unselected + selections(module, build.set, step, line)
@@ -487,13 +487,22 @@ object Lint:
       val artifacts = module.artifact.indexed.bind: (artifact, index) =>
         val family: Text = artifact.`type`.cut(t"/").head
         val bound: Boolean = artifact.`type`.contains(t"/")
-        val what = t"$here: artifact ${artifact.name}"
+        val what = t"$here: artifact ${artifact.path}"
         val block = line / (t"artifact", index)
+
+        // The path is beneath wherever the artifact is put, and names a file there.
+        val parts: List[Text] = artifact.path.cut(t"/")
+
+        val astray: List[Finding] =
+          if !parts.exists { part => part == t"" || part == t"." || part == t".." } then Nil
+          else List:
+            val message = t"$what: an artifact's path is relative, and has no empty, . or .. part"
+            refuse(code(8, 26), block, message)
 
         val unknown: List[Finding] =
           List(refuse(code(8, 16), block, t"$what: the registry has no application type $family"))
 
-        Builtins.deliverables.at(family).lay(unknown):
+        astray + Builtins.deliverables.at(family).lay(unknown):
           case Builtins.Parameter.None if bound =>
             val message = t"$what: the application type $family takes no parameter"
             List(refuse(code(8, 16), block, message))
@@ -522,7 +531,7 @@ object Lint:
           val message = t"$here: generate $generator: $where tool $generator"
           refuse(code(8, 18), line / (t"generate", index), message)
 
-      val artifactNames = module.artifact.map(_.name)
+      val artifactNames = module.artifact.map(_.path)
 
       undeclared(scope, own, here, line / t"use", t"use", code(8, 14)) +
         conflicts +

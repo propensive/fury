@@ -173,10 +173,10 @@ object Model:
       predicate: Optional[Text]    = Unset,
       schema:    Optional[Dependency] = Unset )
 
+  // An artifact is named by the path it is written to, beneath wherever it is put.
   case class Product
-    ( name:     Text,
+    ( path:     Text,
       `type`:   Text,
-      filename: Optional[Text] = Unset,
       platform: List[Text]     = Nil,
       set:      List[Setting]  = Nil )
 

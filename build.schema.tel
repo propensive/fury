@@ -52,7 +52,7 @@ scalar AppType
   validate     app-type
 
 scalar Entry
-  description  An extractable named entry: an artifact's name, or a container-format name for a §13.6 canonical derivative (jar)
+  description  An extractable entry: an artifact's path, or a container-format name for a §13.6 canonical derivative (jar)
   validate     entry
 
 scalar Parameter
@@ -143,11 +143,11 @@ record Selection
   field option Identifier
   field case Identifier
 
-# Artifact selection is by name only (fury.md §12): a module with several artifacts
+# Artifact selection is by path only (fury.md §12): a module with several artifacts
 # and no selection is an error, not a build of all; there is no host-triple default.
 record Build
   field module ModuleRef
-  field artifact Identifier optional repeatable
+  field artifact Path optional repeatable
   field set Selection optional repeatable
 
 # Arguments reach a run as `$name` references to the command's declared `arg`s.
@@ -246,14 +246,15 @@ record Dependency
 # identified by digest, so they never need a manifest home. Platforms instantiate
 # a parameterized application-type family, the parameter flowing backward through
 # the packaging chain (builds.md §15.2).
-# Every artifact is named (fury.md §12): the name is the whole selection mechanism,
-# unique per module (lint), and the entry `extract` takes.
+# An artifact is named by the path it is written to (fury.md §12), which is relative and may
+# have directories: the path is the whole selection mechanism, unique per module (lint), and
+# the entry `extract` takes. Where an application type is of more than one file, the others
+# are named from the path, as the registry says for that type, and are never written here.
 record Product
-  description  An egress to a registry application type, `artifact <name> <app-type> [<filename>]`
+  description  An egress to a registry application type, `artifact <path> <app-type>`
 
-  field name Identifier
+  field path Path
   field type AppType
-  field filename String optional
   field platform Platform optional repeatable
   field set Setting optional repeatable
 

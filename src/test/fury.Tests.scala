@@ -258,7 +258,7 @@ project plays
     t"",
     t"command link",
     t"  build example/app",
-    t"    artifact fast",
+    t"    artifact fast.js",
     t"    set speed quick",
     t"",
     t"command test",
@@ -300,9 +300,9 @@ project plays
     t"  module app",
     t"    source src/app/*.scala",
     t"    include core",
-    t"    artifact fast js-app",
+    t"    artifact fast.js js-app",
     t"      set main-class example.Main",
-    t"    artifact linux native-exe/x86_64-linux-gnu",
+    t"    artifact linux-x86/app native-exe/x86_64-linux-gnu",
     t"    option speed",
     t"      case quick",
     t"      case thorough",
@@ -316,7 +316,7 @@ project plays
     t"  module image",
     t"    assemble app",
     t"      path app.js",
-    t"    artifact image wasi-oci image.tar",
+    t"    artifact image.tar wasi-oci",
     t"",
     t"  module test",
     t"    source src/test/*.scala",
@@ -606,20 +606,20 @@ project plays
 
       . assert(_ == List((t"style", t"example/style", List(t"100"))))
 
-      test(m"artifact names, types and filenames are read positionally"):
+      test(m"an artifact's path and its type are read positionally"):
         val build = decoded(document(t"build.tel"))
         val app = build.project.bind(_.module).seek(_.name == t"app")
 
-        app.lay(List[(Text, Text, Optional[Text])]()): module =>
+        app.lay(List[(Text, Text)]()): module =>
           module.artifact.map: artifact =>
-            (artifact.name, artifact.`type`, artifact.filename)
+            (artifact.path, artifact.`type`)
 
       . assert:
-          _ == List[(Text, Text, Optional[Text])](
-            (t"linux-x86", t"native-exe/x86_64-linux-gnu", t"example"),
-            (t"linux-arm", t"native-exe/aarch64-linux-gnu", t"example"),
-            (t"windows-x86", t"native-exe/x86_64-windows-msvc", t"example.exe"),
-            (t"macos-arm", t"native-exe/aarch64-apple-darwin", t"example"))
+          _ == List[(Text, Text)](
+            (t"linux-x86/example", t"native-exe/x86_64-linux-gnu"),
+            (t"linux-arm/example", t"native-exe/aarch64-linux-gnu"),
+            (t"windows-x86/example.exe", t"native-exe/x86_64-windows-msvc"),
+            (t"macos-arm/example", t"native-exe/aarch64-apple-darwin"))
 
       test(m"a declared argument is read with its default"):
         val build = decoded(document(t"build.tel"))
@@ -778,7 +778,7 @@ project plays
 
       test(m"a universe, an application type or a presumption kind the registry lacks is an error"):
         val universe = found(changed(t"    universe sjsir nir", t"    universe sjsir llvm"))
-        val family = found(changed(t"artifact fast js-app", t"artifact fast js-bundle"))
+        val family = found(changed(t"artifact fast.js js-app", t"artifact fast.js js-bundle"))
         val bare = found(changed(t"native-exe/x86_64-linux-gnu", t"native-exe"))
         val kind = found(changed(t"    presume command git", t"    presume mood good"))
         (universe, family, bare, kind)
@@ -796,8 +796,8 @@ project plays
 
       test(m"what a command builds, runs or selects must be declared"):
         val module = found(changed(t"  build example/app", t"  build example/apps"))
-        val selected = t"  build example/app\n    artifact fast"
-        val artifact = found(changed(selected, t"  build example/app\n    artifact quick"))
+        val selected = t"  build example/app\n    artifact fast.js"
+        val artifact = found(changed(selected, t"  build example/app\n    artifact quick.js"))
         val unselected = found(changed(selected, t"  build example/app"))
         val argument = found(changed(t"  run example/test $$only", t"  run example/test $$some"))
         val selection = found(changed(t"    set speed quick", t"    set speed slow"))
@@ -812,14 +812,16 @@ project plays
 
       test(m"a module, an artifact or a universe may be declared once"):
         val module = found(changed(t"  module image", t"  module app"))
-        val artifact = found(changed(t"artifact linux", t"artifact fast"))
+        val artifact = found(changed(t"artifact linux-x86/app", t"artifact fast.js"))
+        val astray = found(changed(t"artifact linux-x86/app", t"artifact ../app"))
         val universe = found(changed(t"    universe sjsir nir", t"    universe sjsir jvm"))
         val twice = found(changed(t"    universe sjsir nir", t"    universe nir nir"))
-        (module.map(_(0)), artifact.map(_(0)), universe, twice)
+        (module.map(_(0)), artifact.map(_(0)), astray.map(_(0)), universe, twice)
 
       . assert:
           _ == ( List(t"↯/f.35.8.13"),
                  List(t"↯/f.35.8.17"),
+                 List(t"↯/f.35.8.26"),
                  List((t"↯/f.35.8.20", t"build.tel:42:5")),
                  List((t"↯/f.35.8.20", t"build.tel:42:5")) )
 
@@ -876,8 +878,8 @@ project plays
       . assert(_ == (t"↯/f.33.15", t"there is no module example/apps in this build"))
 
       test(m"a step which needs a module the build does not have has no plan"):
-        val included = t"    include core\n    artifact fast"
-        val source = changed(included, t"    include kernel\n    artifact fast")
+        val included = t"    include core\n    artifact fast.js"
+        val source = changed(included, t"    include kernel\n    artifact fast.js")
 
         Plan(decoded(source.read[Tel]), t"example/app") match
           case fault: Plan.Fault => (fault.bolt.text, fault.message)

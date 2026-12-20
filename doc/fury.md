@@ -414,11 +414,15 @@ specimen: at the self-hosting step it moves beside the specimen `build.tel` unde
 
 ## 12. Build-file surface settled here
 
-- **Every `artifact` line is named**: `artifact <name> <app-type> [<filename>]`, names
-  unique per module. Selection is by name only — `fury build app --artifact linux-x86`, or
-  `artifact linux-x86` under `build` in a command — and a module with several artifacts
-  and no selection is an error, not a build of all; there is no host-triple guessing.
-  `extract` takes the artifact name as its entry beside the container-format names.
+- **Every `artifact` line is named by its path**: `artifact <path> <app-type>`, where the
+  path is the file the artifact is written as, relative and unique per module. Selection is
+  by path only — `artifact linux-x86/app` under `build` in a command — and a module with
+  several artifacts and no selection is an error, not a build of all; there is no
+  host-triple guessing, and an executable for each platform is an artifact of its own.
+  Where an application type is of several files, the path names the one a user would run
+  or load, and the others are named from it by the registry's rule for that type; none is
+  written in the build file. `extract` takes the path as its entry beside the
+  container-format names.
 - **`build.lock`** holds, for every (coordinate, selector) resolution touched across the
   declared space — dependencies, tools and their components, host contracts — a `Release`
   record with its inclusion proof and the STH it was proved against, written

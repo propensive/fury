@@ -114,7 +114,7 @@ record Selection
 # and no selection is an error, not a build of all; there is no host-triple default.
 record Build
   field module ModuleRef
-  field artifact Identifier optional repeatable
+  field artifact Path optional repeatable
   field set Selection optional repeatable
 
 # Arguments reach a run as `$name` references to the command's declared `arg`s.
@@ -210,11 +210,10 @@ record Dependency
 # Every artifact is named (fury.md §12): the name is the whole selection mechanism,
 # unique per module (lint), and the entry `extract` takes.
 record Product
-  description  An egress to a registry application type, `artifact <name> <app-type> [<filename>]`
+  description  An egress to a registry application type, `artifact <path> <app-type>`
 
-  field name Identifier
+  field path Path
   field type AppType
-  field filename String optional
   field platform Platform optional repeatable
   field set Setting optional repeatable
 
