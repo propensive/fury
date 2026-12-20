@@ -43,9 +43,13 @@ object NoPlan extends Status(4, t"the build has no plan")
 // show the plan as a lane diagram, each step beneath the steps it needs, and carry it out
 // (`Construction`), showing what each step's compiler says.
 //
-// A build is for one universe: the JVM, or the one `--universe` names (`--universe=sjsir`, or
-// `--universe sjsir`). A module which names no universe is built for whichever that is, and
-// one which names any only for those it names.
+// A build is for one universe: the one `--universe` names (`--universe=sjsir`, or `--universe
+// sjsir`), or else the JVM, unless the module names universes and the JVM is not one of them,
+// when it is the one universe it names. A module which names no universe is built for
+// whichever that is, and one which names any only for those it names.
+//
+// The JVM and Scala.js (`sjsir`) are built. For Scala.js the artifacts of the module are linked
+// once it is built: all of them, or those `--artifact` names by their paths.
 //
 // The module is named as `<project>/<module>`, and the modules of the build file at or above
 // the working directory are what tab-completion offers for it.
@@ -66,31 +70,63 @@ object Building:
 
       summon[Cli].suggest(argument, modules, t"", t"")
 
-  // The universe some words of a command line ask for, as `--universe=<name>` or as
-  // `--universe <name>`, with the words which are left; the JVM where they ask for none.
-  def universe(words: List[Text]): (List[Text], Text) =
-    val flag: Text = t"--universe"
-    var universe: Text = Plan.jvm
-    var awaited: Boolean = false
+  // What some words of a command line ask for: the universe, as `--universe=<name>` or as
+  // `--universe <name>`, and each artifact, as `--artifact=<path>` or `--artifact <path>`;
+  // with the words which are left.
+  case class Asked(operands: List[Text], universe: Optional[Text], artifacts: List[Text])
 
-    val operands: List[Text] = List.build: operands =>
-      words.each: word =>
-        if awaited then
-          universe = word
-          awaited = false
-        else if word == flag then awaited = true
-        else if word.starts(t"$flag=") then universe = word.skip(flag.length + 1)
-        else operands.add(word)
+  def asked(words: List[Text]): Asked =
+    val universal: Text = t"--universe"
+    val artifact: Text = t"--artifact"
+    var universe: Optional[Text] = Unset
+    var awaited: Optional[Text] = Unset
+    var operands: List[Text] = Nil
 
-    (operands, universe)
+    val artifacts: List[Text] = List.build: artifacts =>
+      def take(flag: Text, value: Text): Unit =
+        if flag == universal then universe = value else artifacts.add(value)
 
-  def run(directory: Text, target: Optional[Text], universe: Text, width: Int)
+      operands = List.build: operands =>
+        words.each: word =>
+          if awaited.present then
+            awaited.let(take(_, word))
+            awaited = Unset
+          else if word == universal || word == artifact then awaited = word
+          else if word.starts(t"$universal=") then take(universal, word.skip(universal.length + 1))
+          else if word.starts(t"$artifact=") then take(artifact, word.skip(artifact.length + 1))
+          else operands.add(word)
+
+    Asked(operands, universe, artifacts)
+
+  // The universes which are built, and not only planned.
+  val built: Set[Text] = Set(Plan.jvm, Scalajs.universe)
+
+  // The universe a module is built for where none is asked for: the JVM, unless the module
+  // names universes of which the JVM is not one and there is one alone.
+  def universe(build: Model.Build, target: Text): Text =
+    val named: List[Text] =
+      build.project.bind: project =>
+        project.module.filter { module => t"${project.id}/${module.name}" == target }
+        . bind(_.universe.bind(_.name))
+
+    named match
+      case only :: Nil if only != Plan.jvm => only
+      case _                               => Plan.jvm
+
+  def run
+    ( directory: Text,
+      target:    Optional[Text],
+      asked:     Optional[Text],
+      width:     Int,
+      artifacts: List[Text] = Nil )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
       reading.build.lay[Outcome](Check.failed(reading, width)): build =>
         if !Check.report(reading, width) then CheckFailed else
+          val universe: Text = asked.or(target.lay(Plan.jvm)(this.universe(build, _)))
+
           if !Builtins.universes.has(universe) then
             val label: Text = FuryBolts(FuryBolts.core, 22).label
             val known: Text = Builtins.universes.to[List].join(t", ")
@@ -106,14 +142,17 @@ object Building:
                 show(plan, width)
                 Out.println(t"")
 
-                // The plan is that of any universe, and the building only of the JVM's yet.
-                if universe != Plan.jvm then
+                // The plan is that of any universe, and the building only of some yet.
+                if !built.has(universe) then
                   val label: Text = FuryBolts(FuryBolts.core, 23).label
                   Out.println(t"fury: $label this is the plan for $universe, which nothing builds yet")
                   Unfinished
                 else
                   val root: Text = reading.file.parent.let(_.encode).or(t"/")
-                  Construction.run(build, plan, root, width)
+                  val chosen: Map[Text, List[Text]] =
+                    if artifacts.nil then Map() else Map(target -> artifacts)
+
+                  Construction.run(build, plan, root, width, chosen)
 
   // No module was named (↯/f.33.18): the commands of the build file say what its author means
   // to be built, so they are listed.

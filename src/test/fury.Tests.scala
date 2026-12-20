@@ -980,16 +980,37 @@ project plays
       . assert(_ == (List(t"hamlet"), List(t"↯/f.33.21"), List(t"↯/f.33.21")))
 
       test(m"the universe a command line asks for is read with or without an equals sign"):
-        ( Building.universe(List(t"plays/hamlet", t"--universe=sjsir")),
-          Building.universe(List(t"--universe", t"nir", t"plays/hamlet")),
-          Building.universe(List(t"plays/hamlet")) )
+        ( Building.asked(List(t"plays/hamlet", t"--universe=sjsir")),
+          Building.asked(List(t"--universe", t"nir", t"plays/hamlet")),
+          Building.asked(List(t"plays/hamlet")) )
 
       . assert:
-          _ == ( (List(t"plays/hamlet"), t"sjsir"),
-                 (List(t"plays/hamlet"), t"nir"),
-                 (List(t"plays/hamlet"), t"jvm") )
+          _ == ( Building.Asked(List(t"plays/hamlet"), t"sjsir", Nil),
+                 Building.Asked(List(t"plays/hamlet"), t"nir", Nil),
+                 Building.Asked(List(t"plays/hamlet"), Unset, Nil) )
 
-    suite(m"The recipe"):
+      test(m"each artifact a command line asks for is read, with or without an equals sign"):
+        Building.asked(List(t"--artifact", t"fast.js", t"plays/hamlet", t"--artifact=full.js"))
+
+      . assert(_ == Building.Asked(List(t"plays/hamlet"), Unset, List(t"fast.js", t"full.js")))
+
+    suite(m"Scala.js"):
+      test(m"each library of Scala.js this Fury is built with has its hash"):
+        (Scalajs.library.count { _ => true }, Scalajs.library.filter(!Scalajs.hashes.defines(_)))
+
+      . assert(_ == (5, Nil))
+
+      test(m"a module which names one universe, and not the JVM, is built for it"):
+        val source: Text =
+          platforms.sub(t"othello/*.scala\n    universe jvm", t"othello/*.scala\n    universe sjsir")
+
+        val build = decoded(source.read[Tel])
+
+        ( Building.universe(build, t"plays/hamlet"), Building.universe(build, t"plays/macbeth"),
+          Building.universe(build, t"plays/othello") )
+
+      . assert(_ == (t"jvm", t"jvm", t"sjsir"))
+
       def recipe(module: Text): Optional[Recipe] =
         Recipe(decoded(broad.read[Tel])).at(Plan.Step(t"example", module))
 

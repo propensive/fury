@@ -46,9 +46,10 @@ import pyrocosm.standardRendering.given
 
 object BuildFailed extends Status(5, t"the build failed")
 
-// The plan, carried out, for the `jvm` universe and the Scala compiler alone: each step's
-// sources compiled against the output of the steps it includes, a step as soon as those it
-// needs are done, and several at once.
+// The plan, carried out, for the `jvm` universe or for Scala.js (`sjsir`, `Scalajs`): each
+// step's sources compiled against the output of the steps it includes, a step as soon as those
+// it needs are done, and several at once; and then, for Scala.js, each artifact of the modules
+// the build is of linked.
 //
 // This is Fever's work (fury.md §4), done here until Fever can `compile`: the compiler is the
 // one Fury itself was built with, which Anthology drives (`Dotty`), so a build file's own word about its compiler's
@@ -190,7 +191,12 @@ object Construction:
           notice.copy(span = Span.line(line, span.startColumn.or(Prim), 1))
     . or(notice)
 
-  def run(build: Model.Build, plan: Plan.Planned, root: Text, columns: Int)
+  def run
+    ( build:   Model.Build,
+      plan:    Plan.Planned,
+      root:    Text,
+      columns: Int,
+      chosen:  Map[Text, List[Text]] = Map() )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | BuildFailed.type =
 
@@ -198,10 +204,23 @@ object Construction:
     val order: List[Plan.Step] = plan.steps.linearized
     val store: Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
     val home: Text = t"$store/${Digests.of(root)}"
-    def out(step: Plan.Step): Text = t"$home/${step.project}/${step.module}/classes"
+    val scalajs: Boolean = plan.universe == Scalajs.universe
 
-    val standard: List[Text] = Dotty.jars(Dotty.library)
+    // What a step makes is kept by the universe it was made for, unless that is the JVM.
+    def kept(step: Plan.Step): Text =
+      val module: Text = t"$home/${step.project}/${step.module}"
+      if plan.universe == Plan.jvm then module else t"$module/${plan.universe}"
+
+    def out(step: Plan.Step): Text = t"${kept(step)}/classes"
     val fetched: Text = Fetching.store
+
+    // The libraries every step has: the compiler's own, and before them, for Scala.js, the
+    // builds of them which have its IR.
+    lazy val platform: List[Text] =
+      if !scalajs then Nil else Scalajs.library.bind(Fetching.kept(fetched, _).lay(List[Text]())(List(_)))
+
+    lazy val standard: List[Text] = platform + Dotty.jars(Dotty.library)
+    lazy val faults: List[Text] = if scalajs then Scalajs.faults(fetched) else Nil
 
     // What answers a dependency from beyond the build: a file which was fetched from its
     // address, or what the compiler's own distribution has.
@@ -228,7 +247,7 @@ object Construction:
             (recipe.external + recipe.supplied).bind(beyond(_).or(Nil)) + standard )
 
     def obstacles(recipe: Recipe): List[Text] =
-      recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
+      faults + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
         if !Fetching.remote(need.module) then
           if supplied(need).present then Nil
           else List(t"it needs ${need.module} from beyond the build, which nothing resolves yet")
@@ -243,7 +262,20 @@ object Construction:
 
     val board: Optional[Board] = Boards.board(t"fury: build ${plan.label}")
     val journal: Journal = Journal(board, columns)
-    val total: Int = order.count { _ => true }
+
+    // The artifacts to link once their module is built: those of each module the build is of,
+    // or of them the ones which were chosen for it. Only Scala.js is linked yet.
+    val products: List[(Plan.Step, Model.Product)] =
+      if !scalajs then Nil else plan.targets.bind: step =>
+        val paths: List[Text] = chosen.at(step.reference).or(Nil)
+
+        build.project.filter(_.id == step.project).bind(_.module.filter(_.name == step.module))
+        . bind(_.artifact)
+        . filter { product => paths.nil || paths.exists(_ == product.path) }
+        . map((step, _))
+
+    val total: Int = order.count { _ => true } + products.count { _ => true }
+    val linking: juca.AtomicReference[Optional[Text]] = juca.AtomicReference(Unset)
     val ended: java.util.concurrent.atomic.AtomicInteger = java.util.concurrent.atomic.AtomicInteger(0)
 
     // The rows of the gauges: one for each step being compiled, and for each which ended a
@@ -281,12 +313,23 @@ object Construction:
             pyrocosm.Inline.text(t"$count of $total steps done"),
             pyrocosm.Status.Fraction(count.toDouble/total.max(1)) )
 
-      board.interface.activities() = (compiling + List(whole)).to[Sequence]
+      // An artifact being linked has a row too, though a linker does not say how far it is.
+      val linked: List[pyrocosm.Activity] =
+        linking.get.nn.lay(List[pyrocosm.Activity]()): name =>
+          List:
+            pyrocosm.Activity
+              ( name,
+                pyrocosm.Inline.text(name),
+                pyrocosm.Status.Fraction(0.0),
+                state = pyrocosm.Inline.text(t"linking") )
+
+      board.interface.activities() = (compiling + linked + List(whole)).to[Sequence]
 
     journal.line(t"fury: building ${plan.label} with Scala ${Dotty.version}")
 
     val unapplied: List[Text] =
       distinct(order.bind { step => recipes.at(step).lay(List[Text]())(_.unapplied) })
+      . filter { name => !scalajs || name != Scalajs.component }
 
     if !unapplied.nil then
 journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(t", ")}")
@@ -302,6 +345,19 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         if Fetching.kept(fetched, address).absent then
           journal.line(t"fury: fetching $address")
           Fetching.fetch(fetched, address)
+
+    // And so are the libraries of Scala.js, where the build is for it.
+    if scalajs then
+      Scalajs.version.let: version =>
+        journal.line(t"fury: for Scala.js $version")
+
+      Scalajs.library.each: address =>
+        if Fetching.kept(fetched, address).absent then
+          journal.line(t"fury: fetching $address")
+          Fetching.fetch(fetched, address)
+
+        if Fetching.kept(fetched, address).present && !Scalajs.hashes.defines(address) then
+          journal.line(t"fury: $address is used as it was fetched: Fury has no hash for it")
 
     def sources(recipe: Recipe): List[Text] = recipe.sources.bind(files(root, _))
 
@@ -328,13 +384,16 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           val plugins: List[Text] = recipe.plugins.map: plugin =>
             t"-Xplugin:${exports.at(plugin).or(Nil).join(t":")}"
 
+          val universal: List[Text] =
+            if scalajs && !recipe.options.has(Scalajs.option) then List(Scalajs.option) else Nil
+
           val options: List[Text] =
-            recipe.options + reporting + plugins + List(t"-sourceroot", root)
+            universal + recipe.options + reporting + plugins + List(t"-sourceroot", root)
 
           val entries: List[Text] = classpath(recipe)
 
           // What the compiler was given, beside what it made, for whoever wonders.
-          path(t"$home/${recipe.step.project}/${recipe.step.module}/options").let: file =>
+          path(t"${kept(recipe.step)}/options").let: file =>
             val written: List[Text] =
               options + List(t"-d", directory, t"-classpath", entries.join(t":"))
 
@@ -491,11 +550,60 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
       if ready.absent then await() else ready.lay(verdicts)(begin(_))
 
+    // Each artifact of a module which was built is linked, one at a time: a linker has the
+    // whole machine to itself. What it says is shown, and whether it failed is counted.
+    val unlinked: juca.AtomicInteger = juca.AtomicInteger(0)
+
+    def link(verdicts: Map[Plan.Step, Verdict]): Unit = products.each: (step, product) =>
+      val name: Text = t"${step.reference} ${product.path}"
+      val abandoned: Boolean = board.let(_.aborted).or(false)
+
+      def setting(key: Text): Optional[Text] = product.set.seek(_.key == key).let(_.value)
+
+      if !verdicts.at(step).let(_.done).or(false) || abandoned then
+        unlinked.incrementAndGet()
+        journal.line(t"  - $name: not linked, since ${step.reference} was not built")
+      else if product.`type` != Scalajs.application then
+        unlinked.incrementAndGet()
+        journal.line(t"  ✗ $name: not linked: nothing links ${product.`type`} yet")
+      else
+        linking.set(name)
+        gauge()
+
+        val result: Scalajs.Linked =
+          Scalajs.link
+            ( out(step),
+              distinct(exports.at(step).or(Nil).filter(_ != out(step)) + platform),
+              setting(Scalajs.main),
+              setting(Scalajs.optimizer).or(t"fast"),
+              t"${kept(step)}/link",
+              t"${kept(step)}/artifacts/${product.path}" )
+
+        linking.set(Unset)
+
+        result match
+          case Scalajs.Linked.Done(file, bytes, millis, said) =>
+            journal.line(t"  ✓ $name: ${bytes/1024} KiB in ${seconds(millis)}, at $file")
+            said.each { message => journal.line(t"      $message") }
+
+          case Scalajs.Linked.Failed(said, millis) =>
+            unlinked.incrementAndGet()
+            journal.line(t"  ✗ $name: not linked, in ${seconds(millis)}")
+            said.each { message => journal.line(t"      $message") }
+
+      ended.incrementAndGet()
+      gauge()
+
+    def carried(): Map[Plan.Step, Verdict] =
+      val verdicts: Map[Plan.Step, Verdict] = proceed(order, Nil, Map())
+      link(verdicts)
+      verdicts
+
     val began: Long = now()
     // The work is done once, however it is come by: behind the board, or without it if the
     // terminal will not show one.
     lazy val outcome: Map[Plan.Step, Verdict] =
-      if board.absent then proceed(order, Nil, Map()) else
+      if board.absent then carried() else
         // The band's rows go by the clock, and not only when a step says something, so
         // while there is a board its gauges are painted several times a second.
         val ticking: juca.AtomicBoolean = juca.AtomicBoolean(true)
@@ -510,7 +618,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         val thread = Thread(tick, "fury-gauges")
         thread.setDaemon(true)
         thread.start()
-        try proceed(order, Nil, Map()) finally ticking.set(false)
+        try carried() finally ticking.set(false)
 
     // The work holds the monitor the board's painter is also given, which the two do not
     // contend for; it is vouched pure so that it can be handed to the board.
@@ -526,7 +634,9 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
             . protect(board.showBoard()(work()))
 
+    val steps: Int = order.count { _ => true }
     val built: Int = order.count { step => verdicts.at(step).let(_.done).or(false) }
+    val links: Int = products.count { _ => true }
 
     journal.replay()
     Out.println(t"")
@@ -534,10 +644,17 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     val time: Text = seconds(now() - began)
 
-    if built == total then
-      Out.println(t"fury: built ${plan.label}: $total steps in $time, into $home")
-      Exit.Ok
-    else
+    val artifacts: Text =
+      if links == 0 then t"" else if links == 1 then t" and 1 artifact" else t" and $links artifacts"
+
+    if built < steps then
       val target: Text = plan.label
-      Out.println(t"fury: $target was not built: $built of $total steps were, in $time")
+      Out.println(t"fury: $target was not built: $built of $steps steps were, in $time")
       BuildFailed
+    else if unlinked.get > 0 then
+      val count: Int = unlinked.get
+      Out.println(t"fury: built ${plan.label}, and $count of its $links artifacts were not linked")
+      BuildFailed
+    else
+      Out.println(t"fury: built ${plan.label}: $steps steps$artifacts in $time, into $home")
+      Exit.Ok

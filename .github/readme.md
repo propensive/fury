@@ -340,6 +340,46 @@ module core
 A `universe` line may name several universes, and is then what would be written for each of
 them. A universe is named by one line of a module, and no more.
 
+A build is for one universe. `fury build <module> --universe sjsir` (or `--universe=sjsir`) says
+which; where nothing does it is the JVM, unless the module names universes of which the JVM is
+not one, and names one alone, when it is that one. So a module which is for Scala.js only is
+built for it by `fury build <module>`. A command of the build file is built for the universe
+its modules would each be built for, where that is the same for them all.
+
+### Scala.js
+
+In the `sjsir` universe a step is compiled by the same compiler, with `-scalajs`, so that it
+writes Scala.js IR beside its classes, against the Scala.js builds of the libraries every step
+has. Those are fetched once and kept, as a file named by its address is: the ones which are
+Scala's from the compiler's release, and Scala.js's library of Java from Maven Central, each
+held to the hash Fury was built with. The classes are still written, since a macro or a compiler
+plugin is run from them.
+
+An artifact of the type `js-app` is then linked from the module's IR and what it reaches, by the
+Scala.js linker of the release Fury was built with, into one script:
+
+```
+module app
+  source src/app/*.scala
+  universe sjsir
+  artifact app.js js-app
+    set main-class plays.Main
+  artifact app.min.js js-app
+    set main-class plays.Main
+    set optimizer closure
+```
+
+`main-class` names the object whose `main` runs when the script is loaded; without it nothing
+runs. `optimizer` is `fast` where nothing is said, which is the linker's own optimizer; `none`
+is without it; and `closure` is with it and then through Google's Closure compiler, without the
+checks a program in production does without. No source map is written.
+
+`fury build <module>` links every artifact of the module, and `--artifact <path>` (which may be
+given more than once) only those it names; a `build` step of a command links those its
+`artifact` lines name, or all of them. Each is written beneath the step's output, under
+`sjsir/artifacts`, and where it is is said when it is linked. An artifact of another type is
+reported as not linked, and the status is 5.
+
 A module which names universes may not need, in one of them, a module which names universes and
 not that one; `fury check` reports it.
 
@@ -398,12 +438,16 @@ from `base` alone.
 
 This is a first build, and a plain one:
 
-- Only the `jvm` universe is built, from Scala and Java sources; a `form resource` source is
-  copied. Where a module has both, the Scala compiler is shown the Java sources and compiles
-  its own, and the Java compiler of the JDK Fury runs on then compiles the Java against
-  what was made.
-  `fury build <module> --universe=sjsir` plans the build for another universe, and shows the
-  plan, but carries nothing out.
+- The `jvm` and `sjsir` universes are built, from Scala and Java sources; a `form resource`
+  source is copied. Where a module has both, the Scala compiler is shown the Java sources and
+  compiles its own, and the Java compiler of the JDK Fury runs on then compiles the Java
+  against what was made.
+  `fury build <module> --universe=nir` plans the build for Scala Native, and shows the plan,
+  but carries nothing out.
+- Every step of a build is built for its universe, a compiler plugin among them, though a
+  plugin runs on the JVM whatever it is used to compile.
+- Only a `js-app` artifact is made, and only as a script: no artifact of the JVM is, and none
+  which is WebAssembly or a module of ECMAScript.
 - The compiler is the one Fury was built with, whatever version the build file names. Anthology
   drives it (`Scalac`), inside Fury, in a classloader of its own, so that a macro or a compiler
   plugin a step compiles is the one a later step uses. Fever is to do this work, and does not
@@ -416,7 +460,8 @@ This is a first build, and a plain one:
   is, is left out, and named at the start.
 - Nothing is remembered: every step is compiled every time. The output is in the user's cache,
   under `fury/build`, by the project's path: each step's `classes`, and beside them the
-  `options` its compiler was given.
+  `options` its compiler was given. What is made for a universe other than the JVM is in a
+  directory of that universe's name.
 
 ### Commands
 
@@ -436,7 +481,8 @@ operand: a command takes nothing it does not say it takes.
 
 The modules a command builds, and those it runs, are built together, as one plan. That is as far
 as a command is yet carried out: nothing runs a module, extracts from the store or watches a
-file, and a step's choice of artifact or option changes nothing. Each of these is said, and a
+file, and a step's choice of option changes nothing, nor its choice of artifact unless the
+build is for Scala.js. Each of these is said, and a
 command with a `run` or an `extract` ends with status 7.
 
 A command may not have the name of one of Fury's own subcommands: `command build` or `command

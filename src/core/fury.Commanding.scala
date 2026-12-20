@@ -46,8 +46,9 @@ object Unfinished extends Status(7, t"the command has steps which nothing carrie
 //
 // A command is carried out as far as Fury can yet carry anything out: the modules it builds,
 // and those it runs, are built together, as one plan. Nothing runs a module yet, extracts from
-// the store or watches a file, and a step's choice of artifact or option changes nothing, so
-// each of these is said, and a command with a `run` or an `extract` does not succeed.
+// the store or watches a file, and a step's choice of option changes nothing, nor its choice
+// of artifact unless the build is for Scala.js, so each of these is said, and a command with
+// a `run` or an `extract` does not succeed.
 //
 // Fury's own subcommands are not to be had: a command with the name of one is an error of the
 // build file, and is never run.
@@ -185,13 +186,28 @@ object Commanding:
             seen.add(module)
             modules.add(module)
 
+    // The universe the command's modules are built for: the one each of them would be built
+    // for alone, where that is the same for them all, and the JVM where it is not.
+    val universe: Text =
+      modules.map(Building.universe(build, _)) match
+        case first :: rest if rest.exists(_ != first) == false => first
+        case _                                                 => Plan.jvm
+
+    // The artifacts each step chooses, by its module.
+    val chosen: Map[Text, List[Text]] = Map.build: chosen =>
+      command.build.each: step =>
+        if !step.artifact.nil then chosen(step.module) = step.artifact
+
     // What the command says which changes nothing yet.
     val ignored: List[Text] = List.build: ignored =>
       if !command.watch.nil then ignored.add(t"it is built once: nothing watches a file yet")
 
       command.build.each: step =>
-        if !step.artifact.nil || !step.set.nil
-        then ignored.add(t"build ${step.module}: its artifacts and options are not chosen yet")
+        if !step.set.nil
+        then ignored.add(t"build ${step.module}: its options are not chosen yet")
+
+        if !step.artifact.nil && universe != Scalajs.universe
+        then ignored.add(t"build ${step.module}: its artifacts are not made yet")
 
     // What the command says which is not done at all.
     val undone: List[Text] = List.build: undone =>
@@ -208,7 +224,7 @@ object Commanding:
     ignored.each { message => Out.println(t"fury: command ${command.name}: $message") }
 
     val built: Building.Outcome =
-      if modules.nil then Exit.Ok else Plan.of(build, modules) match
+      if modules.nil then Exit.Ok else Plan.of(build, modules, universe) match
         case fault: Plan.Fault =>
           Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
           NoPlan
@@ -216,7 +232,7 @@ object Commanding:
         case plan: Plan.Planned =>
           Building.show(plan, width)
           Out.println(t"")
-          Construction.run(build, plan, root, width)
+          Construction.run(build, plan, root, width, chosen)
 
     if built != Exit.Ok then built
     else if undone.nil then Exit.Ok

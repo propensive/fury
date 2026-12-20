@@ -100,13 +100,16 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
     case ui.Build() :: rest =>
       val directory: Text = summon[Cli].workingDirectory.directory()
       val words: List[Text] = rest.map { (argument: Argument) => argument() }
-      val (operands, universe) = Building.universe(words)
-      val target: Optional[Text] = operands.seek { word => word != t"" && !word.starts(t"-") }
+      val asked: Building.Asked = Building.asked(words)
+
+      val target: Optional[Text] =
+        asked.operands.seek { word => word != t"" && !word.starts(t"-") }
 
       Building.suggest(rest, directory)
 
       ambient:
-        Building.run(summon[WorkingDirectory].directory(), target, universe, width)
+        Building.run
+          ( summon[WorkingDirectory].directory(), target, asked.universe, width, asked.artifacts )
 
     case ui.Edit() :: ui.Reduce() :: _ =>
       ambient:
