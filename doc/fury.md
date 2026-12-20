@@ -416,12 +416,16 @@ specimen: at the self-hosting step it moves beside the specimen `build.tel` unde
 
 - **Every `artifact` line is named by its path**: `artifact <path> <app-type>`, where the
   path is the file the artifact is written as, relative and unique per module. Selection is
-  by path only — `artifact linux-x86/app` under `build` in a command — and a module with
+  by path only — `artifact linux/amd64/app` under `build` in a command — and a module with
   several artifacts and no selection is an error, not a build of all; there is no
   host-triple guessing, and an executable for each platform is an artifact of its own.
   Where an application type is of several files, the path names the one a user would run
   or load, and the others are named from it by the registry's rule for that type; none is
-  written in the build file. `extract` takes the path as its entry beside the
+  written in the build file. An executable's type is `exe/<os>/<arch>`, by the names OCI
+  images have for a platform (`exe/linux/amd64`, `exe/darwin/arm64`), and then the C library
+  where it is not the system's usual one (`exe/linux/amd64/musl`); the registry has the
+  triple a linker is given for each, and whatever else tells two executables apart is a
+  `set` line of the artifact. `extract` takes the path as its entry beside the
   container-format names.
 - **`build.lock`** holds, for every (coordinate, selector) resolution touched across the
   declared space — dependencies, tools and their components, host contracts — a `Release`

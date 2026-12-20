@@ -108,10 +108,10 @@ object Validators:
     then Response.Valid
     else fail(value, 2, t"a selector is a version prefix x[.y[.z]] or a tag name")
 
-  // A form name, possibly `<family>/<parameter>` with a bound value (`native-exe/x86_64-linux-gnu`)
-  // or an angle-bracket placeholder (`oci-image/<platform>`).
+  // A form name, possibly `<family>/<parameter>` with a bound value (`exe/linux/amd64`), which
+  // may itself have parts, or an angle-bracket placeholder (`oci-image/<platform>`).
   private def form(value: Text, variant: Int, what: Text): Response =
-    if matches(value, segment + "(/([a-z0-9_-]+|<[a-z]+>))?") then Response.Valid
+    if matches(value, segment + "((/" + segment + "){1,3}|/<[a-z]+>)?") then Response.Valid
     else fail(value, variant, t"$what is a kebab-case form, optionally with a /<parameter>")
 
   private def address(value: Text): Response =

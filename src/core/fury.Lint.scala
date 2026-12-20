@@ -487,6 +487,7 @@ object Lint:
       val artifacts = module.artifact.indexed.bind: (artifact, index) =>
         val family: Text = artifact.`type`.cut(t"/").head
         val bound: Boolean = artifact.`type`.contains(t"/")
+        val platform: Text = artifact.`type`.skip(family.length + 1)
         val what = t"$here: artifact ${artifact.path}"
         val block = line / (t"artifact", index)
 
@@ -509,6 +510,12 @@ object Lint:
 
           case Builtins.Parameter.Required if !bound =>
             val message = t"$what: the application type $family needs a parameter after a /"
+            List(refuse(code(8, 16), block, message))
+
+          case _ if bound && Builtins.native.has(family) && !Builtins.platforms.defines(platform) =>
+            val message =
+              t"$what: the registry has no platform $platform; it is named as linux/amd64 is"
+
             List(refuse(code(8, 16), block, message))
 
           case _ =>

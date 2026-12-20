@@ -1,4 +1,4 @@
-tel 1.0 Xàỵ3ῘÃțϏEÐṛſύbǑqḁIíKùӪoάĻӮẉỌǨļӸ6ӂ
+tel 1.0 ĮκώțẙQSϋżЃǒḤτƟϗdDąțḣῺQπùψąӂȈĿӟdῘι
 
 # Checked in to the repository; per-user settings live in local.tel beside this file
 # (gitignored): transport overrides for repositories, default option selections, the
@@ -320,19 +320,22 @@ project example # a project with the id "example"
   # Executables are applications, not libraries: a library never chooses its egress.
   # `assemble` names the buildpath the egress closes over; it compiles to no
   # dependency record (L143). `artifact` names a registry application type
-  # (universes.md §1) — the triple is part of the type, so there is no elf/pe/macho.
+  # (universes.md §1) — the platform is part of the type, so there is no elf/pe/macho.
   module app
     assemble core
 
     # An artifact is named by the path it is written to, and selection is by path only —
-    # `artifact linux-x86/example` under a command's `build`; with several artifacts and
+    # `artifact linux/amd64/example` under a command's `build`; with several artifacts and
     # no selection the build is an error, never a build of all (fury.md §12). The path is
     # also the entry `extract` takes. Each platform is an artifact of its own: nothing
     # is decided by the machine which builds.
-    artifact linux-x86/example native-exe/x86_64-linux-gnu
-    artifact linux-arm/example native-exe/aarch64-linux-gnu
-    artifact windows-x86/example.exe native-exe/x86_64-windows-msvc
-    artifact macos-arm/example native-exe/aarch64-apple-darwin
+    #
+    # A platform is an operating system and a processor, as OCI names them, and then the
+    # C library where it is not the system's usual one (`exe/linux/amd64/musl`).
+    artifact linux/amd64/example exe/linux/amd64
+    artifact linux/arm64/example exe/linux/arm64
+    artifact windows/amd64/example.exe exe/windows/amd64
+    artifact darwin/arm64/example exe/darwin/arm64
 
   # A docker image: a packaging module, and a frozen environment-of-one
   # (builds.md §15) — it supplies givens to the application packaged inside it,
@@ -363,7 +366,7 @@ project example # a project with the id "example"
 
     # A multi-arch index over per-platform images: oci-image/<platform> is a
     # parameterized application-type family, and each platform instantiates the
-    # chain backward — oci-image/<platform> needs native-exe/<matching triple>,
+    # chain backward — oci-image/<platform> needs exe/<the same platform>,
     # binding the earlier-phase egress (platform↔triple mapping is registry
     # data). nir cells are architecture-agnostic: one cell, N links.
     artifact index.json oci-index

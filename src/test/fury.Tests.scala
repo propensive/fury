@@ -302,7 +302,7 @@ project plays
     t"    include core",
     t"    artifact fast.js js-app",
     t"      set main-class example.Main",
-    t"    artifact linux-x86/app native-exe/x86_64-linux-gnu",
+    t"    artifact linux/amd64/app exe/linux/amd64",
     t"    option speed",
     t"      case quick",
     t"      case thorough",
@@ -616,10 +616,10 @@ project plays
 
       . assert:
           _ == List[(Text, Text)](
-            (t"linux-x86/example", t"native-exe/x86_64-linux-gnu"),
-            (t"linux-arm/example", t"native-exe/aarch64-linux-gnu"),
-            (t"windows-x86/example.exe", t"native-exe/x86_64-windows-msvc"),
-            (t"macos-arm/example", t"native-exe/aarch64-apple-darwin"))
+            (t"linux/amd64/example", t"exe/linux/amd64"),
+            (t"linux/arm64/example", t"exe/linux/arm64"),
+            (t"windows/amd64/example.exe", t"exe/windows/amd64"),
+            (t"darwin/arm64/example", t"exe/darwin/arm64"))
 
       test(m"a declared argument is read with its default"):
         val build = decoded(document(t"build.tel"))
@@ -779,13 +779,15 @@ project plays
       test(m"a universe, an application type or a presumption kind the registry lacks is an error"):
         val universe = found(changed(t"    universe sjsir nir", t"    universe sjsir llvm"))
         val family = found(changed(t"artifact fast.js js-app", t"artifact fast.js js-bundle"))
-        val bare = found(changed(t"native-exe/x86_64-linux-gnu", t"native-exe"))
+        val bare = found(changed(t"exe/linux/amd64", t"exe"))
+        val platform = found(changed(t"exe/linux/amd64", t"exe/linux/x86"))
         val kind = found(changed(t"    presume command git", t"    presume mood good"))
-        (universe, family, bare, kind)
+        (universe, family, bare, platform, kind)
 
       . assert:
           _ == ( List((t"↯/f.35.8.1", t"build.tel:42:5")),
                  List((t"↯/f.35.8.16", t"build.tel:47:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:49:5")),
                  List((t"↯/f.35.8.16", t"build.tel:49:5")),
                  List((t"↯/f.35.8.19", t"build.tel:40:5")) )
 
@@ -812,8 +814,8 @@ project plays
 
       test(m"a module, an artifact or a universe may be declared once"):
         val module = found(changed(t"  module image", t"  module app"))
-        val artifact = found(changed(t"artifact linux-x86/app", t"artifact fast.js"))
-        val astray = found(changed(t"artifact linux-x86/app", t"artifact ../app"))
+        val artifact = found(changed(t"artifact linux/amd64/app", t"artifact fast.js"))
+        val astray = found(changed(t"artifact linux/amd64/app", t"artifact ../app"))
         val universe = found(changed(t"    universe sjsir nir", t"    universe sjsir jvm"))
         val twice = found(changed(t"    universe sjsir nir", t"    universe nir nir"))
         (module.map(_(0)), artifact.map(_(0)), astray.map(_(0)), universe, twice)

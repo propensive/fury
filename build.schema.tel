@@ -48,7 +48,7 @@ scalar ToolchainRef
   validate     toolchain-ref
 
 scalar AppType
-  description  A registry application-type name: jvm-app, xek-bundle, native-exe/<triple>
+  description  A registry application-type name: jvm-app, xek-bundle, exe/<os>/<arch>
   validate     app-type
 
 scalar Entry
@@ -144,7 +144,7 @@ record Selection
   field case Identifier
 
 # Artifact selection is by path only (fury.md §12): a module with several artifacts
-# and no selection is an error, not a build of all; there is no host-triple default.
+# and no selection is an error, not a build of all; there is no default from the machine which builds.
 record Build
   field module ModuleRef
   field artifact Path optional repeatable

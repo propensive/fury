@@ -70,7 +70,7 @@ object Builtins:
   val universes: Set[Text] = Set(t"jvm", t"sjsir", t"nir")
 
   // The application types, each with whether it is a family which takes a parameter
-  // (`native-exe/<triple>`), may take one (`oci-image`), or takes none.
+  // (`exe/<platform>`), may take one (`oci-image`), or takes none.
   enum Parameter:
     case None, Optional, Required
 
@@ -80,7 +80,7 @@ object Builtins:
         t"android-app"    -> Parameter.None,
         t"xek-bundle"     -> Parameter.None,
         t"native-image"   -> Parameter.Required,
-        t"native-exe"     -> Parameter.Required,
+        t"exe"            -> Parameter.Required,
         t"js-app"         -> Parameter.None,
         t"wasm-browser"   -> Parameter.None,
         t"wasi-component" -> Parameter.None,
@@ -89,6 +89,27 @@ object Builtins:
         t"oci-image"      -> Parameter.Optional,
         t"oci-index"      -> Parameter.None,
         t"lira-tool"      -> Parameter.None )
+
+  // The families whose parameter is a platform an executable is linked for.
+  val native: Set[Text] = Set(t"exe", t"native-image")
+
+  // The platforms, each with the triple a linker is given for it. A platform is an operating
+  // system and a processor, by the names OCI images and Go have for them, and then the C
+  // library or ABI where it is not the one the system usually has: glibc on Linux, and
+  // Microsoft's on Windows. Nothing else is in the name; a processor's feature level or the
+  // earliest release of a system is a setting of the artifact.
+  val platforms: Map[Text, Text] =
+    Map
+      ( t"linux/amd64"        -> t"x86_64-unknown-linux-gnu",
+        t"linux/arm64"        -> t"aarch64-unknown-linux-gnu",
+        t"linux/riscv64"      -> t"riscv64-unknown-linux-gnu",
+        t"linux/amd64/musl"   -> t"x86_64-unknown-linux-musl",
+        t"linux/arm64/musl"   -> t"aarch64-unknown-linux-musl",
+        t"darwin/amd64"       -> t"x86_64-apple-darwin",
+        t"darwin/arm64"       -> t"aarch64-apple-darwin",
+        t"windows/amd64"      -> t"x86_64-pc-windows-msvc",
+        t"windows/arm64"      -> t"aarch64-pc-windows-msvc",
+        t"windows/amd64/gnu"  -> t"x86_64-pc-windows-gnu" )
 
   // The presumption kinds which have, or are to have, a discipline (builds.md §12).
   val kinds: Set[Text] = Set(t"envvar", t"command", t"file", t"dataset")
