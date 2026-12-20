@@ -188,10 +188,7 @@ object Commanding:
 
     // The universe the command's modules are built for: the one each of them would be built
     // for alone, where that is the same for them all, and the JVM where it is not.
-    val universe: Text =
-      modules.map(Building.universe(build, _)) match
-        case first :: rest if rest.exists(_ != first) == false => first
-        case _                                                 => Plan.jvm
+    val universe: Text = Building.universe(build, modules)
 
     // The artifacts each step chooses, by its module.
     val chosen: Map[Text, List[Text]] = Map.build: chosen =>

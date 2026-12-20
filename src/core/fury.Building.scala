@@ -101,6 +101,13 @@ object Building:
   // The universes which are built, and not only planned.
   val built: Set[Text] = Set(Plan.jvm, Scalajs.universe)
 
+  // The universe some modules are built for where none is asked for: the one each of them
+  // would be built for alone, where that is the same for them all, and the JVM where it is not.
+  def universe(build: Model.Build, targets: List[Text]): Text =
+    targets.map(universe(build, _)) match
+      case first :: rest if rest.exists(_ != first) == false => first
+      case _                                                 => Plan.jvm
+
   // The universe a module is built for where none is asked for: the JVM, unless the module
   // names universes of which the JVM is not one and there is one alone.
   def universe(build: Model.Build, target: Text): Text =
@@ -115,7 +122,7 @@ object Building:
 
   def run
     ( directory: Text,
-      target:    Optional[Text],
+      targets:   List[Text],
       asked:     Optional[Text],
       width:     Int,
       artifacts: List[Text] = Nil )
@@ -125,15 +132,15 @@ object Building:
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
       reading.build.lay[Outcome](Check.failed(reading, width)): build =>
         if !Check.report(reading, width) then CheckFailed else
-          val universe: Text = asked.or(target.lay(Plan.jvm)(this.universe(build, _)))
+          val universe: Text = asked.or(this.universe(build, targets))
 
           if !Builtins.universes.has(universe) then
             val label: Text = FuryBolts(FuryBolts.core, 22).label
             val known: Text = Builtins.universes.to[List].join(t", ")
             Out.println(t"fury: $label there is no universe $universe: the registry has $known")
             NoPlan
-          else target.lay[Outcome](unnamed(build)): target =>
-            Plan(build, target, universe) match
+          else if targets.nil then unnamed(build) else
+            Plan.of(build, targets, universe) match
               case fault: Plan.Fault =>
                 Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
                 NoPlan
@@ -149,20 +156,23 @@ object Building:
                   Unfinished
                 else
                   val root: Text = reading.file.parent.let(_.encode).or(t"/")
-                  val chosen: Map[Text, List[Text]] =
-                    if artifacts.nil then Map() else Map(target -> artifacts)
-
-                  // An artifact which is asked for is one the module has.
-                  val paths: List[Text] =
+                  // An artifact which is asked for is one which a module to be built has,
+                  // and is made for each of them which has it.
+                  def paths(target: Text): List[Text] =
                     build.project.bind: project =>
                       project.module.filter { module => t"${project.id}/${module.name}" == target }
                       . bind(_.artifact.map(_.path))
 
-                  val absent: List[Text] = artifacts.filter { path => !paths.has(path) }
+                  val chosen: Map[Text, List[Text]] = Map.build: chosen =>
+                    if !artifacts.nil then targets.each: target =>
+                      chosen(target) = artifacts.filter(paths(target).has(_))
+
+                  val absent: List[Text] =
+                    artifacts.filter { path => !targets.exists(paths(_).has(path)) }
 
                   if !absent.nil then
                     absent.each: path =>
-                      Out.println(t"fury: $target has no artifact $path")
+                      Out.println(t"fury: ${plan.label} has no artifact $path")
 
                     NoPlan
                   else

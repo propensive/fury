@@ -146,7 +146,10 @@ object Plan:
 
   // A plan has the steps which were asked for, and every step any of them needs.
   case class Planned(targets: List[Step], steps: Dag[Step], universe: Text = jvm):
-    def label: Text = targets.map(_.reference).join(t", ")
+    // What the plan is of, which is too much to say where it is of many modules.
+    def label: Text =
+      val count: Int = targets.count { _ => true }
+      if count > 4 then t"$count modules" else targets.map(_.reference).join(t", ")
 
   // The plan to build the module `reference` names: the steps it reaches, itself among them.
   def apply(build: Model.Build, reference: Text, universe: Text = jvm): Planned | Fault =

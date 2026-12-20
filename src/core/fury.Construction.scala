@@ -246,6 +246,21 @@ object Construction:
         ( (recipe.includes + recipe.requires).bind(exports.at(_).or(Nil)) +
             (recipe.external + recipe.supplied).bind(beyond(_).or(Nil)) + standard )
 
+    // A compiler plugin is given to a compiler as one jar, of what the step made and all it
+    // needs to run: a plugin is known, to the compiler and to itself, by the one file it is.
+    // It is made once, when the first step to use the plugin starts, which is after the
+    // plugin was built.
+    val jars: java.util.concurrent.ConcurrentHashMap[Text, Text] =
+      java.util.concurrent.ConcurrentHashMap()
+
+    def packaged(plugin: Plan.Step): Text =
+      val entries: List[Text] = exports.at(plugin).or(Nil)
+
+      jars.computeIfAbsent
+        ( plugin.reference,
+          _ => Jars.assemble(entries, t"${kept(plugin)}/plugin.jar").or(entries.join(t":")) )
+      . nn
+
     def obstacles(recipe: Recipe): List[Text] =
       faults + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
         if !Fetching.remote(need.module) then
@@ -267,11 +282,11 @@ object Construction:
     // or of them the ones which were chosen for it. Only Scala.js is linked yet.
     val products: List[(Plan.Step, Model.Product)] =
       if !scalajs then Nil else plan.targets.bind: step =>
-        val paths: List[Text] = chosen.at(step.reference).or(Nil)
+        val paths: Optional[List[Text]] = chosen.at(step.reference)
 
         build.project.filter(_.id == step.project).bind(_.module.filter(_.name == step.module))
         . bind(_.artifact)
-        . filter { product => paths.nil || paths.exists(_ == product.path) }
+        . filter { product => paths.lay(true)(_.exists(_ == product.path)) }
         . map((step, _))
 
     val total: Int = order.count { _ => true } + products.count { _ => true }
@@ -383,8 +398,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         copy(recipe.resources, directory)
 
         if files.nil && javas.nil then Verdict.Vacant else
-          val plugins: List[Text] = recipe.plugins.map: plugin =>
-            t"-Xplugin:${exports.at(plugin).or(Nil).join(t":")}"
+          val plugins: List[Text] = recipe.plugins.map { plugin => t"-Xplugin:${packaged(plugin)}" }
 
           val universal: List[Text] =
             if scalajs && !recipe.options.has(Scalajs.option) then List(Scalajs.option) else Nil
