@@ -186,6 +186,16 @@ Tools reach Fury by one path, whether built in, LIRA-distributed, or Fever itsel
 7. **Bootstrap** — a tool built in the same build adds tool-provider steps to the DAG; the
    self-hosting case resolves by stage0 from the prebuilt release (builds.md §11).
 
+Toolchains are a flat set, each with a name of its own, so that they may be declared in
+any order and, in time, in more than one file. A toolchain may `extend` others, and is then
+a delta over them: it has what they have, and what it says itself stands over what they
+say. A project or a module names the toolchains it is built with by `use`, one or several,
+which is to use a toolchain which extends them all and says nothing itself; a module's
+`use` replaces its project's. Nothing is decided by the order toolchains are named in:
+where two say different things of one flag, setting or constituent, and neither extends
+the other, the toolchain which extends them both, or the module which uses them, must say
+which it is to be, and the lint refuses the build file until it does.
+
 The contract itself is the `lira-tool` module of the lira repository, built on anthology's
 `Edge`, `Toolchain`, `Universe` and `Component` types rather than duplicating them —
 accepting, for now, a dependency on a Scala-oriented library; anthology may later gain
@@ -345,8 +355,8 @@ milestone's build file is the `lira` module's own.
 
 What v1 **refuses** (an error, because it would affect identity or cannot be implemented):
 any universe other than `jvm`; any axis, and any `set` selecting a case; `assemble` and
-`artifact`; tools other than `scalac`/`javac`, tools with a `module` or `edge` blocks; child
-toolchains; unknown `set` keys or `flag`s (a setting that cannot be classified cannot be
+`artifact`; tools other than `scalac`/`javac`, tools with a `module` or `edge` blocks;
+toolchains which extend others; unknown `set` keys or `flag`s (a setting that cannot be classified cannot be
 hashed — the hashability law, builds.md §3.1); an `include` no source satisfies; `run`,
 `watch` and `generate` in an invoked command or module; an `extract` destination matched
 by a source glob (builds.md §14.5's feedback-loop lint); a registry layer. What it
