@@ -83,7 +83,15 @@ object Model:
   case class Watch(pattern: Text)
   case class Extract(module: Text, entry: Text, path: Text)
 
-  case class Toolchain(name: Text, tool: List[Tool] = Nil, toolchain: List[Toolchain] = Nil)
+  // Toolchains by name, as an `extend` or a `use` line has them.
+  case class Toolchains(toolchain: List[Text] = Nil)
+
+  case class Toolchain
+    ( name:   Text,
+      extend: Optional[Toolchains] = Unset,
+      tool:   List[Tool]           = Nil ):
+
+    def extended: List[Text] = extend.lay(List[Text]())(_.toolchain)
 
   case class Tool
     ( name:     Text,
@@ -115,29 +123,34 @@ object Model:
 
   case class Project
     ( id:          Text,
-      name:        Optional[Text] = Unset,
-      description: Optional[Text] = Unset,
-      apply:       Optional[Text] = Unset,
-      host:        Optional[Host] = Unset,
-      module:      List[Module]   = Nil )
+      name:        Optional[Text]       = Unset,
+      description: Optional[Text]       = Unset,
+      use:         Optional[Toolchains] = Unset,
+      host:        Optional[Host]       = Unset,
+      module:      List[Module]         = Nil ):
+
+    def used: List[Text] = use.lay(List[Text]())(_.toolchain)
 
   case class Module
     ( name:        Text,
-      apply:       Optional[Text]     = Unset,
-      source:      List[Source]       = Nil,
-      require:     List[Dependency]   = Nil,
-      presume:     List[Presumption]  = Nil,
-      guarantee:   List[Presumption]  = Nil,
-      include:     List[Dependency]   = Nil,
-      assemble:    Optional[Assembly] = Unset,
-      artifact:    List[Product]      = Nil,
-      generate:    List[Text]         = Nil,
-      integration: List[Axis]         = Nil,
-      option:      List[Axis]         = Nil,
-      universe:    List[Universe]     = Nil,
-      host:        Optional[Host]     = Unset,
-      description: Optional[Text]     = Unset,
-      tool:        List[Tool]         = Nil )
+      use:         Optional[Toolchains] = Unset,
+      source:      List[Source]         = Nil,
+      require:     List[Dependency]     = Nil,
+      presume:     List[Presumption]    = Nil,
+      guarantee:   List[Presumption]    = Nil,
+      include:     List[Dependency]     = Nil,
+      assemble:    Optional[Assembly]   = Unset,
+      artifact:    List[Product]        = Nil,
+      generate:    List[Text]           = Nil,
+      integration: List[Axis]           = Nil,
+      option:      List[Axis]           = Nil,
+      universe:    List[Universe]       = Nil,
+      host:        Optional[Host]       = Unset,
+      description: Optional[Text]       = Unset,
+      tool:        List[Tool]           = Nil ):
+
+    // The toolchains the module is built with: its own, or else its project's.
+    def used(project: Project): List[Text] = use.or(project.use).lay(List[Text]())(_.toolchain)
 
   case class Source(glob: Text, form: Optional[Text] = Unset)
 

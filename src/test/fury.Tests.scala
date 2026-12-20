@@ -223,7 +223,7 @@ project plays
     t"  tool javac",
     t"",
     t"project lira",
-    t"  apply tools",
+    t"  use tools",
     t"",
     t"  module lira",
     t"    source src/core/*.scala",
@@ -243,7 +243,7 @@ project plays
     t"").join(t"\n")
 
   // A build which uses what the lint looks at, and in which it finds nothing: three universes,
-  // a distributed compiler, child toolchains which are deltas, a constituent the build builds, a
+  // a distributed compiler, a toolchain which extends another, a constituent the build builds, a
   // generator, artifacts, an option, and commands which build, select and run.
   private val broad: Text = List(
     t"tel 1.0",
@@ -270,15 +270,16 @@ project plays
     t"  tool entities example.com/entities",
     t"  tool docker",
     t"",
-    t"  toolchain strict",
-    t"    tool scalac",
-    t"      unset experimental",
-    t"      edge jvm",
-    t"        component style",
-    t"          module example/plugin",
+    t"toolchain strict",
+    t"  extend tools",
+    t"  tool scalac",
+    t"    unset experimental",
+    t"    edge jvm",
+    t"      component style",
+    t"        module example/plugin",
     t"",
     t"project example",
-    t"  apply tools/strict",
+    t"  use strict",
     t"  host adoptium.net jdk-25",
     t"",
     t"  module core",
@@ -302,7 +303,7 @@ project plays
     t"",
     t"  module plugin",
     t"    source src/plugin/*.scala",
-    t"    apply tools",
+    t"    use tools",
     t"",
     t"  module image",
     t"    assemble app",
@@ -329,12 +330,61 @@ project plays
   private def tones(source: Text): List[pyrocosm.Tone] =
     Buildfile.examine(source, t"build.tel").findings.map(_.tone)
 
+  // Toolchains which extend one another, and are used together: two which take a flag away
+  // from, and add one to, the toolchain both extend, and two which give one setting
+  // different values.
+  private val flat: Text = List(
+    t"tel 1.0",
+    t"",
+    t"toolchain base",
+    t"  tool scalac",
+    t"    set experimental",
+    t"    set explicit-nulls",
+    t"    set max-inlines 32",
+    t"",
+    t"toolchain lax",
+    t"  extend base",
+    t"  tool scalac",
+    t"    unset explicit-nulls",
+    t"",
+    t"toolchain checked",
+    t"  extend base",
+    t"  tool scalac",
+    t"    set cc-new",
+    t"    set language experimental.captureChecking",
+    t"",
+    t"toolchain deep",
+    t"  extend base",
+    t"  tool scalac",
+    t"    set max-inlines 64",
+    t"",
+    t"toolchain shallow",
+    t"  extend base",
+    t"  tool scalac",
+    t"    set max-inlines 16",
+    t"",
+    t"project plays",
+    t"  use lax checked",
+    t"",
+    t"  module hamlet",
+    t"    source src/hamlet/*.scala",
+    t"",
+    t"  module macbeth",
+    t"    use deep checked",
+    t"    source src/macbeth/*.scala",
+    t"").join(t"\n")
+
+  // `flat` with one passage replaced, which must be there to replace.
+  private def flattened(passage: Text, replacement: Text): Text =
+    if !flat.contains(passage) then abort(SchemaError(SchemaError.Reason.Absent(passage)))
+    flat.sub(passage, replacement)
+
   // A toolchain reference may not be capitalized.
   private val misapplied: Text = List(
     t"tel 1.0",
     t"",
     t"project lira",
-    t"  apply Tools",
+    t"  use Tools",
     t"",
     t"  module lira",
     t"    source src/core/*.scala",
@@ -410,13 +460,13 @@ project plays
       . assert(_ == (false, t"build.tel:4:1"))
 
       test(m"every violation of the schema is a problem, at its place"):
-        val source = t"tel 1.0\n\nproject lira\n  apply Tools\n\n  module lira\n    sauce src\n"
+        val source = t"tel 1.0\n\nproject lira\n  use Tools\n\n  module lira\n    sauce src\n"
         val (build, problems) = Buildfile.parse(source, t"build.tel")
         (build.present, places(problems), codes(problems))
 
       . assert:
           _ == ( false,
-                 t"build.tel:4:9 build.tel:7:11",
+                 t"build.tel:4:7 build.tel:7:11",
                  t"↯/s.118.1/t.3.10/f.33.13.8 ↯/s.118.1/t.3.6" )
 
       test(m"a file written against a schema fury does not ship is refused"):
@@ -521,7 +571,7 @@ project plays
       test(m"a constituent built by the build names its module, and has its own settings"):
         val build = decoded(document(t"build.tel"))
 
-        build.toolchain.bind(_.toolchain).bind(_.tool).bind(_.edge).bind(_.component).map:
+        build.toolchain.filter(_.name == t"forked").bind(_.tool).bind(_.edge).bind(_.component).map:
           component => (component.name, component.module.or(t""), component.set.map(_.value))
 
       . assert(_ == List((t"style", t"example/style", List(t"100"))))
@@ -580,7 +630,7 @@ project plays
       . assert:
           _ == List:
             ( pyrocosm.Tone.Failure,
-              t"build.tel:68:7",
+              t"build.tel:69:7",
               t"project example: module test: tool scalac: set cc-newer: scalac has no such flag",
               List((6, 18)) )
 
@@ -591,7 +641,7 @@ project plays
         (flag, setting, edge)
 
       . assert:
-          _ == ( List((t"↯/f.35.6.4", t"build.tel:68:7")),
+          _ == ( List((t"↯/f.35.6.4", t"build.tel:69:7")),
                  List((t"↯/f.35.6.6", t"build.tel:17:5")),
                  List((t"↯/f.35.6.8", t"build.tel:19:5")) )
 
@@ -600,8 +650,8 @@ project plays
 
       . assert(_ == List((t"↯/f.35.6.1", t"build.tel:22:3")))
 
-      test(m"an unset of a flag which is not set is a warning, and in a root toolchain too"):
-        val unset = changed(t"      unset experimental", t"      unset cc-new")
+      test(m"an unset of a flag which is not set is a warning, and where none is extended too"):
+        val unset = changed(t"    unset experimental", t"    unset cc-new")
         // Lines of one keyword are together, so the `unset` goes after the `set` lines.
         val settings = t"    set max-inlines 32\n    set language experimental.modularity"
         val flagged = t"    set experimental\n$settings"
@@ -610,7 +660,7 @@ project plays
 
       . assert:
           _ == ( List(pyrocosm.Tone.Warning),
-                 List((t"↯/f.35.6.10", t"build.tel:27:7")),
+                 List((t"↯/f.35.6.10", t"build.tel:28:5")),
                  List(t"↯/f.35.6.9", t"↯/f.35.6.10") )
 
       test(m"a setting with no value, and a flag with one, are errors"):
@@ -620,21 +670,66 @@ project plays
 
       . assert:
           _ == ( List((t"↯/f.35.6.12", t"build.tel:17:5")),
-                 List((t"↯/f.35.6.13", t"build.tel:68:7")) )
+                 List((t"↯/f.35.6.13", t"build.tel:69:7")) )
 
       test(m"a constituent built from a module the build does not have is an error"):
-        found(changed(t"          module example/plugin", t"          module example/plugins"))
+        found(changed(t"        module example/plugin", t"        module example/plugins"))
 
-      . assert(_ == List((t"↯/f.35.6.11", t"build.tel:30:11")))
+      . assert(_ == List((t"↯/f.35.6.11", t"build.tel:31:9")))
 
-      test(m"a toolchain which is not declared cannot be applied"):
-        val project = found(changed(t"  apply tools/strict", t"  apply tools/lax"))
-        val module = found(changed(t"    apply tools", t"    apply tool"))
+      test(m"a toolchain which is not declared cannot be used"):
+        val project = found(changed(t"  use strict", t"  use lax"))
+        val module = found(changed(t"    use tools", t"    use tool"))
         (project.map(_(0)), module)
 
       . assert:
           _ == ( List(t"↯/f.35.7.2", t"↯/f.35.8.18", t"↯/f.35.6.10"),
-                 List((t"↯/f.35.8.14", t"build.tel:57:5")) )
+                 List((t"↯/f.35.8.14", t"build.tel:58:5")) )
+
+      test(m"toolchains which change different things of one they extend lint clean"):
+        found(flat)
+
+      . assert(_ == Nil)
+
+      test(m"a toolchain which extends one which is not declared, or itself, is an error"):
+        val absent = found(flattened(t"toolchain lax\n  extend base", t"toolchain lax\n  extend bass"))
+        val circle = flattened(t"toolchain base\n", t"toolchain base\n  extend lax\n")
+        (absent.filter(_(0) == t"↯/f.35.5.2"), found(circle).filter(_(0) == t"↯/f.35.5.3"))
+
+      . assert:
+          _ == ( List((t"↯/f.35.5.2", t"build.tel:10:3")),
+                 List((t"↯/f.35.5.3", t"build.tel:4:3"), (t"↯/f.35.5.3", t"build.tel:11:3")) )
+
+      test(m"toolchains which differ may be extended together only by one which decides"):
+        val both = t"toolchain both\n  extend deep shallow\n"
+        val undecided = flattened(t"project plays", t"${both}\nproject plays")
+        val decided = t"$both  tool scalac\n    set max-inlines 48\n"
+        (found(undecided), found(flattened(t"project plays", t"$decided\nproject plays")))
+
+      . assert(_ == (List((t"↯/f.35.5.4", t"build.tel:31:3")), Nil))
+
+      test(m"toolchains which differ may be used together only by a module which decides"):
+        val project = found(flattened(t"  use lax checked", t"  use deep shallow"))
+        val module = found(flattened(t"    use deep checked", t"    use deep shallow"))
+        val own = t"    use deep shallow\n    source src/macbeth/*.scala"
+        val decided = found(flattened(t"    use deep checked\n    source src/macbeth/*.scala",
+            t"$own\n    tool scalac\n      set max-inlines 48"))
+        (project, module, decided)
+
+      . assert:
+          _ == ( List((t"↯/f.35.7.3", t"build.tel:31:3")),
+                 List((t"↯/f.35.8.23", t"build.tel:37:5")),
+                 Nil )
+
+      test(m"a conflict is said once, where it arises, and names both toolchains"):
+        val both = t"toolchain both\n  extend deep shallow\n\nproject plays\n  use both checked"
+        val source = flattened(t"project plays\n  use lax checked", both)
+        Buildfile.examine(source, t"build.tel").findings.map(message(_))
+
+      . assert:
+          _ == List:
+            t"toolchain both: tool scalac: setting max-inlines is 64 in deep and 16 in " +
+              t"shallow, and nothing here says which it is to be"
 
       test(m"a universe, an application type or a presumption kind the registry lacks is an error"):
         val universe = found(changed(t"    universe nir", t"    universe llvm"))
@@ -644,15 +739,15 @@ project plays
         (universe, family, bare, kind)
 
       . assert:
-          _ == ( List((t"↯/f.35.8.1", t"build.tel:41:5")),
-                 List((t"↯/f.35.8.16", t"build.tel:46:5")),
-                 List((t"↯/f.35.8.16", t"build.tel:48:5")),
-                 List((t"↯/f.35.8.19", t"build.tel:39:5")) )
+          _ == ( List((t"↯/f.35.8.1", t"build.tel:42:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:47:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:49:5")),
+                 List((t"↯/f.35.8.19", t"build.tel:40:5")) )
 
-      test(m"a generator must be a tool of the toolchain its module applies"):
+      test(m"a generator must be a tool of a toolchain its module uses"):
         found(changed(t"    generate entities", t"    generate tables"))
 
-      . assert(_ == List((t"↯/f.35.8.18", t"build.tel:38:5")))
+      . assert(_ == List((t"↯/f.35.8.18", t"build.tel:39:5")))
 
       test(m"what a command builds, runs or selects must be declared"):
         val module = found(changed(t"  build example/app", t"  build example/apps"))
@@ -684,7 +779,7 @@ project plays
       test(m"a module which assembles one the build does not have is an error"):
         found(changed(t"    assemble app", t"    assemble apps"))
 
-      . assert(_ == List((t"↯/f.35.8.15", t"build.tel:60:5")))
+      . assert(_ == List((t"↯/f.35.8.15", t"build.tel:61:5")))
 
       test(m"an extraction into a source glob is a feedback loop"):
         Lint(decoded(feedback.read[Tel])).filter(_.error).map(_.message)
@@ -770,7 +865,7 @@ project plays
       def recipe(module: Text): Optional[Recipe] =
         Recipe(decoded(broad.read[Tel])).at(Plan.Step(t"example", module))
 
-      test(m"a step's options are its toolchain's, from the root down to its own"):
+      test(m"a step's options are those of all its toolchain extends, then its own"):
         recipe(t"test").lay(List[Text]())(_.options)
 
       . assert:
@@ -778,7 +873,7 @@ project plays
                  ( t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"32",
                    t"-language:experimental.modularity" )
 
-      test(m"a flag a child toolchain unsets is set for a step which applies its parent"):
+      test(m"a flag a toolchain unsets is set for a step which uses the one it extends"):
         recipe(t"plugin").lay(List[Text]())(_.options)
 
       . assert:
@@ -799,13 +894,28 @@ project plays
           _ == ( List(t"-Yexplicit-nulls", t"-Ycc-new", t"-language:experimental.modularity"),
                  List(t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"32") )
 
+      test(m"a step which uses several toolchains has what each adds and lacks what each takes"):
+        def options(module: Text): List[Text] =
+          Recipe(decoded(flat.read[Tel])).at(Plan.Step(t"plays", module))
+          . lay(List[Text]())(_.options)
+
+        (options(t"hamlet"), options(t"macbeth"))
+
+      . assert:
+          _ == ( List
+                  ( t"-experimental", t"-Ycc-new", t"-Xmax-inlines", t"32",
+                    t"-language:experimental.captureChecking" ),
+                 List
+                  ( t"-experimental", t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"64",
+                    t"-language:experimental.captureChecking" ) )
+
       test(m"a constituent which is a module of the build is a plugin of the step"):
         recipe(t"app").lay(List[Text]()): recipe =>
           recipe.plugins.map(_.reference) + recipe.includes.map(_.reference) + recipe.sources
 
       . assert(_ == List(t"example/plugin", t"example/core", t"src/app/*.scala"))
 
-      test(m"a step which applies the root toolchain has none of its child's plugins"):
+      test(m"a step which uses a toolchain has no plugins of one which extends it"):
         recipe(t"plugin").lay(List[Text](t"absent"))(_.plugins.map(_.reference))
 
       . assert(_ == Nil)
@@ -910,4 +1020,4 @@ project plays
           _ == List:
             ( t"↯/s.118.1/t.3.10/f.33.13.8",
               t"the TEL document is invalid because a scalar value or struct failed a named " +
-                t"validator: a toolchain reference is a /-separated path of kebab-case names" )
+                t"validator: a toolchain is referred to by its name, which is in kebab-case" )

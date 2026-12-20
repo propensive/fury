@@ -42,10 +42,13 @@ import soundness.*
 //    which a built-in tool does not have. None of these can be classified, so none can be
 //    hashed (builds.md §3.1).
 //  - What names something the file does not declare: a toolchain a project or a module
-//    applies, the module a command builds or runs, the artifact or the option it selects, the
+//    uses or another extends, the module a command builds or runs, the artifact or the option it selects, the
 //    argument a `run` line refers to, the module a module assembles or a constituent is built
 //    from, and the tool a `generate` line names.
 //  - What is declared twice where it may be once, and an `unset` with nothing to take away.
+//  - What toolchains leave undecided: one which extends itself, and two which say different
+//    things of one flag, setting or constituent where nothing which extends or uses them
+//    both says which it is to be (`Inheritance`).
 //
 // A finding is an error, but for a subtraction which subtracts nothing, which is a warning.
 // Whether a dependency resolves is not looked at: an `include` no source satisfies is `fury
@@ -83,7 +86,10 @@ object Lint:
   // What the whole file declares, which a part of it may name.
   private case class Scope
     ( modules:    Map[(Text, Text), Model.Module],
-      toolchains: Map[Text, Tools] )
+      toolchains: Map[Text, Model.Toolchain] ):
+
+    // The tools which some toolchains, and all they extend, make usable.
+    def tools(names: List[Text]): Tools = varied(Map(), Inheritance.deltas(toolchains, names))
 
   def apply(build: Model.Build): List[Finding] =
     // A name which is declared twice is that of its first declaration.
@@ -93,7 +99,7 @@ object Lint:
           val name = (project.id, module.name)
           if !modules.defines(name) then modules(name) = module
 
-    val scope = Scope(modules, toolchains(build))
+    val scope = Scope(modules, Inheritance.declared(build))
 
     val registries = build.registry.indexed.map: (registry, index) =>
       val place = Place() / (t"registry", index)
@@ -105,7 +111,7 @@ object Lint:
 
     val declared = build.toolchain.indexed.bind: (toolchain, index) =>
       val place = Place() / (t"toolchain", index)
-      this.toolchain(scope, toolchain, toolchain.name, place, Unset)
+      this.toolchain(scope, toolchain, place)
 
     val projects = build.project.indexed.bind: (project, index) =>
       this.project(scope, project, Place() / (t"project", index))
@@ -139,17 +145,6 @@ object Lint:
 
       case _ =>
         Nil
-
-  // The tools each toolchain makes usable, by the toolchain's path: a child's are its parent's,
-  // changed by its own declarations.
-  private def toolchains(build: Model.Build): Map[Text, Tools] =
-    Map.build: toolchains =>
-      def recur(toolchain: Model.Toolchain, path: Text, inherited: Tools): Unit =
-        val tools: Tools = varied(inherited, toolchain.tool)
-        toolchains(path) = tools
-        toolchain.toolchain.each { child => recur(child, t"$path/${child.name}", tools) }
-
-      build.toolchain.each { toolchain => recur(toolchain, toolchain.name, Map()) }
 
   // The tools of a toolchain after declarations which are deltas over it.
   private def varied(tools: Tools, deltas: List[Model.Tool]): Tools =
@@ -266,32 +261,58 @@ object Lint:
 
     shadowed + builds + runs + extracts
 
-  private def toolchain
-    ( scope:     Scope,
-      toolchain: Model.Toolchain,
-      path:      Text,
-      place:     Place,
-      inherited: Optional[Tools] )
+  // The toolchains among `names` which the file does not declare, at the line which names them.
+  private def undeclared
+    ( scope: Scope, names: List[Text], at: Text, line: Place, keyword: Text, code: fulminate.Bolt )
   :   List[Finding] =
 
-    val at = t"toolchain $path"
+    names.filter(!scope.toolchains.defines(_)).map: name =>
+      refuse(code, line, t"$at: $keyword $name: there is no such toolchain")
+
+  // What some toolchains which are used or extended together leave undecided, for all that
+  // `own` says after them. `known` has the subjects of conflicts which have been found where
+  // they arise, in one of the toolchains itself, and are not found again here.
+  private def undecided
+    ( scope: Scope,
+      names: List[Text],
+      own:   List[Model.Tool],
+      known: List[Inheritance.Subject],
+      at:    Text,
+      line:  Place,
+      code:  fulminate.Bolt )
+  :   List[Finding] =
+
+    Inheritance.conflicts(scope.toolchains, names, own)
+    . filter { conflict => !known.exists(_ == conflict.subject) }
+    . map: conflict =>
+        refuse(code, line, t"$at: ${conflict.message}, and nothing here says which it is to be")
+
+  // The subjects of the conflicts which each of some toolchains has in itself.
+  private def inherent(scope: Scope, names: List[Text]): List[Inheritance.Subject] =
+    names.bind { name => Inheritance.conflicts(scope.toolchains, List(name), Nil).map(_.subject) }
+
+  private def toolchain(scope: Scope, toolchain: Model.Toolchain, place: Place): List[Finding] =
+    val at = t"toolchain ${toolchain.name}"
     val tools = toolchain.tool
+    val extended: List[Text] = toolchain.extended
+    val root: Boolean = extended.nil
+    val line = place / t"extend"
+
+    val circular = Inheritance.circle(scope.toolchains, toolchain.name).lay(Nil): circle =>
+      List(refuse(code(5, 3), line, t"$at: it extends itself: ${circle.join(t" → ")}"))
+
+    val conflicts =
+      undecided(scope, extended, tools, inherent(scope, extended), at, line, code(5, 4))
 
     // Each declaration is a delta over those before it.
-    var before: Tools = inherited.or(Map())
+    var before: Tools = scope.tools(extended)
 
     val declared = tools.indexed.bind: (tool, index) =>
-      val found = this.tool(scope, tool, at, place / (t"tool", index), before, inherited.absent)
+      val found = this.tool(scope, tool, at, place / (t"tool", index), before, root)
       before = varied(before, List(tool))
       found
 
-    val children = toolchain.toolchain.indexed.bind: (child, index) =>
-      val usable: Tools = varied(inherited.or(Map()), tools)
-      this.toolchain(scope, child, t"$path/${child.name}", place / (t"toolchain", index), usable)
-
-    val names = toolchain.toolchain.map(_.name)
-
-    declared + duplicates(names, place, t"toolchain", code(5, 1), t"$at: ") + children
+    undeclared(scope, extended, at, line, t"extend", code(5, 2)) + circular + conflicts + declared
 
   // One declaration of a tool, in a toolchain or as a delta over one: `inherited` is what was
   // usable before it, and `root` says that nothing was.
@@ -314,14 +335,15 @@ object Lint:
         val message = t"$here: it is not a built-in tool, and no module is named to provide it"
         refuse(code(6, 1), place, message)
 
-    // An `unset` which takes nothing away. Only a flag is followed down a toolchain, so only
-    // a flag is known not to be set; a setting is held to this in a root toolchain alone.
+    // An `unset` which takes nothing away. Only a flag is followed from the toolchains one
+    // extends, so only a flag is known not to be set; a setting is held to this in a
+    // toolchain which extends none alone.
     val unsets = tool.unset.indexed.bind: (unset, index) =>
       val line = place / (t"unset", index)
       val key = unset.key
 
       if root then List:
-        val message = t"$here: unset $key: a root toolchain has nothing to take it from"
+        val message = t"$here: unset $key: the toolchain extends none to take it from"
         caution(code(6, 9), line, message)
       else if unset.value.present || prior.lay(false)(_.flags.has(key)) then Nil
       else if descriptor.lay(false)(_.settings.defines(key)) then Nil
@@ -384,19 +406,23 @@ object Lint:
   private def project(scope: Scope, project: Model.Project, place: Place): List[Finding] =
     val at = t"project ${project.id}"
 
-    def applied(reference: Optional[Text], at: Text, place: Place, code: fulminate.Bolt)
-    :   List[Finding] =
-
-      reference.lay(Nil): reference =>
-        if scope.toolchains.defines(reference) then Nil else List:
-          refuse(code, place / t"apply", t"$at: apply $reference: there is no such toolchain")
+    // A conflict among the toolchains the project uses is found once, here, and not again in
+    // each module which uses them because the project does.
+    val shared: List[Text] = project.used
+    val known: List[Inheritance.Subject] = inherent(scope, shared)
+    val unsettled = undecided(scope, shared, Nil, known, at, place / t"use", code(7, 3))
 
     val modules = project.module.indexed.bind: (module, index) =>
       val here = t"$at: module ${module.name}"
       val line = place / (t"module", index)
-      val path: Optional[Text] = module.apply.or(project.apply)
-      val inherited: Tools = path.let(scope.toolchains.at(_)).or(Map())
+      val names: List[Text] = module.used(project)
+      val inherited: Tools = scope.tools(names)
       val deltas = module.tool
+
+      val own: List[Text] = module.use.lay(List[Text]())(_.toolchain)
+
+      val conflicts =
+        undecided(scope, own, deltas, inherent(scope, own), here, line / t"use", code(8, 23))
       val usable: Tools = varied(inherited, deltas)
 
       var before: Tools = inherited
@@ -448,15 +474,17 @@ object Lint:
 
       val generates = module.generate.indexed.bind: (generator, index) =>
         if usable.defines(generator) then Nil else List:
-          val where: Text = path.lay(t"the module applies no toolchain which has"): path =>
-            t"toolchain $path has no"
+          val where: Text =
+            if names.nil then t"the module uses no toolchain which has"
+            else t"${names.join(t", ")} has no"
 
           val message = t"$here: generate $generator: $where tool $generator"
           refuse(code(8, 18), line / (t"generate", index), message)
 
       val artifactNames = module.artifact.map(_.name)
 
-      applied(module.apply, here, line, code(8, 14)) +
+      undeclared(scope, own, here, line / t"use", t"use", code(8, 14)) +
+        conflicts +
         tools +
         kinds(here, line, t"presume", module.presume) +
         kinds(here, line, t"guarantee", module.guarantee) +
@@ -468,7 +496,8 @@ object Lint:
         universes +
         duplicates(module.universe.map(_.name), line, t"universe", code(8, 20), t"$here: ")
 
-    applied(project.apply, at, place, code(7, 2)) +
+    undeclared(scope, shared, at, place / t"use", t"use", code(7, 2)) +
+      unsettled +
       duplicates(project.module.map(_.name), place, t"module", code(8, 13), t"$at: ") +
       modules
 

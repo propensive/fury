@@ -211,15 +211,15 @@ the daemon's memory until the file changes. `fury check` does that and no more:
 
 ```
 $ fury check
-build.tel:8:9: error ↯/s.118.1/t.3.10/f.33.13.8
+build.tel:8:7: error ↯/s.118.1/t.3.10/f.33.13.8
 the TEL document is invalid because a scalar value or struct failed a named validator: a toolchain
-reference is a /-separated path of kebab-case names
+is referred to by its name, which is in kebab-case
 
  7│ project lira
- 8│   apply Tools
+ 8│   use Tools
  9│
 
-at project/0/apply
+at project/0/use
 ```
 
 Every problem in the file is reported, each with its place, and the command exits with status 1;
@@ -229,15 +229,14 @@ A file which is valid against the schema is then held to what the schema cannot 
 knows the universes, the application types, the presumption kinds and the built-in tools, with
 the flags, settings and edges of `scalac` and `javac` (`fury.Builtins`, until `registry.tel` is
 read instead), and reports whatever a build file uses which is not among them; and it reports
-what the file names without declaring: a toolchain which is applied, the module a command builds
+what the file names without declaring: a toolchain which is used or extended, the module a command builds
 or runs, the artifact or option it selects, a module which is assembled, and the tool a
 `generate` line names. Each finding is shown as a problem is, with its lines:
 
 ```
 $ fury check
 build.tel:296:5: error ↯/f.35.8.18
-project abscission: module engine: generate compiler-options: toolchain tools/bare has no tool
-compiler-options
+project abscission: module engine: generate compiler-options: bare has no tool compiler-options
 
  295│     # The options this build compiles with, as a source: what it recompiles must match
  296│     generate compiler-options
@@ -320,9 +319,44 @@ board, and each step is printed as it ends.
 
 A step which fails is shown with its errors, each with the lines of its source highlighted; the
 steps which need it are not attempted, and the status is 5. The options a step is compiled with
-are its toolchain's, from the root of the toolchain it applies down to its own `tool` blocks:
-each flag and setting as the compiler's option, and each constituent which is a module of the
-build as a compiler plugin.
+are those of the toolchains it uses and of all they extend, then of its own `tool` blocks: each
+flag and setting as the compiler's option, and each constituent which is a module of the build as
+a compiler plugin.
+
+Toolchains are a flat set, each with a name. One may `extend` others, and is then a delta over
+them: it has what they have, and what it says itself stands over what they say. A project or a
+module says which it is built with by `use`, which takes one name or several; a module's `use`
+replaces its project's.
+
+```
+toolchain base
+  tool scalac
+    set explicit-nulls
+    set max-inlines 32
+
+toolchain checked
+  extend base
+  tool scalac
+    set cc-new
+
+toolchain bare
+  extend base
+  tool scalac
+    unset explicit-nulls
+
+project plays
+  use checked
+
+  module hamlet
+    use bare checked
+```
+
+Where two toolchains which are extended or used together say different things of one flag,
+setting or constituent, and neither extends the other, nothing decides between them, and `fury
+check` refuses the file until something does: the toolchain which extends them both, or the
+module which uses them, in a `tool` block of its own. A toolchain's word always stands over that
+of one it extends, so `bare` above is no conflict with `checked`, which has `explicit-nulls`
+from `base` alone.
 
 This is a first build, and a plain one:
 

@@ -46,11 +46,11 @@ import soundness.*
 // a module which is required, with `require`: a file a macro reads is a resource of a module
 // of its own, which has nothing to compile, and that module is required.
 //
-// A module's toolchain is a chain of deltas (fury.md §5): the toolchain it applies, from the
-// root of that toolchain's path down to its last name, then the module's own `tool` blocks,
-// then those of its `universe jvm`. Each may set a flag or unset one, and give a setting a
-// value; a flag's last word stands, as does a setting's, unless the setting is one which takes
-// every value it is given.
+// A module's toolchain is a chain of deltas (fury.md §5): the toolchains it uses and all they
+// extend, each after every one it extends (`Inheritance`), then the module's own `tool`
+// blocks, then those of its `universe jvm`. Each may set a flag or unset one, and give a
+// setting a value; a flag's last word stands, as does a setting's, unless the setting is one
+// which takes every value it is given.
 //
 // Nothing is read from disk here, and nothing is resolved: a recipe is the build file's own
 // words about one step, put in the order a compiler wants them.
@@ -70,16 +70,6 @@ case class Recipe
 object Recipe:
   private val compiler: Text = t"scalac"
   private val universe: Text = t"jvm"
-
-  // The `tool` blocks of each toolchain, by its path: a child's are its parent's, then its own.
-  private def chains(build: Model.Build): Map[Text, List[Model.Tool]] =
-    Map.build: chains =>
-      def recur(toolchain: Model.Toolchain, path: Text, inherited: List[Model.Tool]): Unit =
-        val all: List[Model.Tool] = inherited + toolchain.tool
-        chains(path) = all
-        toolchain.toolchain.each { child => recur(child, t"$path/${child.name}", all) }
-
-      build.toolchain.each { toolchain => recur(toolchain, toolchain.name, Nil) }
 
   // Each of some texts once, where it first is.
   private def once(texts: List[Text]): List[Text] =
@@ -164,7 +154,7 @@ object Recipe:
   private def java(glob: Text): Boolean = glob.ends(t".java")
 
   def apply(build: Model.Build): Map[Plan.Step, Recipe] =
-    val chains: Map[Text, List[Model.Tool]] = this.chains(build)
+    val toolchains: Map[Text, Model.Toolchain] = Inheritance.declared(build)
     val descriptor: Optional[Builtins.Tool] = Builtins.tools.at(compiler)
 
     Map.build: recipes =>
@@ -190,7 +180,7 @@ object Recipe:
               !excluded.has(require.module)
 
           val deltas: List[Model.Tool] =
-            ( module.apply.or(project.apply).let(chains.at(_)).or(Nil) + module.tool +
+            ( Inheritance.deltas(toolchains, module.used(project)) + module.tool +
                 jvm.lay(List[Model.Tool]())(_.tool) )
             . filter(_.name == compiler)
 

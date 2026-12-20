@@ -134,5 +134,5 @@ object Validators:
     else fail(value, 13, t"an argument is named as it is given, --<name>, in kebab-case")
 
   private def toolchainRef(value: Text): Response =
-    if matches(value, segment + "(/" + segment + ")*") then Response.Valid
-    else fail(value, 8, t"a toolchain reference is a /-separated path of kebab-case names")
+    if matches(value, segment) then Response.Valid
+    else fail(value, 8, t"a toolchain is referred to by its name, which is in kebab-case")

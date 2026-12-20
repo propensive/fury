@@ -14,7 +14,7 @@ name build
 # Semantic rules that deliberately stay lints, not schema: subtractive keywords in a
 # root body; L107 minimality; one-tool-per-edge; option cases touching `include`;
 # one-cell-refined-from-one-direction; interface-invisible settings on integration
-# cases; a toolchain applied to a module it references.
+# cases; a toolchain used by a module it references.
 scalar ModuleRef
   description  A project-local module name, or a <domain>/<name> index coordinate
   validate     module-ref
@@ -44,7 +44,7 @@ scalar Kind
   validate     kind
 
 scalar ToolchainRef
-  description  A toolchain path, e.g. tools or tools/forked
+  description  The name of a toolchain, e.g. tools or checked
   validate     toolchain-ref
 
 scalar AppType
@@ -102,13 +102,13 @@ record Edge
 # (builds.md §11) — `tool <name> [<module> [<selector>]]`. The version is a
 # selector, not an exact pin (§9.1 gap 1); exact resolution lives in build.lock.
 #
-# Where a tool is declared again — in a child toolchain, on a module, in a universe or a
+# Where a tool is declared again — in a toolchain which extends another, on a module, in a universe or a
 # case — the declaration is a delta over the one it inherits: flags, settings and edge
 # components add, and a setting replaces one of the same key where the key takes one value.
 # `set <flag>` turns a flag on and `set <key> <value>` gives a setting a value; `unset` is
 # the subtractive counterpart, as `omit` is of `source`: `unset <flag>` turns the flag off,
 # `unset <key>` takes away every value of the setting, and `unset <key> <value>` that one
-# value. Like every subtractive keyword, `unset` in a root toolchain is a lint.
+# value. Like every subtractive keyword, `unset` in a toolchain which extends none is a lint.
 record Tool
   description  One tool made usable by a toolchain
 
@@ -120,11 +120,22 @@ record Tool
   field edge Edge optional repeatable
   field unset Assignment optional repeatable
 
-# Child toolchains are deltas: they shadow edges and inherit the rest (builds.md §11).
+# Some toolchains by name, on one line: those a toolchain extends, `extend prelude checked`,
+# or those a project or a module uses, `use test checked`.
+record Toolchains
+  description  Toolchains, each by its name
+
+  field toolchain ToolchainRef repeatable
+
+# Toolchains are a flat set, each with a name of its own. One which extends others is a delta
+# over them: it has what they have, and what it says itself stands over what they say. Where
+# two it extends disagree, and neither extends the other, the toolchain must say which it is
+# to be (a lint). To use several toolchains is to use one which extends them all and says
+# nothing itself.
 record Toolchain
   field name Identifier
+  field extend Toolchains optional
   field tool Tool optional repeatable
-  field toolchain Toolchain optional repeatable
 
 record Selection
   description  An option selection, `set <option> <case>`
@@ -298,7 +309,7 @@ record Universe
 
 record Module
   field name Identifier
-  field apply ToolchainRef optional
+  field use Toolchains optional
   field source Source optional repeatable
   field require Dependency optional repeatable
   field presume Presumption optional repeatable
@@ -312,13 +323,13 @@ record Module
   field universe Universe optional repeatable
   field host Host optional
   field description String optional
-  field tool Tool optional repeatable  # a delta over the applied toolchain's tool
+  field tool Tool optional repeatable  # a delta over the tool of the toolchains it uses
 
 record Project
   field id Identifier
   field name String optional
   field description String optional
-  field apply ToolchainRef optional
+  field use Toolchains optional
   field host Host optional
   field module Module optional repeatable
 

@@ -44,8 +44,8 @@ import soundness.*
 //  - each module of the build it includes, in its own body or in a universe's;
 //  - the module it assembles;
 //  - each constituent its toolchain names by a module of the build, as a compiler plugin the
-//    build builds is, whether the toolchain it applies says so, or one that toolchain is a
-//    child of, or the module's own `tool` block.
+//    build builds is, whether a toolchain it uses says so, or one that toolchain extends,
+//    or the module's own `tool` block.
 //
 // What comes from beyond the build — a dependency by its coordinate, a tool by its release —
 // is no step, and is not in the plan: resolving it is `fury resolve`'s business.
@@ -93,23 +93,10 @@ object Plan:
       tool.module.let(modules.add(_))
       tool.edge.each(_.component.each(_.module.let(modules.add(_))))
 
-  // The same for each toolchain, by its path: a child's are its parent's and its own.
-  private def provisions(build: Model.Build): Map[Text, List[Text]] =
-    Map.build: provisions =>
-      def recur(toolchain: Model.Toolchain, path: Text, inherited: List[Text]): Unit =
-        val all: List[Text] = List.build: all =>
-          inherited.each(all.add(_))
-          provided(toolchain.tool, all)
-
-        provisions(path) = all
-        toolchain.toolchain.each { child => recur(child, t"$path/${child.name}", all) }
-
-      build.toolchain.each { toolchain => recur(toolchain, toolchain.name, Nil) }
-
   // The whole build: each module of the build file, with each step it needs. A step which is
   // needed and is no module of the build file has no entry of its own.
   private def needs(build: Model.Build): Map[Step, Set[Step]] =
-    val provisions: Map[Text, List[Text]] = this.provisions(build)
+    val toolchains: Map[Text, Model.Toolchain] = Inheritance.declared(build)
 
     Map.build: needs =>
       build.project.each: project =>
@@ -123,7 +110,7 @@ object Plan:
             module.require.each { require => written.add(require.module) }
             module.universe.each(_.require.each { require => written.add(require.module) })
             module.assemble.let { assembly => written.add(assembly.module) }
-            module.apply.or(project.apply).let(provisions.at(_)).let(_.each(written.add(_)))
+            provided(Inheritance.deltas(toolchains, module.used(project)), written)
             provided(module.tool, written)
             module.universe.each { universe => provided(universe.tool, written) }
 
