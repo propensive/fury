@@ -368,6 +368,15 @@ object Lint:
 
       // A name with no value is a flag's, and one with a value a setting's key; an `unset`
       // of a setting may be of its key alone.
+      // A setting which is a size has one for its value.
+      def sized(line: Place, keyword: Text, key: Text, value: Optional[Text]): List[Finding] =
+        val size: Boolean = descriptor.settings.at(key).lay(false)(_.size)
+
+        value.lay(List[Finding]()): value =>
+          if !size || Builtins.size(value).present then Nil else List:
+            val form = t"a size is a whole number and K, M or G, from 64K to 4G"
+            refuse(code(6, 14), line, t"$here: $keyword $key $value: $form")
+
       def assignments(keyword: Text, assignments: List[Model.Assignment]): List[Finding] =
         assignments.indexed.bind: (assignment, index) =>
           val key = assignment.key
@@ -381,7 +390,7 @@ object Lint:
               refuse(code(6, 12), line, t"$here: $keyword $key: the setting needs a value")
             else List(refuse(code(6, 4), line, t"$here: $keyword $key: $name has no such flag"))
           else
-            if setting then Nil
+            if setting then sized(line, keyword, key, assignment.value)
             else if flag then List:
               refuse(code(6, 13), line, t"$here: $keyword $key: a flag takes no value")
             else List(refuse(code(6, 6), line, t"$here: $keyword $key: $name has no such setting"))
@@ -398,7 +407,8 @@ object Lint:
           edge.set.indexed.bind: (setting, index) =>
             val key = setting.key
 
-            if known.settings.defines(key) || descriptor.settings.defines(key) then Nil
+            if known.settings.defines(key) || descriptor.settings.defines(key) then
+              sized(block / (t"set", index), t"edge ${edge.name}: set", key, setting.value)
             else List:
               val message = t"$here: edge ${edge.name}: set $key: $name has no such setting"
               refuse(code(6, 6), block / (t"set", index), message)

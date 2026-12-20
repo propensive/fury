@@ -54,7 +54,14 @@ object Builtins:
   // `repeats` is a setting which takes every value it is given, as `-language:` does, where
   // another takes the last.
   case class Flag(option: Text, effect: Effect = Effect.Output)
-  case class Setting(option: Text, effect: Effect = Effect.Output, repeats: Boolean = false)
+  //
+  // A setting with no `option` is not the tool's own: it is of how Fury runs the tool. One
+  // which is a `size` has a number and a unit for its value, as `Builtins.size` reads it.
+  case class Setting
+    ( option:  Optional[Text],
+      effect:  Effect  = Effect.Output,
+      repeats: Boolean = false,
+      size:    Boolean = false )
 
   case class Edge
     ( components: Set[Text]          = Set(),
@@ -115,6 +122,29 @@ object Builtins:
   val kinds: Set[Text] = Set(t"envvar", t"command", t"file", t"dataset")
 
   private def output(option: Text): Flag = Flag(option)
+
+  // The stack of the thread a tool runs on, `set stack 64M`: how deeply the tool may recurse
+  // before it fails, which is no part of what it makes when it does not. A tool is given at
+  // least this much where the machine allows it.
+  val stack: Text = t"stack"
+  private val running: Setting = Setting(Unset, Effect.Nothing, size = true)
+
+  // A size: a whole number of `K`, `M` or `G`, which are 1024 bytes, 1024 of those and 1024
+  // of those again, from 64K to 4G.
+  def size(text: Text): Optional[Memory] =
+    val string: String = text.s
+
+    if !string.matches("[0-9]{1,7}[KMG]") then Unset else
+      val last: Int = string.length - 1
+      val count: Long = java.lang.Long.parseLong(string.substring(0, last).nn)
+
+      val unit: Long = string.charAt(last) match
+        case 'K' => 1L
+        case 'M' => 1024L
+        case _   => 1024L*1024
+
+      val kib: Long = count*unit
+      if kib < 64 || kib > 4L*1024*1024 then Unset else Memory(kib*1024)
   private def diagnostic(option: Text): Flag = Flag(option, Effect.Nothing)
 
   // The Scala compiler: Scala's own options, then those of Proscala, the fork whose `-Z` options
@@ -166,13 +196,14 @@ object Builtins:
               t"language"    -> Setting(t"-language:", repeats = true),
               t"imports"     -> Setting(t"-Yimports:"),
               t"skip"        -> Setting(t"-Yskip:", repeats = true),
-              t"unused"      -> Setting(t"-Wunused:", Effect.Nothing, repeats = true) ) )
+              t"unused"      -> Setting(t"-Wunused:", Effect.Nothing, repeats = true),
+              stack          -> running ) )
 
   private val javac: Tool =
     Tool
       ( edges    = Map(t"jvm" -> Edge(settings = Map(t"release" -> Setting(t"--release")))),
         flags    = Map(t"verbose" -> diagnostic(t"-verbose")),
-        settings = Map(t"encoding" -> Setting(t"-encoding")) )
+        settings = Map(t"encoding" -> Setting(t"-encoding"), stack -> running) )
 
   // The built-in tools whose descriptors Fury has: what a build file says of one of them is
   // held to its descriptor.

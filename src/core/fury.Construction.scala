@@ -370,9 +370,12 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                 // define, and makes nothing of them; the Java compiler then has what the
                 // Scala compiler made beside what the step is compiled against.
                 def scala(): Dotty.Run =
-                  Dotty.compile(options, entries, read(files + javas), target)(progress)
+                  val stack: Memory = recipe.stack.or(Dotty.stack)
+                  Dotty.compile(options, entries, read(files + javas), target, stack)(progress)
 
-                def java(): Dotty.Run = Dotty.javac(directory :: entries, read(javas), target)
+                def java(): Dotty.Run =
+                  val stack: Memory = recipe.javaStack.or(Dotty.stack)
+                  Dotty.javac(directory :: entries, read(javas), target, stack)
 
                 try
                   if javas.nil then scala() else if files.nil then java() else

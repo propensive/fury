@@ -94,14 +94,18 @@ object Dotty:
 
   case class Run(result: Compiler.Result, notices: List[Compiler.Notice], millis: Long)
 
-  // The stack of the thread a compiler runs on.
-  private val stack: Memory = 64.mib
+  // The stack of the thread a compiler runs on, where a build file does not say (`set stack`).
+  val stack: Memory = 64.mib
 
   // One run of the Java compiler, which is that of the JDK Fury runs on: `sources`, each the
   // text of the file it is named for, compiled against `classpath` into `directory`. It says
   // of a notice where in a file it is, and not which file, so the file is known only where
   // there is one.
-  def javac(classpath: List[Text], sources: Map[Text, Text], directory: Path on Linux)
+  def javac
+    ( classpath: List[Text],
+      sources:   Map[Text, Text],
+      directory: Path on Linux,
+      stack:     Memory )
     ( using Monitor )
   :   Run =
 
@@ -116,10 +120,14 @@ object Dotty:
     def located(notice: Compiler.Notice): Compiler.Notice =
       only.let { path => notice.copy(file = path) }.or(notice)
 
+    // As for the Scala compiler, below: the thread it runs on has the stack it is to have.
+    given Threading = threads.stackThreads(stack)
+
     safely:
-      val process = Javac(Nil)(LocalClasspath(classpath.map(entry(_))*))(sources, directory)
-      val result = process.complete()
-      Run(result, process.notices.map(located(_)), elapsed)
+      supervise:
+        val process = Javac(Nil)(LocalClasspath(classpath.map(entry(_))*))(sources, directory)
+        val result = process.complete()
+        Run(result, process.notices.map(located(_)), elapsed)
 
     . or(refused)
 
@@ -133,7 +141,11 @@ object Dotty:
   // against `classpath` into `directory`, with `progress` told how far it has got whenever
   // that changes. It returns when the run has ended.
   def compile
-    ( options: List[Text], classpath: List[Text], sources: Map[Text, Text], directory: Path on Linux )
+    ( options:   List[Text],
+      classpath: List[Text],
+      sources:   Map[Text, Text],
+      directory: Path on Linux,
+      stack:     Memory )
     ( progress: Compiler.Progress -> Unit )
     ( using Monitor )
   :   Run =
@@ -160,7 +172,8 @@ object Dotty:
     // The compiler recurses as deeply as the code it is given is nested, which for some sources
     // is deeper than an ordinary thread's stack; and a compiler whose stack is exhausted ends
     // without saying that it has, so the run would never be seen to end. Its thread, which
-    // Anthology starts under the monitor it is given, is therefore one with a deep stack.
+    // Anthology starts under the monitor it is given, is therefore one with a deep stack: that
+    // which the build file gives the tool, or `Dotty.stack`.
     given Threading = threads.stackThreads(stack)
 
     safely:

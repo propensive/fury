@@ -376,6 +376,19 @@ project plays
     use bare checked
 ```
 
+A tool has one setting which is not its own, but of how Fury runs it: `set stack <size>` is the
+stack of the thread it runs on, which decides how deeply nested the code it is given may be.
+A size is a whole number and `K`, `M` or `G`, from `64K` to `4G`; a compiler has `64M` where
+nothing is said. It is a request, which the machine may round, and it is no part of a step's
+identity, since it changes whether a tool finishes and not what it makes.
+
+```
+toolchain deep
+  extend base
+  tool scalac
+    set stack 256M
+```
+
 Where two toolchains which are extended or used together say different things of one flag,
 setting or constituent, and neither extends the other, nothing decides between them, and `fury
 check` refuses the file until something does: the toolchain which extends them both, or the

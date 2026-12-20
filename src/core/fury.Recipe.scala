@@ -64,6 +64,8 @@ case class Recipe
     java:      List[Text],
     resources: List[Text],
     options:   List[Text],
+    stack:     Optional[Memory],
+    javaStack: Optional[Memory],
     includes:  List[Plan.Step],
     requires:  List[Plan.Step],
     external:  List[Model.Dependency],
@@ -121,7 +123,7 @@ object Recipe:
 
     once(deltas.bind(_.set).filter(_.value.present).map(_.key)).bind: key =>
       descriptor.settings.at(key).lay(List[Text]()): known =>
-        standing.at(key).or(Nil).bind(argument(known.option, _))
+        standing.at(key).or(Nil).bind { value => known.option.lay(List[Text]())(argument(_, value)) }
 
   // A setting as the compiler is given it: an option which ends in a colon takes its value in
   // the same argument, and any other takes it in the next.
@@ -142,7 +144,24 @@ object Recipe:
           if descriptor.repeats then once(settings.filter(_.key == key).map(_.value))
           else last.at(key).lay(List[Text]())(List(_))
 
-        values.bind(argument(descriptor.option, _))
+        values.bind { value => descriptor.option.lay(List[Text]())(argument(_, value)) }
+
+  // The stack a tool is to run on, once every delta has had its say: the last size it was
+  // given and has not since lost, or what its edge for the universe was given, which stands
+  // over that.
+  private def stack(deltas: List[Model.Tool], universe: Text): Optional[Memory] =
+    var size: Optional[Text] = Unset
+
+    deltas.each: delta =>
+      delta.unset.each { unset => if unset.key == Builtins.stack then size = Unset }
+      delta.set.each { set => if set.key == Builtins.stack then set.value.let { said => size = said } }
+
+    deltas.each: delta =>
+      delta.edge.each: edge =>
+        if edge.name == universe then
+          edge.set.each { set => if set.key == Builtins.stack then size = set.value }
+
+    size.let(Builtins.size(_))
 
   // The constituents of the universe's edge, by name, in the order they were first named: a later
   // delta's word about one replaces an earlier's.
@@ -185,10 +204,11 @@ object Recipe:
             module.require.filter { require => !obviated.has(require.module) } +
               own.lay(List[Model.Dependency]())(_.require)
 
-          val deltas: List[Model.Tool] =
-            ( Inheritance.deltas(toolchains, module.used(project)) + module.tool +
-                own.lay(List[Model.Tool]())(_.tool) )
-            . filter(_.name == compiler)
+          val told: List[Model.Tool] =
+            Inheritance.deltas(toolchains, module.used(project)) + module.tool +
+              own.lay(List[Model.Tool]())(_.tool)
+
+          val deltas: List[Model.Tool] = told.filter(_.name == compiler)
 
           val constituents: List[Model.Component] = components(deltas, universe)
 
@@ -216,6 +236,8 @@ object Recipe:
                             . map(_.glob),
                 resources = written.filter(_.form == t"resource").map(_.glob),
                 options   = options,
+                stack     = stack(deltas, universe),
+                javaStack = stack(told.filter(_.name == t"javac"), universe),
                 includes  = included.bind { include =>
                               Plan.local(include.module, project.id).lay(List[Plan.Step]()): need =>
                                 if need == step then Nil else List(need) },

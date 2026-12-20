@@ -702,6 +702,18 @@ project plays
           _ == ( List((t"↯/f.35.6.12", t"build.tel:17:5")),
                  List((t"↯/f.35.6.13", t"build.tel:69:7")) )
 
+      test(m"a size which is not a number and a unit within bounds is an error"):
+        def stack(size: Text): Text =
+          changed(t"    set max-inlines 32", t"    set max-inlines 32\n    set stack $size")
+
+        List(t"64M", t"1G", t"64K", t"lots", t"64", t"64m", t"1.5G", t"8K", t"8G").map: size =>
+          found(stack(size)).map(_(0))
+
+      . assert:
+          _ == List[List[Text]]
+                ( Nil, Nil, Nil, List(t"↯/f.35.6.14"), List(t"↯/f.35.6.14"), List(t"↯/f.35.6.14"),
+                  List(t"↯/f.35.6.14"), List(t"↯/f.35.6.14"), List(t"↯/f.35.6.14") )
+
       test(m"a constituent built from a module the build does not have is an error"):
         found(changed(t"        module example/plugin", t"        module example/plugins"))
 
@@ -1032,6 +1044,27 @@ project plays
           recipe.hosted + recipe.supplied.map(_.module) + recipe.requires.map(_.reference)
 
       . assert(_ == List(t"java.base", t"example.com/extras"))
+
+      test(m"a tool runs on the stack its toolchain sets, and its edge's stands over that"):
+        def source(edge: Text): Text =
+          t"tel 1.0\n\ntoolchain deep\n  tool scalac\n    set stack 256M\n$edge"+
+            t"  tool javac\n    set stack 1G\n\ntoolchain plain\n  tool scalac\n\n"+
+            t"project plays\n  use deep\n  module hamlet\n    source src/hamlet/*.scala\n"+
+            t"  module lear\n    use plain\n    source src/lear/*.scala\n"
+
+        def stacks(source: Text, module: Text): List[Optional[Long]] =
+          Recipe(decoded(source.read[Tel])).at(Plan.Step(t"plays", module))
+          . lay(List[Optional[Long]]()): recipe =>
+              List(recipe.stack.let(_.long), recipe.javaStack.let(_.long))
+
+        val megabyte: Long = 1024L*1024
+        val edge = t"    edge jvm\n      set stack 512M\n"
+
+        ( stacks(source(t""), t"hamlet") == List[Optional[Long]](256*megabyte, 1024*megabyte),
+          stacks(source(edge), t"hamlet") == List[Optional[Long]](512*megabyte, 1024*megabyte),
+          stacks(source(t""), t"lear") == List[Optional[Long]](Unset, Unset) )
+
+      . assert(_ == (true, true, true))
 
       test(m"a module's Java sources are compiled, and are no obstacle to it"):
         val source: Text =
