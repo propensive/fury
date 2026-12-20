@@ -384,7 +384,10 @@ from `base` alone.
 
 This is a first build, and a plain one:
 
-- Only the `jvm` universe is built, and only Scala sources; a `form resource` source is copied.
+- Only the `jvm` universe is built, from Scala and Java sources; a `form resource` source is
+  copied. Where a module has both, the Scala compiler is shown the Java sources and compiles
+  its own, and the Java compiler of the JDK Fury runs on then compiles the Java against
+  what was made.
   `fury build <module> --universe=sjsir` plans the build for another universe, and shows the
   plan, but carries nothing out.
 - The compiler is the one Fury was built with, whatever version the build file names. Anthology
@@ -393,7 +396,7 @@ This is a first build, and a plain one:
   yet.
 - Nothing from beyond the build is resolved. A `scala-lang.org` coordinate is answered by the
   compiler's own distribution; a step which includes any other coordinate, or names a
-  generator, or has Java sources, is reported as not built, with the reason.
+  generator, is reported as not built, with the reason.
 - A constituent of a toolchain which is from beyond the build, as a released compiler plugin
   is, is left out, and named at the start.
 - Nothing is remembered: every step is compiled every time. The output is in the user's cache,

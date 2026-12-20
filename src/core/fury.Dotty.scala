@@ -94,6 +94,32 @@ object Dotty:
 
   case class Run(result: Compiler.Result, notices: List[Compiler.Notice], millis: Long)
 
+  // One run of the Java compiler, which is that of the JDK Fury runs on: `sources`, each the
+  // text of the file it is named for, compiled against `classpath` into `directory`. It says
+  // of a notice where in a file it is, and not which file, so the file is known only where
+  // there is one.
+  def javac(classpath: List[Text], sources: Map[Text, Text], directory: Path on Linux)
+    ( using Monitor )
+  :   Run =
+
+    val started: Long = java.lang.System.currentTimeMillis
+    def elapsed: Long = java.lang.System.currentTimeMillis - started
+    def refused: Run = Run(Compiler.Result.Failure, Nil, elapsed)
+
+    val only: Optional[Text] = sources.keys.to[List] match
+      case file :: Nil => file
+      case _           => Unset
+
+    def located(notice: Compiler.Notice): Compiler.Notice =
+      only.let { path => notice.copy(file = path) }.or(notice)
+
+    safely:
+      val process = Javac(Nil)(LocalClasspath(classpath.map(entry(_))*))(sources, directory)
+      val result = process.complete()
+      Run(result, process.notices.map(located(_)), elapsed)
+
+    . or(refused)
+
   // A launcher's jar need not be named as one, so an entry is what it is on disk.
   private def entry(path: Text): Classpath.Entry.Directory | Classpath.Entry.Jar =
     if java.nio.file.Files.isDirectory(java.nio.file.Path.of(path.s)) || path.ends(t"/")

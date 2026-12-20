@@ -1007,6 +1007,16 @@ project plays
 
       . assert(_ == List(t"java.base", t"example.com/extras"))
 
+      test(m"a module's Java sources are compiled, and are no obstacle to it"):
+        val source: Text =
+          t"tel 1.0\n\nproject plays\n  module hamlet\n    source src/hamlet/*.scala\n"+
+            t"    source src/hamlet/**/*.java\n"
+
+        Recipe(decoded(source.read[Tel])).at(Plan.Step(t"plays", t"hamlet"))
+        . lay(List(t"absent")) { recipe => recipe.sources + recipe.java + recipe.obstacles }
+
+      . assert(_ == List(t"src/hamlet/*.scala", t"src/hamlet/**/*.java"))
+
       test(m"a step has what its module says, and what the universe it is built for adds"):
         def recipe(universe: Text): List[Text] =
           Recipe(decoded(platforms.read[Tel]), universe).at(Plan.Step(t"plays", t"macbeth"))

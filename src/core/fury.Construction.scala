@@ -133,6 +133,14 @@ object Construction:
 
     if whole.ends(t"/**") then
       path(whole.skip(3, Rtl)).lay(List[Text]())(Filing.beneath(_).map(_.encode))
+    else if whole.contains(t"/**/*") then
+      // Every file beneath a directory which has one ending (`dir/**/*.java`).
+      whole.cut(t"/**/*") match
+        case directory :: ending :: Nil if !ending.contains(t"/") =>
+          path(directory).lay(List[Text]())(Filing.beneath(_).map(_.encode).filter(_.ends(ending)))
+
+        case _ =>
+          Nil
     else whole.cut(t"/*") match
       case directory :: ending :: Nil if !ending.contains(t"/") =>
         path(directory).lay(List[Text]()): directory =>
@@ -287,6 +295,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     def start(recipe: Recipe): Running | Verdict =
       val files: List[Text] = sources(recipe)
+      val javas: List[Text] = recipe.java.bind(Construction.files(root, _))
       val directory: Text = out(recipe.step)
       val unstarted: Running | Verdict = Verdict.Crashed(Unset)
 
@@ -295,7 +304,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         safely(target.create[Directory](CreateFlag.Parents))
         copy(recipe.resources, directory)
 
-        if files.nil then Verdict.Vacant else
+        if files.nil && javas.nil then Verdict.Vacant else
           val plugins: List[Text] = recipe.plugins.map: plugin =>
             t"-Xplugin:${exports.at(plugin).or(Nil).join(t":")}"
 
@@ -324,16 +333,34 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           val task: Task[Dotty.Run] =
             scala.caps.unsafe.unsafeAssumePure:
               async:
-                val texts: Map[Text, Text] = Map.build: texts =>
+                def read(files: List[Text]): Map[Text, Text] = Map.build: texts =>
                   files.each: file =>
                     texts(file) = path(file).let(Filing.text(_)).or(t"")
 
-                try Dotty.compile(options, entries, texts, target)(progress)
+                // The Scala compiler is shown the Java sources, so that it knows what they
+                // define, and makes nothing of them; the Java compiler then has what the
+                // Scala compiler made beside what the step is compiled against.
+                def scala(): Dotty.Run =
+                  Dotty.compile(options, entries, read(files + javas), target)(progress)
+
+                def java(): Dotty.Run = Dotty.javac(directory :: entries, read(javas), target)
+
+                try
+                  if javas.nil then scala() else if files.nil then java() else
+                    val first: Dotty.Run = scala()
+
+                    if first.result != Compiler.Result.Success then first else
+                      val second: Dotty.Run = java()
+
+                      Dotty.Run
+                        ( second.result, first.notices + second.notices,
+                          first.millis + second.millis )
+
                 finally
                   advance.ended.set(true)
                   gauge()
 
-          Running(recipe.step, task, files.count { _ => true })
+          Running(recipe.step, task, (files + javas).count { _ => true })
 
     def finish(running: Running): Verdict =
       safely(running.task.await()).lay[Verdict](Verdict.Crashed(Unset)): run =>

@@ -136,6 +136,7 @@ object settings:
     mvn"dev.propensive:escritoire-core:$soundness",          // the listing tables
     mvn"dev.propensive:ethereal-core:$soundness",            // the resident daemon
     mvn"dev.propensive:anthology-scala:$soundness",          // the compiler, until Fever compiles
+    mvn"dev.propensive:anthology-java:$soundness",           // the Java compiler
     mvn"dev.propensive:aviation-core:$soundness",            // instants and durations
     mvn"dev.propensive:eucalyptus-core:$soundness",          // typed logging, and its sinks
     mvn"dev.propensive:exoskeleton-completions:$soundness",  // cli + tab-completion
