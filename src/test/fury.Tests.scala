@@ -295,8 +295,7 @@ project plays
     t"    generate entities",
     t"    presume command git",
     t"    universe jvm",
-    t"    universe sjsir",
-    t"    universe nir",
+    t"    universe sjsir nir",
     t"",
     t"  module app",
     t"    source src/app/*.scala",
@@ -661,7 +660,7 @@ project plays
       . assert:
           _ == List:
             ( pyrocosm.Tone.Failure,
-              t"build.tel:70:7",
+              t"build.tel:69:7",
               t"project example: module test: tool scalac: set cc-newer: scalac has no such flag",
               List((6, 18)) )
 
@@ -672,7 +671,7 @@ project plays
         (flag, setting, edge)
 
       . assert:
-          _ == ( List((t"↯/f.35.6.4", t"build.tel:70:7")),
+          _ == ( List((t"↯/f.35.6.4", t"build.tel:69:7")),
                  List((t"↯/f.35.6.6", t"build.tel:17:5")),
                  List((t"↯/f.35.6.8", t"build.tel:19:5")) )
 
@@ -701,7 +700,7 @@ project plays
 
       . assert:
           _ == ( List((t"↯/f.35.6.12", t"build.tel:17:5")),
-                 List((t"↯/f.35.6.13", t"build.tel:70:7")) )
+                 List((t"↯/f.35.6.13", t"build.tel:69:7")) )
 
       test(m"a constituent built from a module the build does not have is an error"):
         found(changed(t"        module example/plugin", t"        module example/plugins"))
@@ -715,7 +714,7 @@ project plays
 
       . assert:
           _ == ( List(t"↯/f.35.7.2", t"↯/f.35.8.18", t"↯/f.35.6.10"),
-                 List((t"↯/f.35.8.14", t"build.tel:59:5")) )
+                 List((t"↯/f.35.8.14", t"build.tel:58:5")) )
 
       test(m"toolchains which change different things of one they extend lint clean"):
         found(flat)
@@ -769,7 +768,7 @@ project plays
         (found(hosted), found(unhosted), tones(unhosted))
 
       . assert:
-          _ == (Nil, List((t"↯/f.35.8.24", t"build.tel:68:5")), List(pyrocosm.Tone.Warning))
+          _ == (Nil, List((t"↯/f.35.8.24", t"build.tel:67:5")), List(pyrocosm.Tone.Warning))
 
       test(m"a module may not need, in a universe, a module which is not for that universe"):
         val source = platforms.sub(t"    include hamlet\n", t"    include hamlet\n    include othello\n")
@@ -778,16 +777,16 @@ project plays
       . assert(_ == (Nil, List((t"↯/f.35.8.25", t"build.tel:14:5"))))
 
       test(m"a universe, an application type or a presumption kind the registry lacks is an error"):
-        val universe = found(changed(t"    universe nir", t"    universe llvm"))
+        val universe = found(changed(t"    universe sjsir nir", t"    universe sjsir llvm"))
         val family = found(changed(t"artifact fast js-app", t"artifact fast js-bundle"))
         val bare = found(changed(t"native-exe/x86_64-linux-gnu", t"native-exe"))
         val kind = found(changed(t"    presume command git", t"    presume mood good"))
         (universe, family, bare, kind)
 
       . assert:
-          _ == ( List((t"↯/f.35.8.1", t"build.tel:43:5")),
-                 List((t"↯/f.35.8.16", t"build.tel:48:5")),
-                 List((t"↯/f.35.8.16", t"build.tel:50:5")),
+          _ == ( List((t"↯/f.35.8.1", t"build.tel:42:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:47:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:49:5")),
                  List((t"↯/f.35.8.19", t"build.tel:40:5")) )
 
       test(m"a generator must be a tool of a toolchain its module uses"):
@@ -814,18 +813,20 @@ project plays
       test(m"a module, an artifact or a universe may be declared once"):
         val module = found(changed(t"  module image", t"  module app"))
         val artifact = found(changed(t"artifact linux", t"artifact fast"))
-        val universe = found(changed(t"    universe nir", t"    universe sjsir"))
-        (module.map(_(0)), artifact.map(_(0)), universe.map(_(0)))
+        val universe = found(changed(t"    universe sjsir nir", t"    universe sjsir jvm"))
+        val twice = found(changed(t"    universe sjsir nir", t"    universe nir nir"))
+        (module.map(_(0)), artifact.map(_(0)), universe, twice)
 
       . assert:
           _ == ( List(t"↯/f.35.8.13"),
                  List(t"↯/f.35.8.17"),
-                 List(t"↯/f.35.8.20") )
+                 List((t"↯/f.35.8.20", t"build.tel:42:5")),
+                 List((t"↯/f.35.8.20", t"build.tel:42:5")) )
 
       test(m"a module which assembles one the build does not have is an error"):
         found(changed(t"    assemble app", t"    assemble apps"))
 
-      . assert(_ == List((t"↯/f.35.8.15", t"build.tel:62:5")))
+      . assert(_ == List((t"↯/f.35.8.15", t"build.tel:61:5")))
 
       test(m"an extraction into a source glob is a feedback loop"):
         Lint(decoded(feedback.read[Tel])).filter(_.error).map(_.message)
@@ -916,6 +917,20 @@ project plays
         (planned(t"macbeth", t"jvm").to[Set], planned(t"macbeth", t"sjsir"))
 
       . assert(_ == (Set(t"hamlet", t"othello", t"macbeth"), List(t"hamlet", t"macbeth")))
+
+      test(m"a block which names several universes is what each of them would say"):
+        val source = platforms.sub(t"    universe sjsir\n", t"    universe sjsir nir\n      include othello\n")
+        val build = decoded(source.read[Tel])
+        val macbeth = build.project.bind(_.module).filter(_.name == t"macbeth")
+
+        ( macbeth.map(_.builds(t"nir")),
+          macbeth.map(_.within(t"nir").lay(List[Text]())(_.include.map(_.module))),
+          macbeth.map(_.within(t"sjsir").lay(List[Text]())(_.include.map(_.module))),
+          found(source).map(_(0)) )
+
+      . assert:
+          _ == ( List(true), List(List(t"othello")), List(List(t"othello")),
+                 List(t"↯/f.35.8.25", t"↯/f.35.8.25") )
 
       test(m"a module which names no universe is planned for any, and one which names some is not"):
         (planned(t"hamlet", t"nir"), planned(t"othello", t"sjsir"), planned(t"macbeth", t"nir"))

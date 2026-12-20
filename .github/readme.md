@@ -333,9 +333,11 @@ module core
   source src/core/*.scala          # for every universe below
   universe jvm
     source src/core-jvm/*.scala    # for the JVM alone
-  universe sjsir
-  universe nir
+  universe sjsir nir               # each of the two, with nothing of its own
 ```
+
+A `universe` line may name several universes, and is then what would be written for each of
+them. A universe is named by one line of a module, and no more.
 
 A module which names universes may not need, in one of them, a module which names universes and
 not that one; `fury check` reports it.

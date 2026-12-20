@@ -295,10 +295,13 @@ record Axis
 # block says is so in that one alone, whether it adds (`source`, `include`, `require`) or
 # takes away (`omit`, `exclude`, `obviate`). A module which names no universe is built for
 # whichever it is asked for (`fury build --universe`), which is `jvm` where none is.
+#
+# A block may name several universes (`universe sjsir nir`), and is then what would be
+# written for each of them: a universe is still named by one block of a module, and no more.
 record Universe
-  description  A realm-section overlay (§9.3); the name is a universe realm
+  description  A realm-section overlay (§9.3); each name is a universe realm
 
-  field name Identifier
+  field name Identifier repeatable
   field ephemeral Flag optional
   field source Source optional repeatable
   field omit Glob optional repeatable

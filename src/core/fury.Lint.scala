@@ -448,22 +448,36 @@ object Lint:
 
         val unfit = needed.bind: reference =>
           local(scope, reference, project.id).lay(List[Finding]()): need =>
-            if need.builds(universe.name) then Nil else List:
-              val message =
-                t"$here: universe ${universe.name}: it needs $reference, which is not for ${universe.name}"
+            universe.name.bind: name =>
+              if need.builds(name) then Nil else List:
+                val message =
+                  t"$here: universe $name: it needs $reference, which is not for $name"
 
-              refuse(code(8, 25), block, message)
+                refuse(code(8, 25), block, message)
 
-        val unknown =
-          if Builtins.universes.has(universe.name) then Nil else List:
-            val message = t"$here: universe ${universe.name}: the registry has no such universe"
+        val unknown = universe.name.bind: name =>
+          if Builtins.universes.has(name) then Nil else List:
+            val message = t"$here: universe $name: the registry has no such universe"
             refuse(code(8, 1), block, message)
 
-        val there = t"$here: universe ${universe.name}"
+        val there = t"$here: universe ${universe.name.join(t" ")}"
 
         val axes = (universe.integration, universe.option)
 
         unknown + unfit + overlay(scope, there, block, usable, universe.tool, universe.presume, axes)
+
+      // A universe is named by one block, and once in it: each name after the first of those
+      // which are the same, at the line of the block which names it again.
+      val again: List[Finding] =
+        module.universe.indexed.bind { (universe, index) => universe.name.map((_, index)) }
+        . group(_(0)).values.bind:
+            case _ :: again =>
+              again.map: (name, index) =>
+                val message = t"$here: universe $name is declared twice"
+                refuse(code(8, 20), line / (t"universe", index), message)
+
+            case _ =>
+              Nil
 
       val assemble = module.assemble.lay(Nil): assembly =>
         if resolve(scope, assembly.module, project.id).present then Nil else List:
@@ -522,7 +536,7 @@ object Lint:
         hosts +
         axes(scope, here, line, usable, (module.integration, module.option)) +
         universes +
-        duplicates(module.universe.map(_.name), line, t"universe", code(8, 20), t"$here: ")
+        again
 
     undeclared(scope, shared, at, place / t"use", t"use", code(7, 2)) +
       unsettled +

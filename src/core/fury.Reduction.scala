@@ -94,10 +94,10 @@ object Reduction:
         project.module.each { module => modules(Plan.Step(project.id, module.name)) = module }
 
     val universes: List[Text] =
-      (jvm :: build.project.bind(_.module).bind(_.universe).map(_.name)).to[Set].to[List]
+      (jvm :: build.project.bind(_.module).bind(_.universe).bind(_.name)).to[Set].to[List]
 
     def named(module: Model.Module, universe: Text): Optional[Model.Universe] =
-      module.universe.seek(_.name == universe)
+      module.within(universe)
 
     def builds(module: Model.Module, universe: Text): Boolean = module.builds(universe)
 
@@ -219,11 +219,16 @@ object Reduction:
               requirement: Boolean )
           :   Unit =
 
+            // A block which names several universes says the same of each, so a line of it need
+            // not be written only if it need not be in any of them.
             written.indexed.each: (dependency, index) =>
               need(dependency.module).let: need =>
-                if reach.available(need, universe.name) &&
-                    reach.covered(need, providers(universe.name, requirement), universe.name)
-                then
+                val excess: Boolean =
+                  !universe.name.nil && universe.name.all: name =>
+                    reach.available(need, name) &&
+                      reach.covered(need, providers(name, requirement), name)
+
+                if excess then
                   excesses.add:
                     Excess
                       ( projectIndex.n0, moduleIndex.n0, position, keyword, index.n0, step,

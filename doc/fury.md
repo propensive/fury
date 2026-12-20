@@ -188,7 +188,8 @@ Tools reach Fury by one path, whether built in, LIRA-distributed, or Fever itsel
 
 No universe is privileged. A module names the universes it is built for, `jvm` among them
 where it is one; its body is what is so in all of them, and each `universe` block what is so
-in that one alone. A module which names none is built for whichever universe a build is
+in that one alone. A block may name several (`universe sjsir nir`), and is then what would be
+written for each; a universe is named by one block of a module. A module which names none is built for whichever universe a build is
 for, which is `jvm` unless `fury build --universe` names another, so that a build file
 whose author does not care about backends need not mention them.
 

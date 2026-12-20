@@ -152,8 +152,9 @@ object Model:
     // A module which names no universe is for whichever it is asked for, which is the JVM
     // where none is; one which names any is for those it names, and no other. What it says
     // itself is so in each of them, and what a universe says is so in that one alone.
-    def builds(name: Text): Boolean = universe.nil || universe.exists(_.name == name)
-    def within(name: Text): Optional[Universe] = universe.seek(_.name == name)
+    // A block may name several universes, and each is named by one block at most.
+    def builds(name: Text): Boolean = universe.nil || universe.exists(_.name.has(name))
+    def within(name: Text): Optional[Universe] = universe.seek(_.name.has(name))
 
     // The toolchains the module is built with: its own, or else its project's.
     def used(project: Project): List[Text] = use.or(project.use).lay(List[Text]())(_.toolchain)
@@ -201,7 +202,7 @@ object Model:
       option:      List[Axis]         = Nil )
 
   case class Universe
-    ( name:        Text,
+    ( name:        List[Text],
       ephemeral:   Boolean            = false,
       source:      List[Source]       = Nil,
       omit:        List[Text]         = Nil,
