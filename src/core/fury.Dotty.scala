@@ -94,6 +94,9 @@ object Dotty:
 
   case class Run(result: Compiler.Result, notices: List[Compiler.Notice], millis: Long)
 
+  // The stack of the thread a compiler runs on.
+  private val stack: Memory = 64.mib
+
   // One run of the Java compiler, which is that of the JDK Fury runs on: `sources`, each the
   // text of the file it is named for, compiled against `classpath` into `directory`. It says
   // of a notice where in a file it is, and not which file, so the file is known only where
@@ -154,20 +157,27 @@ object Dotty:
     def located(notice: Compiler.Notice): Compiler.Notice =
       paths.at(notice.file).let { path => notice.copy(file = path) }.or(notice)
 
+    // The compiler recurses as deeply as the code it is given is nested, which for some sources
+    // is deeper than an ordinary thread's stack; and a compiler whose stack is exhausted ends
+    // without saying that it has, so the run would never be seen to end. Its thread, which
+    // Anthology starts under the monitor it is given, is therefore one with a deep stack.
+    given Threading = threads.stackThreads(stack)
+
     safely:
-      val process = scalac(LocalClasspath(classpath.map(entry(_))*))(sources, directory)
+      supervise:
+        val process = scalac(LocalClasspath(classpath.map(entry(_))*))(sources, directory)
 
-      // Each change in how far the compiler has got is passed on as it comes. The feed ends
-      // when the run does.
-      val watcher: Task[Unit] =
-        scala.caps.unsafe.unsafeAssumePure:
-          async:
-            process.updates.records.each:
-              case Compiler.Process.Update.Progressed(update) => progress(update)
-              case _                                          => ()
+        // Each change in how far the compiler has got is passed on as it comes. The feed ends
+        // when the run does.
+        val watcher: Task[Unit] =
+          scala.caps.unsafe.unsafeAssumePure:
+            async:
+              process.updates.records.each:
+                case Compiler.Process.Update.Progressed(update) => progress(update)
+                case _                                          => ()
 
-      val result = process.complete()
-      safely(watcher.await())
-      Run(result, process.notices.map(located(_)), elapsed)
+        val result = process.complete()
+        safely(watcher.await())
+        Run(result, process.notices.map(located(_)), elapsed)
 
     . or(refused)
