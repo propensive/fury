@@ -46,7 +46,9 @@ object FuryBolts:
   //
   // Errors 15 to 18 are of a build which cannot be planned (`Plan.Fault`, `Building`): the
   // module to build is not in the build file, a step needs one which is not, the steps need
-  // each other in a circle, and no module was named.
+  // each other in a circle, and no module was named. Errors 21 to 23 are of the universe a
+  // build is for: a step is not for it, it is not one the registry has, and nothing builds
+  // it yet.
   final val core     = 33
   final val launcher = 34
 

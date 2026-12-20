@@ -186,6 +186,12 @@ Tools reach Fury by one path, whether built in, LIRA-distributed, or Fever itsel
 7. **Bootstrap** — a tool built in the same build adds tool-provider steps to the DAG; the
    self-hosting case resolves by stage0 from the prebuilt release (builds.md §11).
 
+No universe is privileged. A module names the universes it is built for, `jvm` among them
+where it is one; its body is what is so in all of them, and each `universe` block what is so
+in that one alone. A module which names none is built for whichever universe a build is
+for, which is `jvm` unless `fury build --universe` names another, so that a build file
+whose author does not care about backends need not mention them.
+
 Toolchains are a flat set, each with a name of its own, so that they may be declared in
 any order and, in time, in more than one file. A toolchain may `extend` others, and is then
 a delta over them: it has what they have, and what it says itself stands over what they

@@ -34,7 +34,7 @@ package fury
 
 import soundness.*
 
-// What building one step takes, as the build file says it, for the `jvm` universe: the sources
+// What building one step takes, as the build file says it, for one universe: the sources
 // to compile and the resources to copy, the options its compiler is given, the steps whose
 // output it is compiled against, what it takes from beyond the build, and the compiler plugins
 // which are steps of the build themselves.
@@ -52,7 +52,7 @@ import soundness.*
 //
 // A module's toolchain is a chain of deltas (fury.md §5): the toolchains it uses and all they
 // extend, each after every one it extends (`Inheritance`), then the module's own `tool`
-// blocks, then those of its `universe jvm`. Each may set a flag or unset one, and give a
+// blocks, then those of the universe it is built for. Each may set a flag or unset one, and give a
 // setting a value; a flag's last word stands, as does a setting's, unless the setting is one
 // which takes every value it is given.
 //
@@ -74,7 +74,6 @@ case class Recipe
 
 object Recipe:
   private val compiler: Text = t"scalac"
-  private val universe: Text = t"jvm"
 
   // Each of some texts once, where it first is.
   private def once(texts: List[Text]): List[Text] =
@@ -144,9 +143,9 @@ object Recipe:
 
         values.bind(argument(descriptor.option, _))
 
-  // The constituents of the `jvm` edge, by name, in the order they were first named: a later
+  // The constituents of the universe's edge, by name, in the order they were first named: a later
   // delta's word about one replaces an earlier's.
-  private def components(deltas: List[Model.Tool]): List[Model.Component] =
+  private def components(deltas: List[Model.Tool], universe: Text): List[Model.Component] =
     val named: List[Model.Component] =
       deltas.bind(_.edge.filter(_.name == universe).bind(_.component))
 
@@ -158,7 +157,7 @@ object Recipe:
   private def scala(glob: Text): Boolean = glob.ends(t".scala")
   private def java(glob: Text): Boolean = glob.ends(t".java")
 
-  def apply(build: Model.Build): Map[Plan.Step, Recipe] =
+  def apply(build: Model.Build, universe: Text = Plan.jvm): Map[Plan.Step, Recipe] =
     val toolchains: Map[Text, Model.Toolchain] = Inheritance.declared(build)
     val descriptor: Optional[Builtins.Tool] = Builtins.tools.at(compiler)
 
@@ -166,30 +165,31 @@ object Recipe:
       build.project.each: project =>
         project.module.each: module =>
           val step = Plan.Step(project.id, module.name)
-          val jvm: Optional[Model.Universe] = module.universe.seek(_.name == universe)
-          val omitted: Set[Text] = jvm.lay(List[Text]())(_.omit).to[Set]
-          val excluded: Set[Text] = jvm.lay(List[Text]())(_.exclude).to[Set]
+          val own: Optional[Model.Universe] = module.within(universe)
+          val omitted: Set[Text] = own.lay(List[Text]())(_.omit).to[Set]
+          val excluded: Set[Text] = own.lay(List[Text]())(_.exclude).to[Set]
+          val obviated: Set[Text] = own.lay(List[Text]())(_.obviate).to[Set]
 
           val written: List[Model.Source] =
-            (module.source + jvm.lay(List[Model.Source]())(_.source)).filter: source =>
-              !omitted.has(source.glob)
+            module.source.filter { source => !omitted.has(source.glob) } +
+              own.lay(List[Model.Source]())(_.source)
 
           val included: List[Model.Dependency] =
-            (module.include + jvm.lay(List[Model.Dependency]())(_.include)).filter: include =>
-              !excluded.has(include.module)
+            module.include.filter { include => !excluded.has(include.module) } +
+              own.lay(List[Model.Dependency]())(_.include)
 
           // A requirement is no part of what the step puts before others, whether it is a
           // step of the build or is from beyond it.
           val required: List[Model.Dependency] =
-            (module.require + jvm.lay(List[Model.Dependency]())(_.require)).filter: require =>
-              !excluded.has(require.module)
+            module.require.filter { require => !obviated.has(require.module) } +
+              own.lay(List[Model.Dependency]())(_.require)
 
           val deltas: List[Model.Tool] =
             ( Inheritance.deltas(toolchains, module.used(project)) + module.tool +
-                jvm.lay(List[Model.Tool]())(_.tool) )
+                own.lay(List[Model.Tool]())(_.tool) )
             . filter(_.name == compiler)
 
-          val constituents: List[Model.Component] = components(deltas)
+          val constituents: List[Model.Component] = components(deltas, universe)
 
           val options: List[Text] = descriptor.lay(List[Text]()): descriptor =>
             val edges: List[Model.Setting] =

@@ -194,7 +194,7 @@ object Construction:
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | BuildFailed.type =
 
-    val recipes: Map[Plan.Step, Recipe] = Recipe(build)
+    val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe)
     val order: List[Plan.Step] = plan.steps.linearized
     val store: Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
     val home: Text = t"$store/${Digests.of(root)}"

@@ -290,7 +290,7 @@ project example # a project with the id "example"
         tool scalac
           set instrument coverage
 
-    universe jvm   # pure opt-in: the root section already is the jvm view
+    universe jvm   # named as each universe the module is for is: none is the default of the others
 
     universe sjsir
       source src/core/js/*.scala   # additive, like every list keyword; `omit` removes

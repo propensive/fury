@@ -290,6 +290,11 @@ record Axis
   field ephemeral Flag optional
   field case Case optional repeatable
 
+# A module is built for the universes it names, and no universe is the one the others are
+# measured against: what the module says itself is so in each of them, and what a `universe`
+# block says is so in that one alone, whether it adds (`source`, `include`, `require`) or
+# takes away (`omit`, `exclude`, `obviate`). A module which names no universe is built for
+# whichever it is asked for (`fury build --universe`), which is `jvm` where none is.
 record Universe
   description  A realm-section overlay (§9.3); the name is a universe realm
 

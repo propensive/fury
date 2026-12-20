@@ -43,10 +43,15 @@ object NoPlan extends Status(4, t"the build has no plan")
 // show the plan as a lane diagram, each step beneath the steps it needs, and carry it out
 // (`Construction`), showing what each step's compiler says.
 //
+// A build is for one universe: the JVM, or the one `--universe` names (`--universe=sjsir`, or
+// `--universe sjsir`). A module which names no universe is built for whichever that is, and
+// one which names any only for those it names.
+//
 // The module is named as `<project>/<module>`, and the modules of the build file at or above
 // the working directory are what tab-completion offers for it.
 object Building:
-  type Outcome = Exit | NoBuildFile.type | CheckFailed.type | NoPlan.type | BuildFailed.type
+  type Outcome =
+    Exit | NoBuildFile.type | CheckFailed.type | NoPlan.type | BuildFailed.type | Unfinished.type
 
   // The modules of the build file, as suggestions for the argument which names one: each with
   // its description, or its project's name.
@@ -61,15 +66,38 @@ object Building:
 
       summon[Cli].suggest(argument, modules, t"", t"")
 
-  def run(directory: Text, target: Optional[Text], width: Int)
+  // The universe some words of a command line ask for, as `--universe=<name>` or as
+  // `--universe <name>`, with the words which are left; the JVM where they ask for none.
+  def universe(words: List[Text]): (List[Text], Text) =
+    val flag: Text = t"--universe"
+    var universe: Text = Plan.jvm
+    var awaited: Boolean = false
+
+    val operands: List[Text] = List.build: operands =>
+      words.each: word =>
+        if awaited then
+          universe = word
+          awaited = false
+        else if word == flag then awaited = true
+        else if word.starts(t"$flag=") then universe = word.skip(flag.length + 1)
+        else operands.add(word)
+
+    (operands, universe)
+
+  def run(directory: Text, target: Optional[Text], universe: Text, width: Int)
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
       reading.build.lay[Outcome](Check.failed(reading, width)): build =>
         if !Check.report(reading, width) then CheckFailed else
-          target.lay[Outcome](unnamed(build)): target =>
-            Plan(build, target) match
+          if !Builtins.universes.has(universe) then
+            val label: Text = FuryBolts(FuryBolts.core, 22).label
+            val known: Text = Builtins.universes.to[List].join(t", ")
+            Out.println(t"fury: $label there is no universe $universe: the registry has $known")
+            NoPlan
+          else target.lay[Outcome](unnamed(build)): target =>
+            Plan(build, target, universe) match
               case fault: Plan.Fault =>
                 Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
                 NoPlan
@@ -77,8 +105,15 @@ object Building:
               case plan: Plan.Planned =>
                 show(plan, width)
                 Out.println(t"")
-                val root: Text = reading.file.parent.let(_.encode).or(t"/")
-                Construction.run(build, plan, root, width)
+
+                // The plan is that of any universe, and the building only of the JVM's yet.
+                if universe != Plan.jvm then
+                  val label: Text = FuryBolts(FuryBolts.core, 23).label
+                  Out.println(t"fury: $label this is the plan for $universe, which nothing builds yet")
+                  Unfinished
+                else
+                  val root: Text = reading.file.parent.let(_.encode).or(t"/")
+                  Construction.run(build, plan, root, width)
 
   // No module was named (↯/f.33.18): the commands of the build file say what its author means
   // to be built, so they are listed.

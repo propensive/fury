@@ -153,10 +153,12 @@ project plays
   # Every play is written in words
   module words
     source src/words
+    universe jvm
     universe sjsir
 
   module verse
     include words  # verse is made of words
+    universe jvm
     universe sjsir
 
   module scene
@@ -165,12 +167,14 @@ project plays
     include words   # which verse has already
 
     require words
+    universe jvm
     universe sjsir
 
   # An act is last
   module act
     require scene
     include words
+    universe jvm
     universe sjsir
       # as it is played
       include verse
@@ -185,22 +189,26 @@ project plays
   # Every play is written in words
   module words
     source src/words
+    universe jvm
     universe sjsir
 
   module verse
     include words  # verse is made of words
+    universe jvm
     universe sjsir
 
   module scene
     # A scene is spoken in verse
     include verse
 
+    universe jvm
     universe sjsir
 
   # An act is last
   module act
     require scene
     include words
+    universe jvm
     universe sjsir
       # as it is played
       include scene
@@ -286,6 +294,7 @@ project plays
     t"    source src/core/*.scala",
     t"    generate entities",
     t"    presume command git",
+    t"    universe jvm",
     t"    universe sjsir",
     t"    universe nir",
     t"",
@@ -378,6 +387,28 @@ project plays
   private def flattened(passage: Text, replacement: Text): Text =
     if !flat.contains(passage) then abort(SchemaError(SchemaError.Reason.Absent(passage)))
     flat.sub(passage, replacement)
+
+  // Modules which are for different universes: one which names none, one which names two and
+  // has more for the JVM, and one which is for the JVM alone.
+  private val platforms: Text = List(
+    t"tel 1.0",
+    t"",
+    t"project plays",
+    t"  module hamlet",
+    t"    source src/hamlet/*.scala",
+    t"",
+    t"  module macbeth",
+    t"    source src/macbeth/*.scala",
+    t"    include hamlet",
+    t"    universe jvm",
+    t"      source src/macbeth-jvm/*.scala",
+    t"      include othello",
+    t"    universe sjsir",
+    t"",
+    t"  module othello",
+    t"    source src/othello/*.scala",
+    t"    universe jvm",
+    t"").join(t"\n")
 
   // A toolchain reference may not be capitalized.
   private val misapplied: Text = List(
@@ -630,7 +661,7 @@ project plays
       . assert:
           _ == List:
             ( pyrocosm.Tone.Failure,
-              t"build.tel:69:7",
+              t"build.tel:70:7",
               t"project example: module test: tool scalac: set cc-newer: scalac has no such flag",
               List((6, 18)) )
 
@@ -641,7 +672,7 @@ project plays
         (flag, setting, edge)
 
       . assert:
-          _ == ( List((t"↯/f.35.6.4", t"build.tel:69:7")),
+          _ == ( List((t"↯/f.35.6.4", t"build.tel:70:7")),
                  List((t"↯/f.35.6.6", t"build.tel:17:5")),
                  List((t"↯/f.35.6.8", t"build.tel:19:5")) )
 
@@ -670,7 +701,7 @@ project plays
 
       . assert:
           _ == ( List((t"↯/f.35.6.12", t"build.tel:17:5")),
-                 List((t"↯/f.35.6.13", t"build.tel:69:7")) )
+                 List((t"↯/f.35.6.13", t"build.tel:70:7")) )
 
       test(m"a constituent built from a module the build does not have is an error"):
         found(changed(t"        module example/plugin", t"        module example/plugins"))
@@ -684,7 +715,7 @@ project plays
 
       . assert:
           _ == ( List(t"↯/f.35.7.2", t"↯/f.35.8.18", t"↯/f.35.6.10"),
-                 List((t"↯/f.35.8.14", t"build.tel:58:5")) )
+                 List((t"↯/f.35.8.14", t"build.tel:59:5")) )
 
       test(m"toolchains which change different things of one they extend lint clean"):
         found(flat)
@@ -738,7 +769,13 @@ project plays
         (found(hosted), found(unhosted), tones(unhosted))
 
       . assert:
-          _ == (Nil, List((t"↯/f.35.8.24", t"build.tel:67:5")), List(pyrocosm.Tone.Warning))
+          _ == (Nil, List((t"↯/f.35.8.24", t"build.tel:68:5")), List(pyrocosm.Tone.Warning))
+
+      test(m"a module may not need, in a universe, a module which is not for that universe"):
+        val source = platforms.sub(t"    include hamlet\n", t"    include hamlet\n    include othello\n")
+        (found(platforms), found(source))
+
+      . assert(_ == (Nil, List((t"↯/f.35.8.25", t"build.tel:14:5"))))
 
       test(m"a universe, an application type or a presumption kind the registry lacks is an error"):
         val universe = found(changed(t"    universe nir", t"    universe llvm"))
@@ -748,9 +785,9 @@ project plays
         (universe, family, bare, kind)
 
       . assert:
-          _ == ( List((t"↯/f.35.8.1", t"build.tel:42:5")),
-                 List((t"↯/f.35.8.16", t"build.tel:47:5")),
-                 List((t"↯/f.35.8.16", t"build.tel:49:5")),
+          _ == ( List((t"↯/f.35.8.1", t"build.tel:43:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:48:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:50:5")),
                  List((t"↯/f.35.8.19", t"build.tel:40:5")) )
 
       test(m"a generator must be a tool of a toolchain its module uses"):
@@ -788,7 +825,7 @@ project plays
       test(m"a module which assembles one the build does not have is an error"):
         found(changed(t"    assemble app", t"    assemble apps"))
 
-      . assert(_ == List((t"↯/f.35.8.15", t"build.tel:61:5")))
+      . assert(_ == List((t"↯/f.35.8.15", t"build.tel:62:5")))
 
       test(m"an extraction into a source glob is a feedback loop"):
         Lint(decoded(feedback.read[Tel])).filter(_.error).map(_.message)
@@ -870,6 +907,31 @@ project plays
 
       . assert(_ == (List(t"example/app"), 2, true))
 
+      def planned(module: Text, universe: Text): List[Text] =
+        Plan(decoded(platforms.read[Tel]), t"plays/$module", universe) match
+          case plan: Plan.Planned => plan.steps.linearized.map(_.module)
+          case fault: Plan.Fault  => List(fault.bolt.text)
+
+      test(m"a module's steps are those of the universe the build is for"):
+        (planned(t"macbeth", t"jvm").to[Set], planned(t"macbeth", t"sjsir"))
+
+      . assert(_ == (Set(t"hamlet", t"othello", t"macbeth"), List(t"hamlet", t"macbeth")))
+
+      test(m"a module which names no universe is planned for any, and one which names some is not"):
+        (planned(t"hamlet", t"nir"), planned(t"othello", t"sjsir"), planned(t"macbeth", t"nir"))
+
+      . assert(_ == (List(t"hamlet"), List(t"↯/f.33.21"), List(t"↯/f.33.21")))
+
+      test(m"the universe a command line asks for is read with or without an equals sign"):
+        ( Building.universe(List(t"plays/hamlet", t"--universe=sjsir")),
+          Building.universe(List(t"--universe", t"nir", t"plays/hamlet")),
+          Building.universe(List(t"plays/hamlet")) )
+
+      . assert:
+          _ == ( (List(t"plays/hamlet"), t"sjsir"),
+                 (List(t"plays/hamlet"), t"nir"),
+                 (List(t"plays/hamlet"), t"jvm") )
+
     suite(m"The recipe"):
       def recipe(module: Text): Optional[Recipe] =
         Recipe(decoded(broad.read[Tel])).at(Plan.Step(t"example", module))
@@ -925,6 +987,17 @@ project plays
           recipe.hosted + recipe.supplied.map(_.module) + recipe.requires.map(_.reference)
 
       . assert(_ == List(t"java.base", t"example.com/extras"))
+
+      test(m"a step has what its module says, and what the universe it is built for adds"):
+        def recipe(universe: Text): List[Text] =
+          Recipe(decoded(platforms.read[Tel]), universe).at(Plan.Step(t"plays", t"macbeth"))
+          . lay(List(t"absent")) { recipe => recipe.sources + recipe.includes.map(_.module) }
+
+        (recipe(t"jvm"), recipe(t"sjsir"))
+
+      . assert:
+          _ == ( List(t"src/macbeth/*.scala", t"src/macbeth-jvm/*.scala", t"hamlet", t"othello"),
+                 List(t"src/macbeth/*.scala", t"hamlet") )
 
       test(m"a constituent which is a module of the build is a plugin of the step"):
         recipe(t"app").lay(List[Text]()): recipe =>

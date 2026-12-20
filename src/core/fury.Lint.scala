@@ -46,6 +46,8 @@ import soundness.*
 //    argument a `run` line refers to, the module a module assembles or a constituent is built
 //    from, and the tool a `generate` line names.
 //  - What is declared twice where it may be once, and an `unset` with nothing to take away.
+//  - A module which, in a universe it names, needs a module which names universes and not
+//    that one.
 //  - A requirement of the host (`require java.base`) where no `host` line says which release
 //    of the host is meant, which is a warning.
 //  - What toolchains leave undecided: one which extends itself, and two which say different
@@ -437,6 +439,21 @@ object Lint:
       val universes = module.universe.indexed.bind: (universe, index) =>
         val block = line / (t"universe", index)
 
+        // What the module is compiled against in this universe must be for it too.
+        val needed: List[Text] =
+          module.include.map(_.module).filter(!universe.exclude.has(_)) +
+            universe.include.map(_.module) +
+            module.require.map(_.module).filter(!universe.obviate.has(_)) +
+            universe.require.map(_.module)
+
+        val unfit = needed.bind: reference =>
+          local(scope, reference, project.id).lay(List[Finding]()): need =>
+            if need.builds(universe.name) then Nil else List:
+              val message =
+                t"$here: universe ${universe.name}: it needs $reference, which is not for ${universe.name}"
+
+              refuse(code(8, 25), block, message)
+
         val unknown =
           if Builtins.universes.has(universe.name) then Nil else List:
             val message = t"$here: universe ${universe.name}: the registry has no such universe"
@@ -446,7 +463,7 @@ object Lint:
 
         val axes = (universe.integration, universe.option)
 
-        unknown + overlay(scope, there, block, usable, universe.tool, universe.presume, axes)
+        unknown + unfit + overlay(scope, there, block, usable, universe.tool, universe.presume, axes)
 
       val assemble = module.assemble.lay(Nil): assembly =>
         if resolve(scope, assembly.module, project.id).present then Nil else List:

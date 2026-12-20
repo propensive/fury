@@ -53,11 +53,11 @@ object EditFailed extends Status(8, t"the build file could not be rewritten")
 // away: an inclusion which is reached only through a requirement stays, because a requirement
 // is not passed on to whatever includes the module, and the inclusion is.
 //
-// A module is built for the JVM and for each universe it names, and what it needs may differ
-// between them: a universe has dependencies of its own, and takes others away (`exclude`,
+// A module is built for each universe it names, or for whichever is asked for if it names
+// none, and what it needs may differ between them: a universe has dependencies of its own, and takes others away (`exclude`,
 // `obviate`). A dependency written for the whole module is taken away only if it says nothing
 // in every universe it is for, and one written for a universe if it says nothing there. A
-// module which does not name a universe reaches nothing in it. What is from beyond the build
+// module which names universes reaches nothing in one it does not name. What is from beyond the build
 // is never taken away, since nothing here knows what it reaches.
 //
 // The file is not written out anew: each line is deleted from the document as it was read,
@@ -99,8 +99,7 @@ object Reduction:
     def named(module: Model.Module, universe: Text): Optional[Model.Universe] =
       module.universe.seek(_.name == universe)
 
-    def builds(module: Model.Module, universe: Text): Boolean =
-      universe == jvm || named(module, universe).present
+    def builds(module: Model.Module, universe: Text): Boolean = module.builds(universe)
 
     def available(step: Plan.Step, universe: Text): Boolean =
       modules.at(step).lay(false)(builds(_, universe))

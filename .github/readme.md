@@ -323,6 +323,23 @@ are those of the toolchains it uses and of all they extend, then of its own `too
 flag and setting as the compiler's option, and each constituent which is a module of the build as
 a compiler plugin.
 
+A module is built for the universes it names with `universe` lines, and for no other: what it
+says itself is so in each of them, and what a `universe` block says is so in that one alone, so
+that no universe is the default the others are written against. A module which names none is
+built for whichever is asked for, which is the JVM unless `--universe` says another:
+
+```
+module core
+  source src/core/*.scala          # for every universe below
+  universe jvm
+    source src/core-jvm/*.scala    # for the JVM alone
+  universe sjsir
+  universe nir
+```
+
+A module which names universes may not need, in one of them, a module which names universes and
+not that one; `fury check` reports it.
+
 A requirement may be of the host the code runs on: `require java.base` names a module of the
 Java platform, by one name with a dot in it and no domain before it. The host provides it, so
 it is neither built nor resolved; a `host` line (`host openjdk.org jdk-25`) says which release of
@@ -366,6 +383,8 @@ from `base` alone.
 This is a first build, and a plain one:
 
 - Only the `jvm` universe is built, and only Scala sources; a `form resource` source is copied.
+  `fury build <module> --universe=sjsir` plans the build for another universe, and shows the
+  plan, but carries nothing out.
 - The compiler is the one Fury was built with, whatever version the build file names. Anthology
   drives it (`Scalac`), inside Fury, in a classloader of its own, so that a macro or a compiler
   plugin a step compiles is the one a later step uses. Fever is to do this work, and does not

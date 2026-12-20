@@ -54,6 +54,9 @@ import soundness.*
 // file may say anything; the plan for one module is what that module reaches in it, which must
 // be a `Dag`.
 object Plan:
+  // The universe a build is for where none is asked for.
+  val jvm: Text = t"jvm"
+
   case class Step(project: Text, module: Text) derives Discernible:
     def reference: Text = t"$project/$module"
 
@@ -64,6 +67,7 @@ object Plan:
     case Unknown(reference: Text)            extends Fault(15)
     case Absent(step: Step, needed: Step)    extends Fault(16)
     case Circular(steps: List[Step])         extends Fault(17)
+    case Unfit(step: Step, universe: Text)   extends Fault(21)
 
     def bolt: fulminate.Bolt = FuryBolts(FuryBolts.core, number)
 
@@ -73,6 +77,9 @@ object Plan:
 
       case Absent(step, needed) =>
         t"${step.reference} needs ${needed.reference}, which is not a module of this build"
+
+      case Unfit(step, universe) =>
+        t"${step.reference} is not for $universe: it names the universes it is for, and not that one"
 
       case Circular(steps) =>
         t"these modules need each other: ${steps.map(_.reference).join(t" → ")}"
@@ -100,7 +107,7 @@ object Plan:
 
   // The whole build: each module of the build file, with each step it needs. A step which is
   // needed and is no module of the build file has no entry of its own.
-  private def needs(build: Model.Build): Map[Step, Set[Step]] =
+  private def needs(build: Model.Build, universe: Text): Map[Step, Set[Step]] =
     val toolchains: Map[Text, Model.Toolchain] = Inheritance.declared(build)
 
     Map.build: needs =>
@@ -109,33 +116,49 @@ object Plan:
           val step = Step(project.id, module.name)
 
           // What the step needs, as it is written: each a reference from the step's project.
+          val own: Optional[Model.Universe] = module.within(universe)
+          val excluded: List[Text] = own.lay(List[Text]())(_.exclude)
+          val obviated: List[Text] = own.lay(List[Text]())(_.obviate)
+
           val written: List[Text] = List.build: written =>
-            module.include.each { include => written.add(include.module) }
-            module.universe.each(_.include.each { include => written.add(include.module) })
-            module.require.each { require => written.add(require.module) }
-            module.universe.each(_.require.each { require => written.add(require.module) })
+            module.include.each: include =>
+              if !excluded.has(include.module) then written.add(include.module)
+
+            module.require.each: require =>
+              if !obviated.has(require.module) then written.add(require.module)
+
+            own.let: own =>
+              own.include.each { include => written.add(include.module) }
+              own.require.each { require => written.add(require.module) }
+              provided(own.tool, written)
+
             module.assemble.let { assembly => written.add(assembly.module) }
             provided(Inheritance.deltas(toolchains, module.used(project)), written)
             provided(module.tool, written)
-            module.universe.each { universe => provided(universe.tool, written) }
 
           needs(step) = Set.build: needed =>
             written.each: reference =>
               local(reference, project.id).let { need => if need != step then needed.add(need) }
 
 
-  def graph(build: Model.Build): Digraph[Step] = Digraph(needs(build))
+  def graph(build: Model.Build, universe: Text = jvm): Digraph[Step] =
+    Digraph(needs(build, universe))
 
   // A plan has the steps which were asked for, and every step any of them needs.
-  case class Planned(targets: List[Step], steps: Dag[Step]):
+  case class Planned(targets: List[Step], steps: Dag[Step], universe: Text = jvm):
     def label: Text = targets.map(_.reference).join(t", ")
 
   // The plan to build the module `reference` names: the steps it reaches, itself among them.
-  def apply(build: Model.Build, reference: Text): Planned | Fault = of(build, List(reference))
+  def apply(build: Model.Build, reference: Text, universe: Text = jvm): Planned | Fault =
+    of(build, List(reference), universe)
 
   // The plan to build each module some references name: the steps they reach between them.
-  def of(build: Model.Build, references: List[Text]): Planned | Fault =
-    val needs: Map[Step, Set[Step]] = this.needs(build)
+  def of(build: Model.Build, references: List[Text], universe: Text = jvm): Planned | Fault =
+    val needs: Map[Step, Set[Step]] = this.needs(build, universe)
+
+    val modules: Map[Step, Model.Module] = Map.build: modules =>
+      build.project.each: project =>
+        project.module.each { module => modules(Step(project.id, module.name)) = module }
 
     val unknown: Optional[Fault] =
       references.seek { reference => !local(reference, t"").lay(false)(needs.defines(_)) }
@@ -160,8 +183,14 @@ object Plan:
         . seek { (step, needed) => !needs.defines(needed) }
         . let { (step, needed) => Fault.Absent(step, needed) }
 
-      absent.or:
+      // A step which names the universes it is for, and not the one the build is for
+      val unfit: Optional[Fault] =
+        (targets + reached.to[List].map(_(0)))
+        . seek { step => modules.at(step).lay(false)(!_.builds(universe)) }
+        . let(Fault.Unfit(_, universe))
+
+      absent.or(unfit).or:
         val graph: Digraph[Step] = Digraph(reached)
 
         graph.cycle.let(Fault.Circular(_)).or:
-          safely(graph.acyclic).let(Planned(targets, _)).or(Fault.Circular(Nil))
+          safely(graph.acyclic).let(Planned(targets, _, universe)).or(Fault.Circular(Nil))
