@@ -86,6 +86,11 @@ object Plan:
       case owner :: name :: Nil => if owner.contains(t".") then Unset else Step(owner, name)
       case _                    => Unset
 
+  // Whether a reference is to a host contract (hosts.md §3): a module of the platform the code
+  // runs on, as `java.base` is, which is one name with a dot in it and no domain before it.
+  // Nothing fetches it or builds it: whatever hosts the code provides it.
+  def hosted(reference: Text): Boolean = !reference.contains(t"/") && reference.contains(t".")
+
   // The modules of the build which each of some tools, and each of its constituents, is built
   // from, added to `modules`.
   private def provided(tools: List[Model.Tool], modules: List.Builder[Text]^): Unit =

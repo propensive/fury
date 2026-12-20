@@ -323,6 +323,11 @@ are those of the toolchains it uses and of all they extend, then of its own `too
 flag and setting as the compiler's option, and each constituent which is a module of the build as
 a compiler plugin.
 
+A requirement may be of the host the code runs on: `require java.base` names a module of the
+Java platform, by one name with a dot in it and no domain before it. The host provides it, so
+it is neither built nor resolved; a `host` line (`host openjdk.org jdk-25`) says which release of
+the host is meant, and `fury check` warns of such a requirement where none does.
+
 Toolchains are a flat set, each with a name. One may `extend` others, and is then a delta over
 them: it has what they have, and what it says itself stands over what they say. A project or a
 module says which it is built with by `use`, which takes one name or several; a module's `use`

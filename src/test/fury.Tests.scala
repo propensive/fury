@@ -731,6 +731,15 @@ project plays
             t"toolchain both: tool scalac: setting max-inlines is 64 in deep and 16 in " +
               t"shallow, and nothing here says which it is to be"
 
+      test(m"a requirement of the host with no host to say which release is a warning"):
+        val required = t"    include core\n    require java.base\n    tool scalac"
+        val hosted = changed(t"    include core\n    tool scalac", required)
+        val unhosted = hosted.sub(t"  host adoptium.net jdk-25\n", t"")
+        (found(hosted), found(unhosted), tones(unhosted))
+
+      . assert:
+          _ == (Nil, List((t"↯/f.35.8.24", t"build.tel:67:5")), List(pyrocosm.Tone.Warning))
+
       test(m"a universe, an application type or a presumption kind the registry lacks is an error"):
         val universe = found(changed(t"    universe nir", t"    universe llvm"))
         val family = found(changed(t"artifact fast js-app", t"artifact fast js-bundle"))
@@ -908,6 +917,14 @@ project plays
                  List
                   ( t"-experimental", t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"64",
                     t"-language:experimental.captureChecking" ) )
+
+      test(m"a requirement of the host is neither a step nor anything to resolve"):
+        val source = changed(t"    include core\n    tool scalac", t"    include core\n    require java.base\n    require example.com/extras\n    tool scalac")
+
+        Recipe(decoded(source.read[Tel])).at(Plan.Step(t"example", t"test")).lay(List(t"absent")): recipe =>
+          recipe.hosted + recipe.supplied.map(_.module) + recipe.requires.map(_.reference)
+
+      . assert(_ == List(t"java.base", t"example.com/extras"))
 
       test(m"a constituent which is a module of the build is a plugin of the step"):
         recipe(t"app").lay(List[Text]()): recipe =>

@@ -46,6 +46,8 @@ import soundness.*
 //    argument a `run` line refers to, the module a module assembles or a constituent is built
 //    from, and the tool a `generate` line names.
 //  - What is declared twice where it may be once, and an `unset` with nothing to take away.
+//  - A requirement of the host (`require java.base`) where no `host` line says which release
+//    of the host is meant, which is a warning.
 //  - What toolchains leave undecided: one which extends itself, and two which say different
 //    things of one flag, setting or constituent where nothing which extends or uses them
 //    both says which it is to be (`Inheritance`).
@@ -472,6 +474,14 @@ object Lint:
           case _ =>
             Nil
 
+      // A requirement of the host is of some release of it, which a `host` line names.
+      val hosts = module.require.indexed.bind: (require, index) =>
+        if !Plan.hosted(require.module) || module.host.or(project.host).present then Nil else List:
+          val message =
+            t"$here: require ${require.module}: no host says which release of it is meant"
+
+          caution(code(8, 24), line / (t"require", index), message)
+
       val generates = module.generate.indexed.bind: (generator, index) =>
         if usable.defines(generator) then Nil else List:
           val where: Text =
@@ -492,6 +502,7 @@ object Lint:
         artifacts +
         duplicates(artifactNames, line, t"artifact", code(8, 17), t"$here: ") +
         generates +
+        hosts +
         axes(scope, here, line, usable, (module.integration, module.option)) +
         universes +
         duplicates(module.universe.map(_.name), line, t"universe", code(8, 20), t"$here: ")
