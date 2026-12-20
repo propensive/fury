@@ -53,6 +53,7 @@ object Validators:
           case "glob"          => nonEmpty(value, 3, t"a glob")
           case "form"          => form(value, 4, t"a form")
           case "path"          => nonEmpty(value, 5, t"a path")
+          case "digest"        => digest(value)
           case "address"       => address(value)
           case "kind"          => kebab(value, 7, t"a presumption kind")
           case "toolchain-ref" => toolchainRef(value)
@@ -98,8 +99,17 @@ object Validators:
   // A module name (kebab, or vendor-dotted for a host contract), a project-qualified
   // `<project>/<module>`, or an index coordinate `<domain>/<name>`.
   private def moduleRef(value: Text): Response =
-    if matches(value, dotted) || matches(value, dotted + "/" + segment) then Response.Valid
-    else fail(value, 1, t"a module reference is a name, <project>/<module> or <domain>/<name>")
+    if matches(value, dotted) || matches(value, dotted + "/" + segment) ||
+        matches(value, "https://[^/\\s]+/\\S+")
+    then Response.Valid
+    else
+      val rule: Text = t"a name, <project>/<module>, <domain>/<name> or an https address"
+      fail(value, 1, t"a module reference is $rule")
+
+  // The SHA-256 hash of a file, as `shasum -a 256` prints it.
+  private def digest(value: Text): Response =
+    if matches(value, "[0-9a-f]{64}") then Response.Valid
+    else fail(value, 14, t"a hash is the SHA-256 of a file, as 64 hexadecimal digits")
 
   // A version prefix `x[.y[.z]]`, or a tag name where the token is not version-shaped (§12.6): a
   // letter, then letters, digits, `-` and `.`.

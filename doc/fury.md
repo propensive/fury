@@ -427,6 +427,11 @@ specimen: at the self-hosting step it moves beside the specimen `build.tel` unde
   triple a linker is given for each, and whatever else tells two executables apart is a
   `set` line of the artifact. `extract` takes the path as its entry beside the
   container-format names.
+- **A file may be had by its address**, as a stopgap until `fury resolve`: `include
+  https://…/library.jar`, with `hash` beneath it, the SHA-256 of the file. It is one file,
+  fetched once and kept, and nothing is known of what it needs. A build refuses a file whose
+  hash is not the one written; an address with no hash is a warning, and `fury edit hash`
+  writes the hash of each.
 - **`build.lock`** holds, for every (coordinate, selector) resolution touched across the
   declared space — dependencies, tools and their components, host contracts — a `Release`
   record with its inclusion proof and the STH it was proved against, written

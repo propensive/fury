@@ -16,7 +16,7 @@ name build
 # one-cell-refined-from-one-direction; interface-invisible settings on integration
 # cases; a toolchain applied to a module it references.
 scalar ModuleRef
-  description  A project-local module name, or a <domain>/<name> index coordinate
+  description  A project-local module name, a <domain>/<name> index coordinate, or the https address of a file
   validate     module-ref
 
 scalar Selector
@@ -34,6 +34,10 @@ scalar Form
 scalar Path
   description  A /-separated file path
   validate     path
+
+scalar Digest
+  description  The SHA-256 hash of a file, as 64 hexadecimal digits
+  validate     digest
 
 scalar Address
   description  A DNS name with an optional /-separated path prefix (lira Address)
@@ -202,6 +206,7 @@ record Source
 record Dependency
   field module ModuleRef
   field selector Selector optional
+  field hash Digest optional
 
 # Egress settings under `set` are build-tool config only: closed artifacts are
 # identified by digest, so they never need a manifest home. Platforms instantiate

@@ -770,6 +770,32 @@ project plays
       . assert:
           _ == (Nil, List((t"↯/f.35.8.24", t"build.tel:67:5")), List(pyrocosm.Tone.Warning))
 
+      test(m"a file had by its address wants a hash, and only such a file has one"):
+        val address = t"https://example.com/library/1.0/library-1.0.jar"
+        val hash = t"95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888"
+        val bare = platforms.sub(t"    include hamlet\n", t"    include hamlet\n    include $address\n")
+        val hashed = bare.sub(t"$address\n", t"$address\n      hash $hash\n")
+        val misplaced = platforms.sub(t"    include hamlet\n", t"    include hamlet\n      hash $hash\n")
+        val malformed = hashed.sub(hash, t"95c63c1a")
+        val refused: Text = codes(Buildfile.parse(malformed, t"build.tel")(1))
+        (found(bare), tones(bare), found(hashed), found(misplaced), refused.contains(t"f.33.13.14"))
+
+      . assert:
+          _ == ( List((t"↯/f.35.8.27", t"build.tel:10:5")), List(pyrocosm.Tone.Warning), Nil,
+                 List((t"↯/f.35.8.28", t"build.tel:9:5")), true )
+
+      test(m"a hash is written beneath each address which has none"):
+        val address = t"https://example.com/library/1.0/library-1.0.jar"
+        val hash = t"95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888"
+        val source = platforms.sub(t"    include hamlet\n", t"    include $address\n    include hamlet\n")
+        val named = Hashes.named(decoded(source.read[Tel]))
+
+        ( named.map(_.address), named.map(_.hash.or(t"none")),
+          Hashes.rewritten(source, named.map((_, hash))).or(t"") ==
+            source.sub(t"$address\n", t"$address\n      hash $hash\n") )
+
+      . assert(_ == (List(t"https://example.com/library/1.0/library-1.0.jar"), List(t"none"), true))
+
       test(m"a module may not need, in a universe, a module which is not for that universe"):
         val source = platforms.sub(t"    include hamlet\n", t"    include hamlet\n    include othello\n")
         (found(platforms), found(source))

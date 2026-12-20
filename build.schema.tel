@@ -16,7 +16,7 @@ name build
 # one-cell-refined-from-one-direction; interface-invisible settings on integration
 # cases; a toolchain used by a module it references.
 scalar ModuleRef
-  description  A project-local module name, or a <domain>/<name> index coordinate
+  description  A project-local module name, a <domain>/<name> index coordinate, or the https address of a file
   validate     module-ref
 
 scalar Selector
@@ -34,6 +34,10 @@ scalar Form
 scalar Path
   description  A /-separated file path
   validate     path
+
+scalar Digest
+  description  The SHA-256 hash of a file, as 64 hexadecimal digits
+  validate     digest
 
 scalar Address
   description  A DNS name with an optional /-separated path prefix (lira Address)
@@ -238,9 +242,16 @@ record Source
 # selects it. It is the keyword which says what becomes of it: an `include` is part of the
 # module, and of whatever includes the module; a `require` is for the module's compiler
 # alone, as a macro's use of the compiler is, and whatever runs the code supplies it.
+#
+# Until a coordinate is resolved through an index, what is from beyond the build may be named
+# by its address instead (`include https://…/library.jar`): one file, fetched once and kept,
+# which says nothing of what it needs, so each file needed is named. Its `hash` is that of
+# what is at the address, and a build refuses a file which has another; an address with no
+# hash is a warning, and `fury edit hash` fetches each and writes its hash.
 record Dependency
   field module ModuleRef
   field selector Selector optional
+  field hash Digest optional
 
 # Egress settings under `set` are build-tool config only: closed artifacts are
 # identified by digest, so they never need a manifest home. Platforms instantiate

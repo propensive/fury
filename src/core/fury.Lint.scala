@@ -529,6 +529,30 @@ object Lint:
 
           caution(code(8, 24), line / (t"require", index), message)
 
+      // What is had by its address is known by its hash, and by nothing else.
+      def addressed(keyword: Text, written: List[Model.Dependency], parent: Place): List[Finding] =
+        written.indexed.bind: (dependency, index) =>
+          val at: Place = parent / (keyword, index)
+
+          if Fetching.remote(dependency.module) then
+            if dependency.hash.present then Nil else List:
+              val message =
+                t"$here: $keyword ${dependency.module}: it has no hash; `fury edit hash` writes it"
+
+              caution(code(8, 27), at, message)
+          else if dependency.hash.absent then Nil else List:
+            val message =
+              t"$here: $keyword ${dependency.module}: a hash is of a file which is had by its address"
+
+            refuse(code(8, 28), at, message)
+
+      val addresses: List[Finding] =
+        addressed(t"include", module.include, line) + addressed(t"require", module.require, line) +
+          module.universe.indexed.bind: (universe, index) =>
+            val block = line / (t"universe", index)
+            addressed(t"include", universe.include, block) +
+              addressed(t"require", universe.require, block)
+
       val generates = module.generate.indexed.bind: (generator, index) =>
         if usable.defines(generator) then Nil else List:
           val where: Text =
@@ -550,6 +574,7 @@ object Lint:
         duplicates(artifactNames, line, t"artifact", code(8, 17), t"$here: ") +
         generates +
         hosts +
+        addresses +
         axes(scope, here, line, usable, (module.integration, module.option)) +
         universes +
         again

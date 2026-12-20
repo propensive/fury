@@ -61,6 +61,7 @@ object ui:
   val Build = Subcommand("build", "build a module, and each module it needs")
   val Edit = Subcommand("edit", "rewrite the build file, keeping what it says")
   val Reduce = Subcommand("reduce", "delete each dependency a module has anyway")
+  val Hash = Subcommand("hash", "fetch each file named by its address, and write its hash")
 
 object Client uses parasite.threads, surveillance.Watcher:
   def run(): Unit =
@@ -111,11 +112,16 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
       ambient:
         Reduction.run(summon[WorkingDirectory].directory())
 
+    case ui.Edit() :: ui.Hash() :: _ =>
+      ambient:
+        Hashes.run(summon[WorkingDirectory].directory())
+
     case ui.Edit() :: _ =>
       ambient:
-        Out.println(t"Usage: fury edit reduce")
+        Out.println(t"Usage: fury edit <reduce|hash>")
         Out.println(t"")
         Out.println(t"  reduce  delete each dependency a module has anyway")
+        Out.println(t"  hash    fetch each file named by its address, and write its hash")
         Tool.UsageError
 
     // A command of the build file. Each is tried, so that each is offered as a command line

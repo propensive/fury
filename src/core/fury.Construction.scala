@@ -209,28 +209,45 @@ object Construction:
     def out(step: Plan.Step): Text = t"$home/${step.project}/${step.module}/classes"
 
     val standard: List[Text] = Dotty.jars(Dotty.library)
+    val fetched: Text = Fetching.store
+
+    // What answers a dependency from beyond the build: a file which was fetched from its
+    // address, or what the compiler's own distribution has.
+    def beyond(need: Model.Dependency): Optional[List[Text]] =
+      if !Fetching.remote(need.module) then supplied(need)
+      else Fetching.kept(fetched, need.module).let(List(_))
 
     // What a step puts on the classpath of one which includes it: its own output, what its
     // includes put there, and what it takes from beyond the build and does not keep to itself.
     val exports: Map[Plan.Step, List[Text]] = Map.build: exports =>
       order.each: step =>
         recipes.at(step).let: recipe =>
-          val beyond: List[Text] =
-            recipe.external.bind(supplied(_).or(Nil))
+          val taken: List[Text] =
+            recipe.external.bind(beyond(_).or(Nil))
 
           exports(step) =
-            distinct(out(step) :: recipe.includes.bind(exports.fetch(_, Nil)) + beyond)
+            distinct(out(step) :: recipe.includes.bind(exports.fetch(_, Nil)) + taken)
 
     // What a step is compiled against: what its inclusions and its requirements put before it,
     // and what it takes from beyond the build.
     def classpath(recipe: Recipe): List[Text] =
       distinct
         ( (recipe.includes + recipe.requires).bind(exports.at(_).or(Nil)) +
-            (recipe.external + recipe.supplied).bind(supplied(_).or(Nil)) + standard )
+            (recipe.external + recipe.supplied).bind(beyond(_).or(Nil)) + standard )
 
     def obstacles(recipe: Recipe): List[Text] =
-      recipe.obstacles + (recipe.external + recipe.supplied).filter(supplied(_).absent).map: need =>
-        t"it needs ${need.module} from beyond the build, which nothing resolves yet"
+      recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
+        if !Fetching.remote(need.module) then
+          if supplied(need).present then Nil
+          else List(t"it needs ${need.module} from beyond the build, which nothing resolves yet")
+        else if Fetching.kept(fetched, need.module).absent
+        then List(t"it needs ${need.module}, which could not be fetched")
+        else
+          val actual: Text = Fetching.hash(fetched, need.module).or(t"")
+
+          need.hash.lay(List[Text]()): hash =>
+            if hash == actual then Nil
+            else List(t"${need.module} has the hash $actual, and not $hash which the build file gives")
 
     val board: Optional[Board] = Boards.board(t"fury: build ${plan.label}")
     val journal: Journal = Journal(board, columns)
@@ -282,6 +299,18 @@ object Construction:
 
     if !unapplied.nil then
 journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(t", ")}")
+
+    // Each file a step needs by its address is fetched before anything is compiled, unless
+    // it is kept already.
+    distinct:
+      order.bind: step =>
+        recipes.at(step).lay(List[Text]()): recipe =>
+          (recipe.external + recipe.supplied).map(_.module).filter(Fetching.remote(_))
+
+    . each: address =>
+        if Fetching.kept(fetched, address).absent then
+          journal.line(t"fury: fetching $address")
+          Fetching.fetch(fetched, address)
 
     def sources(recipe: Recipe): List[Text] = recipe.sources.bind(files(root, _))
 

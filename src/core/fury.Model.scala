@@ -162,7 +162,10 @@ object Model:
   case class Source(glob: Text, form: Optional[Text] = Unset)
 
   // What a module is compiled against, as `include` or as `require` names it.
-  case class Dependency(module: Text, selector: Optional[Text] = Unset)
+  // An address in place of a module is of one file from beyond the build, and `hash` is of
+  // what is there.
+  case class Dependency
+    ( module: Text, selector: Optional[Text] = Unset, hash: Optional[Text] = Unset )
 
   case class Host(domain: Optional[Text] = Unset, tag: Text)
   case class Assembly(module: Text, path: Optional[Text] = Unset)

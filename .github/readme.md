@@ -21,6 +21,7 @@ reach another on a different machine; it cannot yet build.
 fury check                    # read build.tel, and report its errors and what it names but does not declare
 fury build gossamer/core      # build a module, and each module it needs
 fury edit reduce              # delete each dependency of the build file which a module has anyway
+fury edit hash                # fetch each file the build names by its address, and write its hash
 fury test --only Foo          # run a `command` of build.tel by its name, with its arguments
 fury log                      # what this instance has been doing; --follow keeps showing it until
                               # Ctrl+C, and --log-level fine or warn shows more or less
@@ -394,7 +395,8 @@ This is a first build, and a plain one:
   drives it (`Scalac`), inside Fury, in a classloader of its own, so that a macro or a compiler
   plugin a step compiles is the one a later step uses. Fever is to do this work, and does not
   yet.
-- Nothing from beyond the build is resolved. A `scala-lang.org` coordinate is answered by the
+- No coordinate from beyond the build is resolved, though a file may be named by its address.
+  A `scala-lang.org` coordinate is answered by the
   compiler's own distribution; a step which includes any other coordinate, or names a
   generator, is reported as not built, with the reason.
 - A constituent of a toolchain which is from beyond the build, as a released compiler plugin
@@ -434,6 +436,23 @@ each makes its changes to the document as it was read, by the operations the TEL
 gives for that (§22.2), so every comment, blank line and remark of what is left stays where it
 was. The result is read again before it is written, and the file is left alone unless it is
 still a build which says what it did.
+
+What is from beyond the build may be named by its address, until a coordinate is resolved
+through an index:
+
+```
+module xz
+  include https://repo1.maven.org/maven2/org/tukaani/xz/1.10/xz-1.10.jar
+    hash 95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888
+```
+
+An address is of one file, which is fetched once and kept beneath `~/.cache/fury/fetch`. Fury
+knows nothing of where the file is from or what it needs in turn, so each file needed is named,
+and a module which holds one may include the modules which hold those it needs. The `hash` is
+the SHA-256 of the file, as `shasum -a 256` prints it: a step which needs a file whose hash is
+another is not built. An address with no hash is a warning of `fury check`, and `fury edit hash`
+fetches each file the build names, and writes the hash of each which has none. A hash which is
+written and is wrong is said, and is left as it is.
 
 `fury edit reduce` rewrites the build as its transitive reduction. A module is compiled against
 what it includes and requires, and whatever those include in turn, so an `include` says nothing
