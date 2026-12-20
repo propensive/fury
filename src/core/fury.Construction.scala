@@ -63,9 +63,9 @@ object BuildFailed extends Status(5, t"the build failed")
 // On a terminal the build runs behind a board (`pyrocosm.Board`), as Fuel's compile does: what
 // each step's compiler says, as it ends, above a gauge for each step being compiled, of how far
 // its compiler has got, and beneath those a gauge of the steps which are done. A step's gauge
-// is there from when its compiler starts until it ends, so the band of gauges grows and
-// shrinks as the build goes. The same is printed once the board has closed, so that it is
-// there to scroll back to. Where the input or the output is not a terminal there is no board,
+// is there from when its compiler starts until a moment after it ends, so the band of gauges
+// grows at once and shrinks slowly (`Band`). The same is printed once the board has closed,
+// so that it is there to scroll back to. Where the input or the output is not a terminal there is no board,
 // and each step is printed as it ends. Leaving the board (Escape, Ctrl+C) abandons the build:
 // no further step is started, and those being compiled are waited for.
 object Construction:
@@ -180,14 +180,6 @@ object Construction:
 
   private case class Running(step: Plan.Step, task: Task[Dotty.Run], sources: Int)
 
-  // How far the compiler of a step has got, and at what, while it runs: written by its task,
-  // and read by whichever thread paints the gauges.
-  private class Advance(val step: Plan.Step):
-    val state: juca.AtomicReference[Compiler.Progress] =
-      juca.AtomicReference(Compiler.Progress(0.0, t""))
-
-    val ended: juca.AtomicBoolean = juca.AtomicBoolean(false)
-
   // A notice about more lines than a reader wants to be shown is about the first of them.
   private val tall: Int = 12
 
@@ -254,24 +246,23 @@ object Construction:
     val total: Int = order.count { _ => true }
     val ended: java.util.concurrent.atomic.AtomicInteger = java.util.concurrent.atomic.AtomicInteger(0)
 
-    // Every step whose compiler has been started, oldest first: those which have ended are
-    // dropped as each new one starts.
-    val advances: juca.AtomicReference[List[Advance]] = juca.AtomicReference(Nil)
-
-    def begun(step: Plan.Step): Advance =
-      val advance = Advance(step)
-      advances.updateAndGet { known => known.nn.filter(!_.ended.get) + List(advance) }
-      advance
+    // The rows of the gauges: one for each step being compiled, and for each which ended a
+    // moment ago (`Band`).
+    val band: Band = Band()
+    def begun(step: Plan.Step): Advance = band.begin(step)
 
     // The gauges: one for each step being compiled, of how far its compiler has got and at
-    // what, and beneath them the steps whose end is known over all of them. It is painted
-    // whenever a step starts or ends, and whenever a compiler says it has got further.
+    // what, and beneath them the steps whose end is known over all of them. A step which has
+    // just ended has a full gauge, until its row goes. It is painted whenever a step starts or
+    // ends, whenever a compiler says it has got further, and several times a second besides,
+    // for the rows which go when nothing else happens.
     def gauge(): Unit = board.let: board =>
       val count: Int = ended.get
 
       val compiling: List[pyrocosm.Activity] =
-        advances.get.nn.filter(!_.ended.get).map: advance =>
-          val progress: Compiler.Progress = advance.state.get.nn
+        band.shown(now()).map: advance =>
+          val progress: Compiler.Progress =
+            if advance.over then Compiler.Progress(1.0, t"") else advance.state.get.nn
 
           // Several phases which the compiler runs as one are named by the first of them.
           val stage: Text =
@@ -389,7 +380,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                           first.millis + second.millis )
 
                 finally
-                  advance.ended.set(true)
+                  band.end(advance, now())
                   gauge()
 
           Running(recipe.step, task, (files + javas).count { _ => true })
@@ -503,7 +494,23 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     val began: Long = now()
     // The work is done once, however it is come by: behind the board, or without it if the
     // terminal will not show one.
-    lazy val outcome: Map[Plan.Step, Verdict] = proceed(order, Nil, Map())
+    lazy val outcome: Map[Plan.Step, Verdict] =
+      if board.absent then proceed(order, Nil, Map()) else
+        // The band's rows go by the clock, and not only when a step says something, so
+        // while there is a board its gauges are painted several times a second.
+        val ticking: juca.AtomicBoolean = juca.AtomicBoolean(true)
+
+        val tick: Runnable = () =>
+          while ticking.get do
+            try
+              Thread.sleep(100)
+              gauge()
+            catch case _: Exception => ()
+
+        val thread = Thread(tick, "fury-gauges")
+        thread.setDaemon(true)
+        thread.start()
+        try proceed(order, Nil, Map()) finally ticking.set(false)
 
     // The work holds the monitor the board's painter is also given, which the two do not
     // contend for; it is vouched pure so that it can be handed to the board.

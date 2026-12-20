@@ -1066,6 +1066,38 @@ project plays
 
       . assert(_ == (true, true, true))
 
+      test(m"a band of gauges grows at once, and loses a row each half second at most"):
+        val band = Band(500L)
+        def rows(now: Long): List[Text] = band.shown(now).map(_.step.module)
+        val hamlet = band.begin(Plan.Step(t"plays", t"hamlet"))
+        val lear = band.begin(Plan.Step(t"plays", t"lear"))
+        val macbeth = band.begin(Plan.Step(t"plays", t"macbeth"))
+        val started = rows(1000L)
+        band.end(lear, 1000L)
+        band.end(hamlet, 1100L)
+        band.end(macbeth, 1200L)
+
+        ( started, rows(1499L), rows(1500L), rows(1999L), rows(2000L), rows(2400L), rows(2500L) )
+
+      . assert:
+          _ == ( List(t"hamlet", t"lear", t"macbeth"), List(t"hamlet", t"lear", t"macbeth"),
+                 List(t"hamlet", t"macbeth"), List(t"hamlet", t"macbeth"), List(t"macbeth"),
+                 List(t"macbeth"), List[Text]() )
+
+      test(m"a step which starts takes the row of one which has ended, where it is"):
+        val band = Band(500L)
+        def rows(now: Long): List[Text] = band.shown(now).map(_.step.module)
+        val hamlet = band.begin(Plan.Step(t"plays", t"hamlet"))
+        val lear = band.begin(Plan.Step(t"plays", t"lear"))
+        band.end(hamlet, 1000L)
+        band.begin(Plan.Step(t"plays", t"othello"))
+        band.begin(Plan.Step(t"plays", t"macbeth"))
+        (rows(1100L), rows(5000L), band.shown(5000L).map(_.over))
+
+      . assert:
+          _ == ( List(t"othello", t"lear", t"macbeth"), List(t"othello", t"lear", t"macbeth"),
+                 List(false, false, false) )
+
       test(m"a module's Java sources are compiled, and are no obstacle to it"):
         val source: Text =
           t"tel 1.0\n\nproject plays\n  module hamlet\n    source src/hamlet/*.scala\n"+
