@@ -152,7 +152,24 @@ object Building:
                   val chosen: Map[Text, List[Text]] =
                     if artifacts.nil then Map() else Map(target -> artifacts)
 
-                  Construction.run(build, plan, root, width, chosen)
+                  // An artifact which is asked for is one the module has.
+                  val paths: List[Text] =
+                    build.project.bind: project =>
+                      project.module.filter { module => t"${project.id}/${module.name}" == target }
+                      . bind(_.artifact.map(_.path))
+
+                  val absent: List[Text] = artifacts.filter { path => !paths.has(path) }
+
+                  if !absent.nil then
+                    absent.each: path =>
+                      Out.println(t"fury: $target has no artifact $path")
+
+                    NoPlan
+                  else
+                    if !artifacts.nil && universe != Scalajs.universe
+                    then Out.println(t"fury: no artifact is made for $universe yet")
+
+                    Construction.run(build, plan, root, width, chosen)
 
   // No module was named (↯/f.33.18): the commands of the build file say what its author means
   // to be built, so they are listed.

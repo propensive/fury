@@ -109,7 +109,7 @@ object Construction:
 
     val work: Runnable = () =>
       try result.set(Notices.diagnostics(notices, path(_).let(Filing.text(_)), root))
-      catch case _: StackOverflowError =>
+      catch case _: (StackOverflowError | Exception) =>
         result.set(Notices.diagnostics(notices, _ => Unset, root))
 
     val thread = Thread(null, work, "fury-diagnostics", 1L << 29)
@@ -275,7 +275,10 @@ object Construction:
         . map((step, _))
 
     val total: Int = order.count { _ => true } + products.count { _ => true }
-    val linking: juca.AtomicReference[Optional[Text]] = juca.AtomicReference(Unset)
+
+    // The artifact being linked, by its name, which is empty while none is: an absent value
+    // is no value at all, and a reference cannot tell it from its own emptiness.
+    val linking: juca.AtomicReference[Text] = juca.AtomicReference(t"")
     val ended: java.util.concurrent.atomic.AtomicInteger = java.util.concurrent.atomic.AtomicInteger(0)
 
     // The rows of the gauges: one for each step being compiled, and for each which ended a
@@ -315,13 +318,12 @@ object Construction:
 
       // An artifact being linked has a row too, though a linker does not say how far it is.
       val linked: List[pyrocosm.Activity] =
-        linking.get.nn.lay(List[pyrocosm.Activity]()): name =>
-          List:
-            pyrocosm.Activity
-              ( name,
-                pyrocosm.Inline.text(name),
-                pyrocosm.Status.Fraction(0.0),
-                state = pyrocosm.Inline.text(t"linking") )
+        List(linking.get.nn).filter(_ != t"").map: name =>
+          pyrocosm.Activity
+            ( name,
+              pyrocosm.Inline.text(name),
+              pyrocosm.Status.Fraction(0.0),
+              state = pyrocosm.Inline.text(t"linking") )
 
       board.interface.activities() = (compiling + linked + List(whole)).to[Sequence]
 
@@ -579,7 +581,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
               t"${kept(step)}/link",
               t"${kept(step)}/artifacts/${product.path}" )
 
-        linking.set(Unset)
+        linking.set(t"")
 
         result match
           case Scalajs.Linked.Done(file, bytes, millis, said) =>
