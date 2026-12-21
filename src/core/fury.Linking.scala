@@ -55,7 +55,8 @@ import workingDirectories.javaBaseWorkingDirectory
 //  - `wasi-oci`, from a component the module assembles: that component as an OCI artifact.
 //  - `exe/<platform>`, from `nir`: an executable which runs the `main` of `main-class`, for the
 //    platform of the machine which links it, and no other: nothing here links across platforms.
-//    It needs `clang`, which is told where each library the module requires of its host is.
+//    It needs `clang`, which is told where each library is which the step, or a step it
+//    includes, has as an interface of the machine it runs on.
 //  - `jvm-app`, from `jvm`: a jar of the step and all it runs with, which runs `main-class`.
 //  - `android-app`, from `jvm`: the same classes as an Android package, dexed and signed, whose
 //    activity is `main-class`, and whose manifest is its settings: `package`, `label`,
@@ -67,10 +68,6 @@ object Linking:
   val executable: Text = t"exe"
   val jar: Text = t"jvm-app"
   val apk: Text = t"android-app"
-
-  // Android as a step requires it, of the release its `host` line names.
-  val android: Text = t"android.com/platform"
-  val androidDomain: Text = t"android.com"
 
   val main: Text = t"main-class"
   val optimizer: Text = t"optimizer"
@@ -115,7 +112,8 @@ object Linking:
       world:     Optional[Text] = Unset,
       platform:  Optional[Text] = Unset,
       keystore:  Optional[Text] = Unset,
-      libraries: List[Text]     = Nil ):
+      libraries: List[Text]     = Nil,
+      lacking:   List[Text]     = Nil ):
 
     def setting(key: Text): Optional[Text] = settings.seek(_.key == key).let(_.value)
     def each(key: Text): List[Text] = settings.filter(_.key == key).map(_.value)
@@ -224,11 +222,12 @@ object Linking:
           if parameter != host
           then refused(t"this machine links for $host alone, and nothing here links across platforms")
           else if entries.nil then refused(t"an executable names what it runs, with set main-class")
+          else if !job.lacking.nil then refused(job.lacking.join(t"; "))
           else Toolchain.Triple.host.lay(refused(t"nothing links for this machine")): triple =>
             val embedded: Toolchain.Setting =
               Toolchain.Setting[NativeConfig](any)(_.withEmbedResources(true))
 
-            // Where the libraries the module requires of its host are, each a directory the
+            // Where the libraries are which the machine is to have, each a directory the
             // linker is to look in besides its own
             val told: List[Text] = job.libraries.map { directory => t"-L$directory" }
 
@@ -288,12 +287,11 @@ object Linking:
 
   // A keystore to sign an Android package with for debugging, as Android's own tools make
   // one: made once, in Fury's cache, by the `keytool` of the JDK Fury runs on.
-  // Where a library of the host is, which a module requires by the name its `pkg-config` file
-  // has (`libssl`, of `libssl.pc`), of the release its `host` line names: the directory which
-  // holds the first such file whose version is that release or within it, as `3.6.2` is within
-  // `3`. The files are looked for where `PKG_CONFIG_PATH` says, in each of Homebrew's
+  // Where a library of the machine is, which is named as its `pkg-config` file is (`openssl`,
+  // of `openssl.pc`): the directory which holds the first such file, or the first whose
+  // version is the release asked for or within it, as `3.6.2` is within `3`. The files are looked for where `PKG_CONFIG_PATH` says, in each of Homebrew's
   // packages, and in the directories a system keeps them in. Nothing is run to find it.
-  def library(name: Text, release: Text)(using Environment): Optional[Text] =
+  def library(name: Text, release: Optional[Text])(using Environment): Optional[Text] =
     import java.nio.file as jnf
 
     def children(directory: Text): List[Text] = List.build: found =>
@@ -337,7 +335,8 @@ object Linking:
         found
       catch case _: Exception => Unset
 
-    def within(found: Text): Boolean = found == release || found.s.startsWith(release.s + ".")
+    def within(found: Text): Boolean = release.lay(true): release =>
+      found == release || found.s.startsWith(release.s + ".")
 
     (named + packaged + system).seek: directory =>
       val file = jnf.Path.of(directory.s, name.s + ".pc").nn

@@ -556,8 +556,13 @@ project plays
 
       . assert:
           _ == List
-                 ( (t"java.base", t"none"), (t"java.rmi", t"none"),
-                   (t"soundness.dev/compiler-api", t"3.9") )
+                 ( (t"soundness.dev/compiler-api", t"3.9") )
+
+      test(m"a host has each thing of it which the code uses"):
+        decoded(document(t"build.tel")).project.bind(_.host).map: host =>
+          (host.identity, host.tag, host.interface.map(_.name))
+
+      . assert(_ == List((t"openjdk.org", t"jdk-19", List(t"java.rmi"))))
 
       test(m"a dependency a module has anyway is found, and no other"):
         val (build, problems) = Buildfile.parse(plays, t"build.tel")
@@ -773,14 +778,15 @@ project plays
             t"toolchain both: tool scalac: setting max-inlines is 64 in deep and 16 in " +
               t"shallow, and nothing here says which it is to be"
 
-      test(m"a requirement of the host with no host to say which release is a warning"):
+      test(m"what a host provides is not required, and a host is written once, by its domain"):
         val required = t"    include core\n    require java.base\n    tool scalac"
-        val hosted = changed(t"    include core\n    tool scalac", required)
-        val unhosted = hosted.sub(t"  host openjdk.org jdk-25\n", t"")
-        (found(hosted), found(unhosted), tones(unhosted))
+        val twice = t"  host openjdk.org jdk-25\n  host openjdk.org jdk-21\n"
+
+        ( found(changed(t"    include core\n    tool scalac", required)).map(_(0)),
+          found(changed(t"  host openjdk.org jdk-25\n", twice)).map(_(0)) )
 
       . assert:
-          _ == (Nil, List((t"↯/f.35.8.24", t"build.tel:67:5")), List(pyrocosm.Tone.Warning))
+          _ == (List(t"↯/f.35.8.24"), List(t"↯/f.35.8.29"))
 
       test(m"a file had by its address wants a hash, and only such a file has one"):
         val address = t"https://example.com/library/1.0/library-1.0.jar"
@@ -1064,25 +1070,24 @@ project plays
                   ( t"-experimental", t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"64",
                     t"-language:experimental.captureChecking" ) )
 
-      test(m"a requirement of the host is neither a step nor anything to resolve"):
-        val source = changed(t"    include core\n    tool scalac", t"    include core\n    require java.base\n    require example.com/extras\n    tool scalac")
+      test(m"a module's hosts are its own over its project's, and those its universe can run on"):
+        val hosts: Text =
+          t"    include core\n    host openjdk.org jdk-21\n      interface java.desktop\n"+
+            t"    host freedesktop.org pkg-config\n      interface openssl 3\n    tool scalac"
 
-        Recipe(decoded(source.read[Tel])).at(Plan.Step(t"example", t"test")).lay(List(t"absent")): recipe =>
-          recipe.hosted + recipe.supplied.map(_.module) + recipe.requires.map(_.reference)
+        val build = decoded(changed(t"    include core\n    tool scalac", hosts).read[Tel])
 
-      . assert(_ == List(t"java.base", t"example.com/extras"))
+        def named(universe: Text): List[Text] =
+          build.project.bind: project =>
+            project.module.filter(_.name == t"test").bind(_.hosts(project, universe)).map: host =>
+              t"${host.identity} ${host.tag} ${host.interface.map(_.name).join(t",")}"
 
-      test(m"what a domain names is of the host where a host line is of that domain"):
-        val required: Text =
-          t"    include core\n    host example.com 3\n    require example.com/extras\n"+
-            t"    require example.org/others\n    tool scalac"
+        (named(t"jvm"), named(t"nir"), named(t"sjsir"))
 
-        val source = changed(t"    include core\n    tool scalac", required)
-
-        Recipe(decoded(source.read[Tel])).at(Plan.Step(t"example", t"test")).lay(List(t"absent")): recipe =>
-          recipe.hosted + List(t"|") + recipe.supplied.map(_.module)
-
-      . assert(_ == List(t"example.com/extras", t"|", t"example.org/others"))
+      . assert:
+          _ == ( List(t"openjdk.org jdk-21 java.desktop", t"freedesktop.org pkg-config openssl"),
+                 List(t"freedesktop.org pkg-config openssl"),
+                 Nil )
 
       test(m"a tool runs on the stack its toolchain sets, and its edge's stands over that"):
         def source(edge: Text): Text =

@@ -126,7 +126,7 @@ object Model:
       name:        Optional[Text]       = Unset,
       description: Optional[Text]       = Unset,
       use:         Optional[Toolchains] = Unset,
-      host:        Optional[Host]       = Unset,
+      host:        List[Host]           = Nil,
       module:      List[Module]         = Nil ):
 
     def used: List[Text] = use.lay(List[Text]())(_.toolchain)
@@ -145,7 +145,7 @@ object Model:
       integration: List[Axis]           = Nil,
       option:      List[Axis]           = Nil,
       universe:    List[Universe]       = Nil,
-      host:        Optional[Host]       = Unset,
+      host:        List[Host]           = Nil,
       description: Optional[Text]       = Unset,
       tool:        List[Tool]           = Nil ):
 
@@ -155,9 +155,19 @@ object Model:
     // A block may name several universes, and each is named by one block at most.
     def builds(name: Text): Boolean = universe.nil || universe.exists(_.name.has(name))
 
-    // The hosts the module's code runs on: its own, and its project's.
-    def hosts(project: Project): List[Host] =
-      host.lay(List[Host]())(List(_)) + project.host.lay(List[Host]())(List(_))
+    // The hosts the module's code runs on when it is built for a universe: those of that
+    // universe's block, then the module's own, then its project's, the first of each domain
+    // standing whole over a later one; and of those, the ones which host that universe.
+    def hosts(project: Project, universe: Text): List[Host] =
+      val written: List[Host] =
+        within(universe).lay(List[Host]())(_.host) + host + project.host
+
+      List.build: kept =>
+        val seen: Set[Text] = Set.build: seen =>
+          written.each: host =>
+            if !seen.has(host.identity) then
+              seen.add(host.identity)
+              if Hosts.serves(host, universe) then kept.add(host)
     def within(name: Text): Optional[Universe] = universe.seek(_.name.has(name))
 
     // The toolchains the module is built with: its own, or else its project's.
@@ -171,7 +181,14 @@ object Model:
   case class Dependency
     ( module: Text, selector: Optional[Text] = Unset, hash: Optional[Text] = Unset )
 
-  case class Host(domain: Optional[Text] = Unset, tag: Text)
+  // Something the code runs on, and each thing of it the code uses. A host is told from
+  // another by its domain, so that of two lines of one domain, one stands for both.
+  case class Interface(name: Text, release: Optional[Text] = Unset)
+
+  case class Host
+    ( domain: Optional[Text] = Unset, tag: Text, interface: List[Interface] = Nil ):
+
+    def identity: Text = domain.or(tag)
   case class Assembly(module: Text, path: Optional[Text] = Unset)
 
   case class Presumption
@@ -203,7 +220,7 @@ object Model:
       require:     List[Dependency]   = Nil,
       obviate:     List[Text]         = Nil,
       presume:     List[Presumption]  = Nil,
-      host:        Optional[Host]     = Unset,
+      host:        List[Host]         = Nil,
       tool:        List[Tool]         = Nil,
       integration: List[Axis]         = Nil,
       option:      List[Axis]         = Nil )
@@ -218,7 +235,7 @@ object Model:
       require:     List[Dependency]   = Nil,
       obviate:     List[Text]         = Nil,
       presume:     List[Presumption]  = Nil,
-      host:        Optional[Host]     = Unset,
+      host:        List[Host]         = Nil,
       tool:        List[Tool]         = Nil,
       integration: List[Axis]         = Nil,
       option:      List[Axis]         = Nil )

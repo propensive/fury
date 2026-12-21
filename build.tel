@@ -1,4 +1,4 @@
-tel 1.0 þќzñӪrЗӪḞĽrƝJύżĥlЃVЖќďґĥȚңȕįçĜpďǨ
+tel 1.0 UÅẃțjĆμĎζȉgḠXkңôĆḣSḀϋŻȈḍѝЂJṽƨƨ3οД
 
 # Checked in to the repository; per-user settings live in local.tel beside this file
 # (gitignored): transport overrides for repositories, default option selections, the
@@ -126,16 +126,17 @@ project example # a project with the id "example"
   # N.B. the toolchain can be overridden at the command line
   use tools
 
-  # The target host contracts: steward domain + tag-set (hosts.md §3). A bare
-  # `require java.base` below resolves to openjdk.org/java.base at the release
-  # tagged jdk-19. The steward is whoever publishes the contract, which is the
-  # platform's surface and not any one distribution of it: every JDK 19, whoever
-  # built it, has the same `java.base` to compile against. The domain may be omitted
-  # when the toolchain registry carries a default steward for the contract family;
-  # either way the resolution is pinned in build.lock. OpenJDK has not claimed its
-  # namespace, so these coordinates are published under an index stewardship
-  # arrangement — see memo.
+  # The target host contracts: steward domain + tag-set (hosts.md §3). What the code
+  # uses of a host is an `interface` of it, and is no requirement as a module's is
+  # (hosts.md §8): a module of the Java platform is openjdk.org's, at the release
+  # tagged jdk-19, and `java.base`, which every such release has, is not written.
+  # The steward is whoever publishes the contract, which is the platform's surface
+  # and not any one distribution of it: every JDK 19, whoever built it, has the same
+  # `java.rmi` to compile against. The resolution is pinned in build.lock. OpenJDK
+  # has not claimed its namespace, so these coordinates are published under an index
+  # stewardship arrangement — see memo.
   host openjdk.org jdk-19
+    interface java.rmi
 
   module api
     source src/api/*.java
@@ -159,8 +160,6 @@ project example # a project with the id "example"
     source src/generated/*.scala.txt
       form scala
 
-    require java.base    # host-provided (hosts.md); snapshot via the jdk-19 tag above
-    require java.rmi
 
     # A requirement from beyond the build is selected as an inclusion is. It is compiled
     # against, and is no dependency of what is published: whatever runs the code supplies it,

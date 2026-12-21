@@ -201,11 +201,21 @@ record Repository
   field scope String optional  # domain whose coordinates it sources
   field track String optional  # branch for development-mode resolution
 
+# What the code needs of where it runs is not a dependency (hosts.md §8), and is not written
+# as one: a `host` line names something the code runs on, by its steward's domain and a tag,
+# and each `interface` beneath it one thing of that host which the code uses. What an
+# interface is depends on its host: a module of a Java platform, a library of the machine.
+# One which is released apart from its host says which release of it is meant.
 record Host
-  description  Target host contracts, `host [<domain>] <tag>` (hosts.md §3)
+  description  Target host contracts, `host <domain> <tag>` (hosts.md §3)
 
   field domain String optional
   field tag Identifier
+  field interface Interface optional repeatable
+
+record Interface
+  field name String
+  field release Selector optional
 
 # The predicate follows the discipline's convention: a colon-variant or a version
 # token (builds.md §12).
@@ -288,7 +298,7 @@ record Case
   field require Dependency optional repeatable
   field obviate ModuleRef optional repeatable
   field presume Presumption optional repeatable
-  field host Host optional
+  field host Host optional repeatable
   field tool Tool optional repeatable
   field integration Axis optional repeatable  # refinement of a declared axis
   field option Axis optional repeatable
@@ -322,7 +332,7 @@ record Universe
   field require Dependency optional repeatable
   field obviate ModuleRef optional repeatable
   field presume Presumption optional repeatable
-  field host Host optional
+  field host Host optional repeatable
   field tool Tool optional repeatable
   field integration Axis optional repeatable
   field option Axis optional repeatable
@@ -341,7 +351,7 @@ record Module
   field integration Axis optional repeatable
   field option Axis optional repeatable
   field universe Universe optional repeatable
-  field host Host optional
+  field host Host optional repeatable
   field description String optional
   field tool Tool optional repeatable  # a delta over the tool of the toolchains it uses
 
@@ -350,7 +360,7 @@ record Project
   field name String optional
   field description String optional
   field use Toolchains optional
-  field host Host optional
+  field host Host optional repeatable
   field module Module optional repeatable
 
 # The module reference compiles to a deploy record; `require` here names services

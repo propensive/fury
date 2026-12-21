@@ -531,13 +531,14 @@ object Lint:
           case _ =>
             Nil
 
-      // A requirement of the host is of some release of it, which a `host` line names.
+      // What a host provides is not required, as a module is: it is an interface of its host.
       val hosts = module.require.indexed.bind: (require, index) =>
-        if !Plan.hosted(require.module) || module.host.or(project.host).present then Nil else List:
+        if require.module.contains(t"/") || !require.module.contains(t".") then Nil else List:
           val message =
-            t"$here: require ${require.module}: no host says which release of it is meant"
+            t"$here: require ${require.module}: what a host provides is an interface of its "+
+              t"host line, and is not required"
 
-          caution(code(8, 24), line / (t"require", index), message)
+          refuse(code(8, 24), line / (t"require", index), message)
 
       // What is had by its address is known by its hash, and by nothing else.
       def addressed(keyword: Text, written: List[Model.Dependency], parent: Place): List[Finding] =
@@ -584,6 +585,7 @@ object Lint:
         duplicates(artifactNames, line, t"artifact", code(8, 17), t"$here: ") +
         generates +
         hosts +
+        hosted(module.host, line, here) +
         addresses +
         axes(scope, here, line, usable, (module.integration, module.option)) +
         universes +
@@ -591,8 +593,19 @@ object Lint:
 
     undeclared(scope, shared, at, place / t"use", t"use", code(7, 2)) +
       unsettled +
+      hosted(project.host, place, at) +
       duplicates(project.module.map(_.name), place, t"module", code(8, 13), t"$at: ") +
       modules
+
+  // A host is known by the domain of its steward, and is written once in one place. (One
+  // with no domain is no host line at all: the schema has a tag after a domain, and not alone.)
+  private def hosted(hosts: List[Model.Host], place: Place, at: Text): List[Finding] =
+    hosts.indexed.bind: (host, index) =>
+      val line = place / (t"host", index)
+
+      if !hosts.indexed.exists { (other, earlier) => earlier < index && other.identity == host.identity }
+      then Nil
+      else List(refuse(code(8, 29), line, t"$at: host ${host.identity} is written twice"))
 
   // A presumption or a guarantee is of a kind, which decides the discipline it is held to.
   private def kinds(at: Text, place: Place, keyword: Text, presumptions: List[Model.Presumption])

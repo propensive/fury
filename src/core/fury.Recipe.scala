@@ -46,10 +46,8 @@ import soundness.*
 // a module which is required, with `require`: a file a macro reads is a resource of a module
 // of its own, which has nothing to compile, and that module is required.
 //
-// A requirement may also be of the host (hosts.md §6): `require java.base` says which module
-// of the Java platform the step's code uses. The host provides it, to the compiler as to the
-// code, so it is neither a step nor anything to resolve, and is kept apart as `hosted`. So is
-// one named by a domain which a `host` line is of: `require openssl.org/libssl`.
+// What the code needs of where it runs is no requirement of this kind (hosts.md §8), and is
+// not in a recipe: it is an `interface` of a `host` line, which `Hosts` reads.
 //
 // A module's toolchain is a chain of deltas (fury.md §5): the toolchains it uses and all they
 // extend, each after every one it extends (`Inheritance`), then the module's own `tool`
@@ -71,7 +69,6 @@ case class Recipe
     requires:  List[Plan.Step],
     external:  List[Model.Dependency],
     supplied:  List[Model.Dependency],
-    hosted:    List[Text],
     plugins:   List[Plan.Step],
     unapplied: List[Text],
     obstacles: List[Text] )
@@ -248,10 +245,7 @@ object Recipe:
                 external  = included.filter { include =>
                               Plan.local(include.module, project.id).absent },
                 supplied  = required.filter { require =>
-                              Plan.local(require.module, project.id).absent &&
-                                !Plan.hosted(require.module, module.hosts(project)) },
-                hosted    = required.map(_.module)
-                            . filter(Plan.hosted(_, module.hosts(project))),
+                              Plan.local(require.module, project.id).absent },
                 plugins   = constituents.bind { component =>
                               component.module.let(Plan.local(_, project.id))
                               . lay(List[Plan.Step]())(List(_)) },

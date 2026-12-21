@@ -228,45 +228,23 @@ object Construction:
         project.module.each: module =>
           modules(Plan.Step(project.id, module.name)) = (project, module)
 
-    // Android, which a step requires as the host it runs on (`require android.com/platform`):
-    // the classes of the release its `host` line names, which a step is compiled against and
-    // is not made of. They are those of the Android SDK the environment names.
+    def hosts(step: Plan.Step): List[Model.Host] =
+      modules.at(step).lay(List[Model.Host]()): (project, module) =>
+        module.hosts(project, plan.universe)
+
+    // Android, where it is a step's host (`host android.com android-34`): the classes of that
+    // platform, which the step is compiled against and is not made of. They are those of the
+    // Android SDK the environment names.
     def android(step: Plan.Step): Optional[Text] =
-      modules.at(step).let: (project, module) =>
-        if !module.require.exists(_.module == Linking.android) then Unset else
-          Plan.host(Linking.android, module.hosts(project)).let: host =>
-            summon[Environment].variable(t"ANDROID_HOME").let: home =>
-              val jar: Text = t"$home/platforms/${host.tag}/android.jar"
-              if path(jar).let(Filing.exists(_)).or(false) then jar else Unset
+      Hosts.platform(hosts(step)).let: host =>
+        summon[Environment].variable(t"ANDROID_HOME").let: home =>
+          val jar: Text = t"$home/platforms/${host.tag}/android.jar"
+          if path(jar).let(Filing.exists(_)).or(false) then jar else Unset
 
     def hosting(step: Plan.Step): List[Text] =
-      modules.at(step).lay(List[Text]()): (project, module) =>
-        if !module.require.exists(_.module == Linking.android) || android(step).present then Nil
-        else
-          val release: Text =
-            Plan.host(Linking.android, module.hosts(project))
-            . lay(t"no release, having no host line of ${Linking.androidDomain}")(_.tag)
-
-          List(t"it needs ${Linking.android} of $release, which ANDROID_HOME has no platform of")
-
-    // The libraries a step requires of the host it is linked on (`require openssl.org/libssl`),
-    // each with the release its `host` line names and the directory it is in, if it is
-    // anywhere. Only what is linked for the machine needs them: Scala Native.
-    def native(step: Plan.Step): List[(Text, Text, Optional[Text])] =
-      if plan.universe != Scalanative.universe then Nil else
-        modules.at(step).lay(List[(Text, Text, Optional[Text])]()): (project, module) =>
-          recipes.at(step).lay(List[Text]())(_.hosted).filter(_ != Linking.android).bind: reference =>
-            Plan.host(reference, module.hosts(project)).lay(List[(Text, Text, Optional[Text])]()): host =>
-              val name: Text = reference.cut(t"/") match
-                case _ :: name :: Nil => name
-                case _                => reference
-
-              List((reference, host.tag, Linking.library(name, host.tag)))
-
-    def lacking(step: Plan.Step): List[Text] =
-      native(step).bind: (reference, release, found) =>
-        if found.present then Nil
-        else List(t"it needs $reference of $release, which this machine has no such library of")
+      Hosts.platform(hosts(step)).lay(List[Text]()): host =>
+        if android(step).present then Nil
+        else List(t"its host is Android ${host.tag}, which ANDROID_HOME has no platform of")
 
     // What answers a dependency from beyond the build: a file which was fetched from its
     // address, or what the compiler's own distribution has.
@@ -284,6 +262,27 @@ object Construction:
 
           exports(step) =
             distinct(out(step) :: recipe.includes.bind(exports.fetch(_, Nil)) + taken)
+
+    // The libraries of the machine which a step is linked with: its own, and those of each
+    // step it includes, since what binds a library is seldom what is linked (hosts.md §10).
+    // Each is a name and the release of it which is meant, or no release.
+    val bound: Map[Plan.Step, List[Text]] = Map.build: bound =>
+      order.each: step =>
+        recipes.at(step).let: recipe =>
+          val own: List[Text] = Hosts.linked(hosts(step)).map: library =>
+            library.release.lay(library.name) { release => t"${library.name} $release" }
+
+          bound(step) = distinct(own + recipe.includes.bind(bound.fetch(_, Nil)))
+
+    // Where each such library is, and what is to be said of each which is nowhere.
+    def libraries(step: Plan.Step): (List[Text], List[Text]) =
+      val found: List[(Text, Optional[Text])] = bound.at(step).or(Nil).map: library =>
+        library.cut(t" ") match
+          case name :: release :: Nil => (library, Linking.library(name, release))
+          case _                      => (library, Linking.library(library, Unset))
+
+      ( distinct(found.bind(_(1).lay(List[Text]())(List(_)))),
+        found.filter(_(1).absent).map { (library, _) => t"this machine has no library $library" } )
 
     // What a step is compiled against: what its inclusions and its requirements put before it,
     // and what it takes from beyond the build.
@@ -319,7 +318,7 @@ object Construction:
               . let((source, _))
 
     def obstacles(recipe: Recipe): List[Text] =
-      faults + hosting(recipe.step) + lacking(recipe.step) + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
+      faults + hosting(recipe.step) + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
         if !Fetching.remote(need.module) then
           if supplied(need).present then Nil
           else List(t"it needs ${need.module} from beyond the build, which nothing resolves yet")
@@ -669,6 +668,10 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         val world: Optional[Text] =
           source.lay(product)(_(1)).set.seek(_.key == Linking.world).let(_.value)
 
+        val native: (List[Text], List[Text]) =
+          if Linking.family(product.`type`) != Linking.executable then (List[Text](), List[Text]())
+          else libraries(step)
+
         val result: Linking.Linked =
           Linking.link:
             Linking.Job
@@ -684,7 +687,8 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                 platform  = android(step),
                 keystore  = if Linking.family(product.`type`) != Linking.apk then Unset
                             else Linking.keystore(t"$store/android"),
-                libraries = distinct(native(step).bind(_(2).lay(List[Text]())(List(_)))) )
+                libraries = native(0),
+                lacking   = native(1) )
 
         linking.set(t"")
 

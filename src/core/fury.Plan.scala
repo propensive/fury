@@ -86,29 +86,12 @@ object Plan:
 
   // The module a reference names from within `project`, when it is to a module of the build at
   // all: one name is a sibling, and two are a project and its module. A name with a dot is a
-  // domain or a host contract, which is from beyond the build.
+  // domain, which is from beyond the build.
   def local(reference: Text, project: Text): Optional[Step] =
     reference.cut(t"/") match
       case name :: Nil          => if name.contains(t".") then Unset else Step(project, name)
       case owner :: name :: Nil => if owner.contains(t".") then Unset else Step(owner, name)
       case _                    => Unset
-
-  // Whether a reference is to a host contract (hosts.md §3): a module of the platform the code
-  // runs on, as `java.base` is, which is one name with a dot in it and no domain before it.
-  // Nothing fetches it or builds it: whatever hosts the code provides it.
-  def hosted(reference: Text): Boolean = !reference.contains(t"/") && reference.contains(t".")
-
-  // A contract may also be named as what is fetched is, by a domain and a name within it
-  // (`openssl.org/libssl`): it is of the host where a `host` line of the module, or of its
-  // project, is of that domain, and says which release is meant. With no such line the same
-  // words are of something to be fetched.
-  def hosted(reference: Text, hosts: List[Model.Host]): Boolean =
-    hosted(reference) || host(reference, hosts).present
-
-  def host(reference: Text, hosts: List[Model.Host]): Optional[Model.Host] =
-    reference.cut(t"/") match
-      case owner :: _ :: Nil => hosts.seek(_.domain == owner)
-      case _                 => Unset
 
   // The modules of the build which each of some tools, and each of its constituents, is built
   // from, added to `modules`.

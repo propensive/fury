@@ -395,34 +395,15 @@ which is launched. The other settings are a type's own:
   (`assemble app`, with `path main.wasm`), and that component is made first.
 - `exe/<platform>` is linked through LLVM, so `clang` is needed, and only for the platform of
   the machine which links it: one for another platform is reported as not made, since nothing
-  here links across platforms. Resources on the classpath are embedded in it. A
-  library it is linked with is required of the host, by its domain and the name its
-  `pkg-config` file has:
-
-  ```
-  module app
-    host openssl.org 3
-    require openssl.org/libssl
-  ```
-
-  The linker is told the directory of the first `libssl.pc` whose version is within that
-  release (as `3.6.2` is within `3`), of those `PKG_CONFIG_PATH` names, those of Homebrew's
-  packages, and the system's own. Nothing is run to find it, and no path is written in the
-  build file; a module which requires a library the machine has none of is reported, and not
-  built.
+  here links across platforms. Resources on the classpath are embedded in it. It is
+  linked with each library which the module, or a module it includes, has as an interface of
+  the machine (below); one the machine has none of is the reason the executable is not made.
 - `android-app`: `package`, `label`, `min-api` (26), `target-api` (36), `version-code` (1),
   `version-name` (1.0) and each `permission` are what an Android manifest would say. The module
-  is compiled against Android itself by requiring it of its host:
-
-  ```
-  host android.com android-34
-  module dice
-    require android.com/platform
-  ```
-
-  The classes are those of that release in the Android SDK which `ANDROID_HOME` names
-  (`platforms/android-34/android.jar`), and a module which requires them where there are none
-  is not built. The package is signed with a debug key, which Fury makes once and keeps in its
+  is compiled against Android itself where Android is its host (`host android.com android-34`):
+  the classes are those of that release in the Android SDK which `ANDROID_HOME` names
+  (`platforms/android-34/android.jar`), and a module whose host it is where there are none is
+  not built. The package is signed with a debug key, which Fury makes once and keeps in its
   cache.
 
 `fury build <module>` makes every artifact of the module which is made from the universe the
@@ -434,14 +415,41 @@ An artifact which cannot be made is reported with the reason, and the status is 
 A module which names universes may not need, in one of them, a module which names universes and
 not that one; `fury check` reports it.
 
-A requirement may be of the host the code runs on: `require java.base` names a module of the
-Java platform, by one name with a dot in it and no domain before it. The host provides it, so
-it is neither built nor resolved; a `host` line (`host openjdk.org jdk-25`) says which release of
-the host is meant, and `fury check` warns of such a requirement where none does.
-A contract may also be named as what is fetched is, by a domain and a name within it
-(`require openssl.org/libssl`, `require android.com/platform`): it is of the host where a
-`host` line of the module or of its project is of that domain, and is otherwise something to
-fetch.
+What the code needs of where it runs is not a dependency, and is not written as one. A
+`host` line names something the code runs on, by the domain of its steward and a tag, and each
+`interface` beneath it is one thing of that host which the code uses:
+
+```
+host openjdk.org jdk-22
+  interface jdk.incubator.vector
+host freedesktop.org pkg-config
+  interface openssl 3
+```
+
+A project or a module may have several hosts, one line for each domain; a module's line
+stands whole over its project's of the same domain, and a line in a `universe` block over
+both. What an interface is depends on its host, and Fury knows these:
+
+| Host | What it is | An interface of it |
+| --- | --- | --- |
+| `openjdk.org <release>` | a Java platform | a module of it; `java.base` is never written |
+| `android.com <platform>` | Android | — the module is compiled against the platform |
+| `freedesktop.org pkg-config` | the libraries of the machine | a library, as its `pkg-config` file names it, and the release of it which is meant |
+| `opengroup.org posix` | the commands of the machine | a command; nothing checks them yet |
+
+The last two names are provisional. A host is one of a build only where what is built can run
+on it: a Java platform or Android hosts what is built for the JVM, and the machine's libraries
+what is built for the JVM or by Scala Native, so a host written for a project is no host of
+its modules' Scala.js builds. A host Fury does not know is read, and nothing is done about it.
+
+A library is found by its `pkg-config` file: the first `openssl.pc` whose version is within
+the release (as `3.6.2` is within `3`), of those `PKG_CONFIG_PATH` names, those of Homebrew's
+packages, and the system's own. Nothing is run to find it, and no path is written in the
+build file. An executable is linked with the libraries of every module it includes, so the
+interface is written where the library is bound, and not where it is linked.
+
+`fury check` refuses a `require` of what a host provides (`require java.base`), and a host
+written twice in one place.
 
 Toolchains are a flat set, each with a name. One may `extend` others, and is then a delta over
 them: it has what they have, and what it says itself stands over what they say. A project or a
@@ -591,7 +599,7 @@ model Fury holds a build in (`fury.Model`) is derived from the same fields. A bu
 the schema it was written against on its first line, by that schema's signature:
 
 ```
-tel 1.0 dęǣШÆ0ῺÙHẽćϊẄӂЭpώĎðpḋḞӤẉẌX8zγƟĮṽǨ
+tel 1.0 UÅẃțjĆμĎζȉgḠXkңôĆḣSḀϋŻȈḍѝЂJṽƨƨ3οД
 ```
 
 A file which names none is read as the schema the running Fury reads. One which names a schema
