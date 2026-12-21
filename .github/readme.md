@@ -400,7 +400,7 @@ which is launched. The other settings are a type's own:
   the machine (below); one the machine has none of is the reason the executable is not made.
 - `android-app`: `package`, `label`, `min-api` (26), `target-api` (36), `version-code` (1),
   `version-name` (1.0) and each `permission` are what an Android manifest would say. The module
-  is compiled against Android itself where Android is its host (`host android.com android-34`):
+  is compiled against Android itself where Android is its host (`host android.com/platform 34`):
   the classes are those of that release in the Android SDK which `ANDROID_HOME` names
   (`platforms/android-34/android.jar`), and a module whose host it is where there are none is
   not built. The package is signed with a debug key, which Fury makes once and keeps in its
@@ -416,26 +416,26 @@ A module which names universes may not need, in one of them, a module which name
 not that one; `fury check` reports it.
 
 What the code needs of where it runs is not a dependency, and is not written as one. A
-`host` line names something the code runs on, by the domain of its steward and a tag, and each
+`host` line names something the code runs on, as `<domain>/<name>` of its steward with the release of it which is meant, and each
 `interface` beneath it is one thing of that host which the code uses:
 
 ```
-host openjdk.org jdk-22
+host openjdk.org/jdk 22
   interface jdk.incubator.vector
-host freedesktop.org pkg-config
+host freedesktop.org/pkg-config
   interface openssl 3
 ```
 
-A project or a module may have several hosts, one line for each domain; a module's line
+A project or a module may have several hosts, one line for each name; a module's line
 stands whole over its project's of the same domain, and a line in a `universe` block over
 both. What an interface is depends on its host, and Fury knows these:
 
 | Host | What it is | An interface of it |
 | --- | --- | --- |
-| `openjdk.org <release>` | a Java platform | a module of it; `java.base` is never written |
-| `android.com <platform>` | Android | — the module is compiled against the platform |
-| `freedesktop.org pkg-config` | the libraries of the machine | a library, as its `pkg-config` file names it, and the release of it which is meant |
-| `opengroup.org posix` | the commands of the machine | a command; nothing checks them yet |
+| `openjdk.org/jdk <release>` | a Java platform | a module of it; `java.base` is never written |
+| `android.com/platform <API level>` | Android | — the module is compiled against the platform |
+| `freedesktop.org/pkg-config` | the libraries of the machine | a library, as its `pkg-config` file names it, and the release of it which is meant |
+| `opengroup.org/posix` | the commands of the machine | a command; nothing checks them yet |
 
 The last two names are provisional. A host is one of a build only where what is built can run
 on it: a Java platform or Android hosts what is built for the JVM, and the machine's libraries
@@ -448,8 +448,8 @@ packages, and the system's own. Nothing is run to find it, and no path is writte
 build file. An executable is linked with the libraries of every module it includes, so the
 interface is written where the library is bound, and not where it is linked.
 
-`fury check` refuses a `require` of what a host provides (`require java.base`), and a host
-written twice in one place.
+`fury check` refuses a `require` of what a host provides (`require java.base`), a host
+written twice in one place, and a host which is not named by a domain and a name.
 
 Toolchains are a flat set, each with a name. One may `extend` others, and is then a delta over
 them: it has what they have, and what it says itself stands over what they say. A project or a
@@ -599,7 +599,7 @@ model Fury holds a build in (`fury.Model`) is derived from the same fields. A bu
 the schema it was written against on its first line, by that schema's signature:
 
 ```
-tel 1.0 UÅẃțjĆμĎζȉgḠXkңôĆḣSḀϋŻȈḍѝЂJṽƨƨ3οД
+tel 1.0 ḩҚFHỲḞvżtùĜÆçμ9ґƥќẉgŻḢćoҢĿÐxϗẓûƥƏ
 ```
 
 A file which names none is read as the schema the running Fury reads. One which names a schema

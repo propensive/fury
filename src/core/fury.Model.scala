@@ -156,7 +156,7 @@ object Model:
     def builds(name: Text): Boolean = universe.nil || universe.exists(_.name.has(name))
 
     // The hosts the module's code runs on when it is built for a universe: those of that
-    // universe's block, then the module's own, then its project's, the first of each domain
+    // universe's block, then the module's own, then its project's, the first of each name
     // standing whole over a later one; and of those, the ones which host that universe.
     def hosts(project: Project, universe: Text): List[Host] =
       val written: List[Host] =
@@ -165,8 +165,8 @@ object Model:
       List.build: kept =>
         val seen: Set[Text] = Set.build: seen =>
           written.each: host =>
-            if !seen.has(host.identity) then
-              seen.add(host.identity)
+            if !seen.has(host.name) then
+              seen.add(host.name)
               if Hosts.serves(host, universe) then kept.add(host)
     def within(name: Text): Optional[Universe] = universe.seek(_.name.has(name))
 
@@ -182,13 +182,15 @@ object Model:
     ( module: Text, selector: Optional[Text] = Unset, hash: Optional[Text] = Unset )
 
   // Something the code runs on, and each thing of it the code uses. A host is told from
-  // another by its domain, so that of two lines of one domain, one stands for both.
+  // another by its name, which is `<domain>/<name>` of its steward, so that of two lines of
+  // one name, one stands for both, whatever release each is of.
   case class Interface(name: Text, release: Optional[Text] = Unset)
 
   case class Host
-    ( domain: Optional[Text] = Unset, tag: Text, interface: List[Interface] = Nil ):
+    ( name: Text, release: Optional[Text] = Unset, interface: List[Interface] = Nil ):
 
-    def identity: Text = domain.or(tag)
+    // The host as it is written, for a message.
+    def written: Text = release.lay(name) { release => t"$name $release" }
   case class Assembly(module: Text, path: Optional[Text] = Unset)
 
   case class Presumption

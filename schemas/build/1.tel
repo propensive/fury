@@ -167,10 +167,10 @@ record Repository
   field track String optional  # branch for development-mode resolution
 
 record Host
-  description  Target host contracts, `host [<domain>] <tag>` (hosts.md §3)
+  description  Target host contracts, `host <domain>/<name> [<release>]` (hosts.md §3)
 
-  field domain String optional
-  field tag Identifier
+  field name Address
+  field release Selector optional
 
 # The predicate follows the discipline's convention: a colon-variant or a version
 # token (builds.md §12).

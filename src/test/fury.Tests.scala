@@ -288,7 +288,7 @@ project plays
     t"",
     t"project example",
     t"  use strict",
-    t"  host openjdk.org jdk-25",
+    t"  host openjdk.org/jdk 25",
     t"",
     t"  module core",
     t"    source src/core/*.scala",
@@ -560,9 +560,9 @@ project plays
 
       test(m"a host has each thing of it which the code uses"):
         decoded(document(t"build.tel")).project.bind(_.host).map: host =>
-          (host.identity, host.tag, host.interface.map(_.name))
+          (host.name, host.release.or(t""), host.interface.map(_.name))
 
-      . assert(_ == List((t"openjdk.org", t"jdk-19", List(t"java.rmi"))))
+      . assert(_ == List((t"openjdk.org/jdk", t"19", List(t"java.rmi"))))
 
       test(m"a dependency a module has anyway is found, and no other"):
         val (build, problems) = Buildfile.parse(plays, t"build.tel")
@@ -778,15 +778,16 @@ project plays
             t"toolchain both: tool scalac: setting max-inlines is 64 in deep and 16 in " +
               t"shallow, and nothing here says which it is to be"
 
-      test(m"what a host provides is not required, and a host is written once, by its domain"):
+      test(m"what a host provides is not required, and a host is written once, by a domain and a name"):
         val required = t"    include core\n    require java.base\n    tool scalac"
-        val twice = t"  host openjdk.org jdk-25\n  host openjdk.org jdk-21\n"
+        val twice = t"  host openjdk.org/jdk 25\n  host openjdk.org/jdk 21\n"
 
         ( found(changed(t"    include core\n    tool scalac", required)).map(_(0)),
-          found(changed(t"  host openjdk.org jdk-25\n", twice)).map(_(0)) )
+          found(changed(t"  host openjdk.org/jdk 25\n", twice)).map(_(0)),
+          found(changed(t"  host openjdk.org/jdk 25\n", t"  host openjdk.org 25\n")).map(_(0)) )
 
       . assert:
-          _ == (List(t"↯/f.35.8.24"), List(t"↯/f.35.8.29"))
+          _ == (List(t"↯/f.35.8.24"), List(t"↯/f.35.8.29"), List(t"↯/f.35.8.30"))
 
       test(m"a file had by its address wants a hash, and only such a file has one"):
         val address = t"https://example.com/library/1.0/library-1.0.jar"
@@ -1072,21 +1073,21 @@ project plays
 
       test(m"a module's hosts are its own over its project's, and those its universe can run on"):
         val hosts: Text =
-          t"    include core\n    host openjdk.org jdk-21\n      interface java.desktop\n"+
-            t"    host freedesktop.org pkg-config\n      interface openssl 3\n    tool scalac"
+          t"    include core\n    host openjdk.org/jdk 21\n      interface java.desktop\n"+
+            t"    host freedesktop.org/pkg-config\n      interface openssl 3\n    tool scalac"
 
         val build = decoded(changed(t"    include core\n    tool scalac", hosts).read[Tel])
 
         def named(universe: Text): List[Text] =
           build.project.bind: project =>
             project.module.filter(_.name == t"test").bind(_.hosts(project, universe)).map: host =>
-              t"${host.identity} ${host.tag} ${host.interface.map(_.name).join(t",")}"
+              t"${host.written} ${host.interface.map(_.name).join(t",")}"
 
         (named(t"jvm"), named(t"nir"), named(t"sjsir"))
 
       . assert:
-          _ == ( List(t"openjdk.org jdk-21 java.desktop", t"freedesktop.org pkg-config openssl"),
-                 List(t"freedesktop.org pkg-config openssl"),
+          _ == ( List(t"openjdk.org/jdk 21 java.desktop", t"freedesktop.org/pkg-config openssl"),
+                 List(t"freedesktop.org/pkg-config openssl"),
                  Nil )
 
       test(m"a tool runs on the stack its toolchain sets, and its edge's stands over that"):

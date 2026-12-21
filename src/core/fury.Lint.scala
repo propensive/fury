@@ -597,15 +597,25 @@ object Lint:
       duplicates(project.module.map(_.name), place, t"module", code(8, 13), t"$at: ") +
       modules
 
-  // A host is known by the domain of its steward, and is written once in one place. (One
-  // with no domain is no host line at all: the schema has a tag after a domain, and not alone.)
+  // A host is known by the domain of its steward and a name of that steward's choosing, and
+  // is written once in one place.
   private def hosted(hosts: List[Model.Host], place: Place, at: Text): List[Finding] =
     hosts.indexed.bind: (host, index) =>
       val line = place / (t"host", index)
 
-      if !hosts.indexed.exists { (other, earlier) => earlier < index && other.identity == host.identity }
-      then Nil
-      else List(refuse(code(8, 29), line, t"$at: host ${host.identity} is written twice"))
+      val named: List[Finding] = host.name.cut(t"/") match
+        case domain :: name :: Nil if domain.contains(t".") && name != t"" => Nil
+
+        case _ =>
+          val message = t"$at: host ${host.name} is not the domain of its steward and a name"
+          List(refuse(code(8, 30), line, t"$message (openjdk.org/jdk)"))
+
+      val twice: List[Finding] =
+        if !hosts.indexed.exists { (other, earlier) => earlier < index && other.name == host.name }
+        then Nil
+        else List(refuse(code(8, 29), line, t"$at: host ${host.name} is written twice"))
+
+      named + twice
 
   // A presumption or a guarantee is of a kind, which decides the discipline it is held to.
   private def kinds(at: Text, place: Place, keyword: Text, presumptions: List[Model.Presumption])

@@ -34,40 +34,40 @@ package fury
 
 import soundness.*
 
-// What Fury knows of the hosts a build file names (hosts.md §11), each by the domain of its
-// steward. A host it does not know is read, and nothing is done about it.
+// What Fury knows of the hosts a build file names (hosts.md §11), each as `<domain>/<name>` of its
+// steward, and the release of it where it has releases. A host it does not know is read, and nothing is done about it.
 //
-//  - `openjdk.org`, with the tag of a release (`jdk-22`): a Java platform, which hosts what
+//  - `openjdk.org/jdk`, with a release (`22`): a Java platform, which hosts what
 //    is built for the JVM. Its interfaces are its modules (`jdk.incubator.vector`), of which
 //    `java.base` need never be written.
-//  - `android.com`, with the tag of a platform (`android-34`): Android, which hosts what is
+//  - `android.com/platform`, with an API level (`34`): Android, which hosts what is
 //    built for the JVM and dexed. A step it hosts is compiled against that platform.
-//  - `freedesktop.org pkg-config`: the libraries of the machine, whichever its operating system
+//  - `freedesktop.org/pkg-config`: the libraries of the machine, whichever its operating system
 //    is, which host what is built for the JVM or by Scala Native. Its interfaces are libraries
 //    as their `pkg-config` files name them, each with its own release (`openssl 3`), and an
 //    executable is linked with those of every step it includes.
-//  - `opengroup.org posix`: the commands of the machine (`grep`). Nothing checks them yet.
+//  - `opengroup.org/posix`: the commands of the machine (`grep`). Nothing checks them yet.
 //
 // The last two are named provisionally: what matters is that libraries and commands are of
 // different hosts, since one name may be both.
 object Hosts:
-  val java: Text = t"openjdk.org"
-  val android: Text = t"android.com"
-  val libraries: Text = t"freedesktop.org"
-  val commands: Text = t"opengroup.org"
+  val java: Text = t"openjdk.org/jdk"
+  val android: Text = t"android.com/platform"
+  val libraries: Text = t"freedesktop.org/pkg-config"
+  val commands: Text = t"opengroup.org/posix"
 
   private val jvm: Text = t"jvm"
   private val nir: Text = t"nir"
 
   // Whether what is built for a universe can run on a host at all: a host which cannot is
   // not one of that build's, wherever it is written.
-  def serves(host: Model.Host, universe: Text): Boolean = host.domain.lay(true): domain =>
-    if domain == java || domain == android then universe == jvm
-    else if domain == libraries then universe == jvm || universe == nir
+  def serves(host: Model.Host, universe: Text): Boolean =
+    if host.name == java || host.name == android then universe == jvm
+    else if host.name == libraries then universe == jvm || universe == nir
     else true
 
-  def platform(hosts: List[Model.Host]): Optional[Model.Host] = hosts.seek(_.domain == android)
+  def platform(hosts: List[Model.Host]): Optional[Model.Host] = hosts.seek(_.name == android)
 
   // The libraries the hosts name, each with the release of it which is meant.
   def linked(hosts: List[Model.Host]): List[Model.Interface] =
-    hosts.filter(_.domain == libraries).bind(_.interface)
+    hosts.filter(_.name == libraries).bind(_.interface)

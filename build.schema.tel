@@ -202,15 +202,15 @@ record Repository
   field track String optional  # branch for development-mode resolution
 
 # What the code needs of where it runs is not a dependency (hosts.md §8), and is not written
-# as one: a `host` line names something the code runs on, by its steward's domain and a tag,
-# and each `interface` beneath it one thing of that host which the code uses. What an
+# as one: a `host` line names something the code runs on, as `<domain>/<name>` of its steward,
+# with the release of it which is meant where it has releases, and each `interface` beneath it one thing of that host which the code uses. What an
 # interface is depends on its host: a module of a Java platform, a library of the machine.
 # One which is released apart from its host says which release of it is meant.
 record Host
-  description  Target host contracts, `host <domain> <tag>` (hosts.md §3)
+  description  Target host contracts, `host <domain>/<name> [<release>]` (hosts.md §3)
 
-  field domain String optional
-  field tag Identifier
+  field name Address
+  field release Selector optional
   field interface Interface optional repeatable
 
 record Interface

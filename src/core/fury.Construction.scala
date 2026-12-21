@@ -232,19 +232,20 @@ object Construction:
       modules.at(step).lay(List[Model.Host]()): (project, module) =>
         module.hosts(project, plan.universe)
 
-    // Android, where it is a step's host (`host android.com android-34`): the classes of that
+    // Android, where it is a step's host (`host android.com/platform 34`): the classes of that
     // platform, which the step is compiled against and is not made of. They are those of the
     // Android SDK the environment names.
     def android(step: Plan.Step): Optional[Text] =
-      Hosts.platform(hosts(step)).let: host =>
+      Hosts.platform(hosts(step)).let(_.release).let: release =>
         summon[Environment].variable(t"ANDROID_HOME").let: home =>
-          val jar: Text = t"$home/platforms/${host.tag}/android.jar"
+          val jar: Text = t"$home/platforms/android-$release/android.jar"
           if path(jar).let(Filing.exists(_)).or(false) then jar else Unset
 
     def hosting(step: Plan.Step): List[Text] =
       Hosts.platform(hosts(step)).lay(List[Text]()): host =>
         if android(step).present then Nil
-        else List(t"its host is Android ${host.tag}, which ANDROID_HOME has no platform of")
+        else host.release.lay(List(t"its host is Android, and no release of it is said")): release =>
+          List(t"its host is Android $release, which ANDROID_HOME has no platform of")
 
     // What answers a dependency from beyond the build: a file which was fetched from its
     // address, or what the compiler's own distribution has.
