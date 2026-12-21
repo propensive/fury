@@ -418,6 +418,10 @@ object Construction:
 
     // The rows of the gauges: one for each step being compiled, and for each which ended a
     // moment ago (`Band`).
+    // How many steps are being compiled on this machine, which is no more than `width` of
+    // those which are running where other machines are compiling some.
+    val locals: juca.AtomicInteger = juca.AtomicInteger(0)
+
     val band: Band = Band()
     def begun(step: Plan.Step): Advance = band.begin(step)
 
@@ -572,6 +576,26 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       place(recipe.step, kept)
       kept
 
+    // What another machine made, and recorded of what it made, is moved to its key as it is.
+    def take(recipe: Recipe, pending: Text, key: Text, sources: Int, result: Farm.Result)
+    :   Caching.Entry =
+
+      val made: Caching.Entry =
+        Caching.Entry
+          ( key, pending, result.interface, result.content, result.macros, sources,
+            result.run.notices.count { _ => true }, result.run.millis )
+
+      val universe: Text = realms.at(recipe.step).or(plan.universe)
+      val kept: Caching.Entry = Caching.commit(pending, made, recipe.step.reference, universe, fresh)
+      place(recipe.step, kept)
+      kept
+
+    // Each file of a step's resources, and where it is to be among the classes (`copy`).
+    def laid(globs: List[Text]): List[(Text, Text)] =
+      globs.bind: glob =>
+        val base: Text = if glob.ends(t"/**") then t"$root/${glob.skip(3, Rtl)}" else root
+        files(root, glob).map { file => (file, Filing.relative(base, file)) }
+
     def start(recipe: Recipe): Running | Verdict =
       val files: List[Text] = sources(recipe)
       val javas: List[Text] = recipe.java.bind(Construction.files(root, _))
@@ -594,7 +618,8 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           seal(recipe, pending, key, 0, 0, 0L)
           Verdict.Vacant
         else
-          val plugins: List[Text] = recipe.plugins.map { plugin => t"-Xplugin:${packaged(plugin)}" }
+          val jars: List[Text] = recipe.plugins.map(packaged(_))
+          val plugins: List[Text] = jars.map { jar => t"-Xplugin:$jar" }
 
           val universal: List[Text] =
             backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_))
@@ -617,6 +642,21 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           // is named by its path, which is how a diagnostic names it.
           val advance: Advance = begun(recipe.step)
 
+          // Where the step is compiled: on another machine of the swarm, if one has its turn
+          // and room, and otherwise here. A plugin the compiler's own backend needs is one
+          // of its options, and travels as the others do.
+          val seat: Optional[Farm.Line] = Farm.seat(locals.get < width)
+          if seat.absent then locals.incrementAndGet()
+          val told: List[Text] = universal + recipe.options + reporting
+          val carried: List[Text] = told.filter(_.starts(t"-Xplugin:")).map(_.skip(9))
+
+          val job: Farm.Job =
+            Farm.Job
+              ( key, recipe.step.reference, realms.at(recipe.step).or(plan.universe), root,
+                told.filter(!_.starts(t"-Xplugin:")), carried + jars, entries, files, javas,
+                laid(recipe.resources), recipe.stack.or(Dotty.stack),
+                recipe.javaStack.or(Dotty.stack), pending )
+
           val progress: Compiler.Progress -> Unit =
             scala.caps.unsafe.unsafeAssumePure: (progress: Compiler.Progress) =>
               advance.state.set(progress)
@@ -629,42 +669,40 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                   files.each: file =>
                     texts(file) = path(file).let(Filing.text(_)).or(t"")
 
-                // The Scala compiler is shown the Java sources, so that it knows what they
-                // define, and makes nothing of them; the Java compiler then has what the
-                // Scala compiler made beside what the step is compiled against.
-                def scala(): Dotty.Run =
-                  val stack: Memory = recipe.stack.or(Dotty.stack)
-                  Dotty.compile(options, entries, read(files + javas), target, stack)(progress)
-
-                def java(): Dotty.Run =
-                  val stack: Memory = recipe.javaStack.or(Dotty.stack)
-                  Dotty.javac(directory :: entries, read(javas), target, stack)
-
                 def both(): Dotty.Run =
-                  if javas.nil then scala() else if files.nil then java() else
-                    val first: Dotty.Run = scala()
+                  Dotty.both
+                    ( options, entries, read(files + javas), read(javas), !files.nil, target,
+                      directory, recipe.stack.or(Dotty.stack), recipe.javaStack.or(Dotty.stack) )
+                    ( progress )
 
-                    if first.result != Compiler.Result.Success then first else
-                      val second: Dotty.Run = java()
-
-                      Dotty.Run
-                        ( second.result, first.notices + second.notices,
-                          first.millis + second.millis )
+                val count: Int = (files + javas).count { _ => true }
+                val here: juca.AtomicBoolean = juca.AtomicBoolean(seat.absent)
 
                 // What was compiled is kept before the step is said to be done, so that
                 // whatever is compiled against it finds it where it is kept; and what was
-                // not is thrown away.
+                // not is thrown away. A step which another machine was given, and did not
+                // compile or fail to, is compiled here as if it had never been given.
                 try
-                  val run: Dotty.Run = both()
+                  seat.let(Farm.compile(_, job)(progress)) match
+                    case result: Farm.Result =>
+                      if result.run.result == Compiler.Result.Success
+                      then take(recipe, pending, key, count, result)
+                      else Caching.discard(pending)
 
-                  if run.result == Compiler.Result.Success then
-                    val count: Int = (files + javas).count { _ => true }
-                    seal(recipe, pending, key, count, run.notices.count { _ => true }, run.millis)
-                  else Caching.discard(pending)
+                      result.run
 
-                  run
+                    case _ =>
+                      if !here.getAndSet(true) then locals.incrementAndGet()
+                      val run: Dotty.Run = both()
+
+                      if run.result == Compiler.Result.Success
+                      then seal(recipe, pending, key, count, run.notices.count { _ => true }, run.millis)
+                      else Caching.discard(pending)
+
+                      run
 
                 finally
+                  if here.get then locals.decrementAndGet()
                   band.end(advance, now())
                   gauge()
 
@@ -748,7 +786,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       val abandoned: Boolean = board.let(_.aborted).or(false)
 
       val ready: Optional[Plan.Step] =
-        if abandoned || running.count { _ => true } >= width then Unset
+        if abandoned || (locals.get >= width && Farm.spare == 0) then Unset
         else waiting.seek(settled(_))
 
       gauge()

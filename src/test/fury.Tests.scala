@@ -1345,6 +1345,90 @@ project plays
 
       . assert(_ == List(t"↯/s.118.1/t.3.10/f.33.13.13"))
 
+    suite(m"Handing a step to another machine"):
+      test(m"files as one are the same bytes in any order, and come apart as they were"):
+        import environments.javaBaseEnvironment
+        val first = Bundles.pack(List((t"b/two.txt", t"two".sysData), (t"one.txt", t"one".sysData)))
+        val second = Bundles.pack(List((t"one.txt", t"one".sysData), (t"b/two.txt", t"two".sysData)))
+        val escaping = Bundles.pack(List((t"../outside.txt", t"no".sysData)))
+
+        Caching.pending().lay((false, false, t"", false)): pending =>
+          val sound: Boolean = Bundles.unpack(first, t"$pending/classes")
+          val text: Text = String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(t"$pending/classes/b/two.txt".s)), "UTF-8").tt
+          val again: Optional[Data] = Bundles.tree(t"$pending/classes")
+          val refused: Boolean = !Bundles.unpack(escaping, t"$pending/classes")
+          Caching.discard(pending)
+
+          ( pyrocosm.Blobs.digest(first) == pyrocosm.Blobs.digest(second), sound, text,
+            refused && again.lay(false) { data => pyrocosm.Blobs.digest(data) == pyrocosm.Blobs.digest(first) } )
+
+      . assert(_ == (true, true, t"two", true))
+
+      test(m"a step is compiled over a link, kept by the worker, and its errors come back"):
+        import environments.javaBaseEnvironment
+        import probates.cancelProbate
+        import threads.platformThreads
+        import pyrocosm.{Machine, Peer}
+
+        def write(file: Text, text: Text): Unit =
+          val path = java.nio.file.Paths.get(file.s).nn
+          java.nio.file.Files.createDirectories(path.getParent)
+          java.nio.file.Files.write(path, text.s.getBytes("UTF-8"))
+
+        supervise:
+          val port: Int = 18093
+          val identity: Peer.Identity = Peer.identity
+          val token: Text = Peer.token.or(t"")
+          val listener = Farm.listener(identity, token)
+          val serving = async(listener.serve(port))
+          snooze(0.5*Second)
+          val machine = Machine(t"loopback", List(t"127.0.0.1"), port, identity.fingerprint, token, Nil)
+          val calling = async(Farm.call(machine))
+
+          def seated(tries: Int): Optional[Farm.Line] =
+            Farm.seat(false).or:
+              if tries == 0 then Unset else
+                snooze(0.1*Second)
+                seated(tries - 1)
+
+          val unique: Text = java.util.UUID.randomUUID.toString.tt.keep(8)
+          val root: Text = Caching.pending().or(t"/tmp/fury-handoff-$unique")
+          write(t"$root/src/hamlet.scala", t"package elsinore$unique\n\nobject Hamlet:\n  def line: String = \"To be\"\n")
+          write(t"$root/src/yorick.scala", t"package elsinore$unique\n\nobject Yorick:\n  def line: Int = \"alas\"\n")
+          write(t"$root/res/skull.txt", t"poor Yorick")
+
+          def job(file: Text, pending: Text): Farm.Job =
+            Farm.Job
+              ( Caching.key(List(t"handoff $unique $file")), t"elsinore/core", t"jvm", root, Nil, Nil,
+                Dotty.jars(Dotty.library), List(t"$root/src/$file"), Nil,
+                List((t"$root/res/skull.txt", t"skull.txt")), Dotty.stack, Dotty.stack, pending )
+
+          def once(file: Text): (Optional[Farm.Result], Boolean, Text) =
+            seated(50).lay((Unset, false, t"")): line =>
+              Caching.pending().lay((Unset, false, t"")): pending =>
+                val result = Farm.compile(line, job(file, pending))(_ => ())
+                val made = java.nio.file.Files.exists(java.nio.file.Paths.get(t"$pending/classes/elsinore$unique/Hamlet.class".s))
+                val resource = java.nio.file.Files.exists(java.nio.file.Paths.get(t"$pending/classes/skull.txt".s))
+                Caching.discard(pending)
+                (result, made && resource, t"")
+
+          val (good, made, _) = once(t"hamlet.scala")
+          val kept: Optional[Caching.Entry] = Caching.lookup(job(t"hamlet.scala", t"").key)
+          val (again, remade, _) = once(t"hamlet.scala")
+          val (bad, _, _) = once(t"yorick.scala")
+          kept.let { entry => Caching.discard(entry.directory) }
+          Caching.discard(root)
+          listener.stop()
+          Farm.hangup()
+
+          ( good.lay(false)(_.run.result == Compiler.Result.Success), made,
+            good.lay(false) { result => kept.lay(false)(_.content == result.content) },
+            again.lay(false)(_.run.result == Compiler.Result.Success) && remade,
+            bad.lay(false)(_.run.result == Compiler.Result.Failure),
+            bad.lay(List[Text]())(_.run.notices.map(_.file.ends(t"/src/yorick.scala")).map(_.toString.tt)) )
+
+      . assert(_ == (true, true, true, true, true, List(t"true")))
+
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):
         SchemaError(SchemaError.Reason.Absent(t"none.schema.tel")).bolt.text

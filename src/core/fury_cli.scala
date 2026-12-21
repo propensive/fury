@@ -54,7 +54,8 @@ val Fury: Tool =
     ( t"fury",
       prose = t"Fury is the LIRA build tool: it reads a build file, plans a static DAG of steps " +
         t"and runs them through tools, memoized in the content-addressed store, on this " +
-        t"machine or across a swarm of them." )
+        t"machine or across a swarm of them.",
+      services = List(Farm.service) )
 
 object ui:
   val Check = Subcommand("check", "parse and validate the build file")

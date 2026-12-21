@@ -139,6 +139,34 @@ object Dotty:
     then Classpath.Entry.Directory(path)
     else Classpath.Entry.Jar(path)
 
+  // A step's Scala and Java sources, compiled as the step needs. The Scala compiler is shown
+  // the Java sources, so that it knows what they define, and makes nothing of them; the Java
+  // compiler then has what the Scala compiler made beside what the step is compiled against.
+  // `shown` is every source, and `mixed` whether any of them is Scala.
+  def both
+    ( options:   List[Text],
+      classpath: List[Text],
+      shown:     Map[Text, Text],
+      javas:     Map[Text, Text],
+      mixed:     Boolean,
+      directory: Path on Linux,
+      classes:   Text,
+      stack:     Memory,
+      javaStack: Memory )
+    ( progress: Compiler.Progress -> Unit )
+    ( using Monitor )
+  :   Run =
+
+    def scala(): Run = compile(options, classpath, shown, directory, stack)(progress)
+    def java(): Run = javac(classes :: classpath, javas, directory, javaStack)
+
+    if javas.nil then scala() else if !mixed then java() else
+      val first: Run = scala()
+
+      if first.result != Compiler.Result.Success then first else
+        val second: Run = java()
+        Run(second.result, first.notices + second.notices, first.millis + second.millis)
+
   // One run of the compiler: `sources`, each the text of the file it is named for, compiled
   // against `classpath` into `directory`, with `progress` told how far it has got whenever
   // that changes. It returns when the run has ended.
