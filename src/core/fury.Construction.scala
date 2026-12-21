@@ -57,9 +57,8 @@ object BuildFailed extends Status(5, t"the build failed")
 // compiler's own distribution has it, which is most `scala-lang.org` coordinates; a step which
 // needs anything else, or a generator, or a Java compiler, is not built, and nor is a step
 // which needs it. A constituent of a toolchain which is from beyond the build, as a released
-// compiler plugin is, is left out, and said to be. Nothing is remembered from one build to
-// the next: every step is compiled each time, into the user's cache, where its `classes` are
-// beside the `options` its compiler was given.
+// compiler plugin is, is left out, and said to be. What a step made is kept by what it was
+// made from (`Caching`), and a step whose like was made before is not compiled again.
 //
 // On a terminal the build runs behind a board (`pyrocosm.Board`), as Fuel's compile does: what
 // each step's compiler says, as it ends, above a gauge for each step being compiled, of how far

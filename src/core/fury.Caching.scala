@@ -118,17 +118,15 @@ object Caching:
   private def contains(data: Data, word: Text): Boolean =
     java.lang.String(Array.unsafeJvm(data), java.nio.charset.StandardCharsets.ISO_8859_1).contains(word.s)
 
-  // Whether what was made has a macro: something in it names the compiler's own `Quotes`,
-  // which whatever a macro runs must be given. It is asked of the bytes, and not of the atoms,
-  // so that it is known of a step whose atoms cannot be made; and it is true of a step which
-  // names `Quotes` and has no macro, which costs only what is compiled again for nothing.
+  // Whether what was made has a macro: a class of it names the compiler's own `Quotes`,
+  // which whatever a macro runs must be given, and a step has classes whichever universe it
+  // is for. It is asked of the bytes, and not of the atoms, so that it is known of a step
+  // whose atoms cannot be made; and it is true of a step which names `Quotes` and has no
+  // macro, which costs only what is compiled again for nothing.
   def macros(classes: Text): Boolean =
     beneath(classes).exists: file =>
-      if file.ends(t".class") then
+      file.ends(t".class") &&
         path(file).let(Filing.data(_)).lay(false)(contains(_, t"scala/quoted/Quotes"))
-      else if file.ends(t".tasty") then
-        path(file).let(Filing.data(_)).lay(false)(contains(_, t"Quotes"))
-      else false
 
   // Everything a step made, by where each file is and what is in it.
   def content(classes: Text): Text = path(classes).lay(t"absent")(Digests.tree(_))

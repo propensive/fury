@@ -551,10 +551,47 @@ This is a first build, and a plain one:
   generator, is reported as not built, with the reason.
 - A constituent of a toolchain which is from beyond the build, as a released compiler plugin
   is, is left out, and named at the start.
-- Nothing is remembered: every step is compiled every time. The output is in the user's cache,
-  under `fury/build`, by the project's path: each step's `classes`, and beside them the
-  `options` its compiler was given. What is made for a universe other than the JVM is in a
-  directory of that universe's name.
+- What a step made is kept, and a step whose like was made before is not compiled again
+  (below). In the user's cache, under `fury/build`, by the project's path, each step has a
+  `classes` which is a link to what is kept, the `options` its compiler was last given, and
+  its `artifacts`. What is made for a universe other than the JVM is in a directory of that
+  universe's name.
+
+### What is kept
+
+Each step's output is kept in a directory of its own, under `fury/store` in the user's cache,
+named by its **key**: a digest of everything its compiler was given. That is the compiler's
+version and its options, the universe, each source and resource by its path and what is in
+it, each file from beyond the build, each compiler plugin, and each step it is compiled
+against. A step whose key is there already is not compiled, in any workspace of the machine,
+since no path of the machine is in a key.
+
+A step it is compiled against is in the key by its **interface**, and not by its bytes: the
+atoms which LIRA's `tasty/2` discipline makes of its TASTy, which are its signatures and the
+bodies of its inline definitions. So a change to how a step does what it does gives that step
+a new key and the same interface, and nothing compiled against it is compiled again. Three
+kinds of step are in a key by their whole **content** instead, every byte they made:
+
+- a step which has a macro, and each step that one is itself compiled against, since a macro
+  runs, in the compiler of whoever calls it, code which no interface shows;
+- a step whose TASTy the discipline cannot yet read;
+- a step which has Java sources.
+
+An artifact is kept the same way, by the content of every step it is made of and what it is
+told, and is copied from where it is kept to where it is written.
+
+An entry is added whole, or not at all. It is made in a directory which nothing reads, and
+moved to its key in one step, which the filesystem does atomically, once it is complete; a
+build which fails or is killed leaves nothing under a key. Where two builds make the same
+thing, the first stands. An entry is never changed afterwards.
+
+- `fury cache` says how many entries are kept, and of how many bytes.
+- `fury cache clear` deletes them all. Nothing else ever does: the store only grows.
+- `fury build --no-cache` uses nothing which is kept, and what it makes stands in its place.
+
+A step which is not compiled again is listed as it was compiled before, with how many things
+its compiler had to say of it then; what they were is not kept, and is seen by compiling it
+again.
 
 ### Commands
 
