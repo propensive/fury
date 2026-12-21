@@ -55,7 +55,7 @@ import workingDirectories.javaBaseWorkingDirectory
 //  - `wasi-oci`, from a component the module assembles: that component as an OCI artifact.
 //  - `exe/<platform>`, from `nir`: an executable which runs the `main` of `main-class`, for the
 //    platform of the machine which links it, and no other: nothing here links across platforms.
-//    It needs `clang`.
+//    It needs `clang`, which is told each `link-option` besides.
 //  - `jvm-app`, from `jvm`: a jar of the step and all it runs with, which runs `main-class`.
 //  - `android-app`, from `jvm`: the same classes as an Android package, dexed and signed, whose
 //    activity is `main-class`, and whose manifest is its settings: `package`, `label`,
@@ -226,10 +226,19 @@ object Linking:
             val embedded: Toolchain.Setting =
               Toolchain.Setting[NativeConfig](any)(_.withEmbedResources(true))
 
+            // What the linker is told besides, as a library kept outside its usual directories
+            // needs: each `set link-option` line, in the order written
+            val told: List[Text] = job.each(t"link-option")
+
+            val options: List[Toolchain.Setting] =
+              if told.nil then Nil else
+                val words: scala.Seq[String] = told.map(_.s).stdlib
+                List(Toolchain.Setting[NativeConfig](any)(_.withLinkingOptions(words)))
+
             moved:
               Toolchain(nativeEdges()).produce
                 ( emission, Toolchain.Universe.Nir, Artifact.Binary(triple), scratch,
-                  List(embedded), entries )
+                  List(embedded) + options, entries )
 
         else if family == jar then
           moved:

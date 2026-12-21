@@ -81,14 +81,16 @@ object Dotty:
         t"xsbti.AnalysisCallback", t"xsbti.Logger" )
 
   val staging: List[Text] = t"scala.quoted.staging.Compiler" :: compiler
+  val inspector: List[Text] = t"scala.tasty.inspector.TastyInspector" :: compiler
 
   // What a coordinate of the compiler's own repository is answered by.
   val distribution: Map[Text, List[Text]] =
     Map
-      ( t"scala3-compiler"   -> compiler,
-        t"tasty-core"        -> List(t"dotty.tools.tasty.TastyFormat"),
-        t"scala3-interfaces" -> List(t"dotty.tools.dotc.interfaces.Diagnostic"),
-        t"scala3-staging"    -> staging )
+      ( t"scala3-compiler"        -> compiler,
+        t"tasty-core"             -> List(t"dotty.tools.tasty.TastyFormat"),
+        t"scala3-interfaces"      -> List(t"dotty.tools.dotc.interfaces.Diagnostic"),
+        t"scala3-staging"         -> staging,
+        t"scala3-tasty-inspector" -> inspector )
 
   def version: Text = Scalac.version
 

@@ -1000,6 +1000,12 @@ project plays
 
       . assert(_ == (5, Nil))
 
+      test(m"each library of Scala Native, and its plugin, has its hash"):
+        ( Scalanative.addresses.count { _ => true },
+          Scalanative.addresses.filter(!Scalanative.hashes.defines(_)) )
+
+      . assert(_ == (8, Nil))
+
       test(m"a module which names one universe, and not the JVM, is built for it"):
         val source: Text =
           platforms.sub(t"othello/*.scala\n    universe jvm", t"othello/*.scala\n    universe sjsir")

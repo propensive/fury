@@ -272,7 +272,10 @@ object fury extends Project:
   def libraries(soundness: String, pyrocosm: String, lira: String) =
     settings.soundnessDeps(soundness) ++ settings.pyrocosmDeps(pyrocosm) ++ Seq(
       mvn"dev.propensive:lira:$lira",
-      mvn"dev.propensive:lira-tool:$lira")
+      mvn"dev.propensive:lira-tool:$lira",
+      // What answers `scala-lang.org/scala3-tasty-inspector` in a build, as the compiler's own
+      // jars answer the coordinates of the compiler: it comes of the same release
+      mvn"org.scala-lang::scala3-tasty-inspector:${settings.scalaVersion}")
 
   // Released as `dev.propensive:fury-core`: the engine, the model, the daemon's commands.
   object core extends Component(), Pyrocosmic("fury"), Publishing:

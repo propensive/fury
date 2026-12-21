@@ -395,7 +395,9 @@ which is launched. The other settings are a type's own:
   (`assemble app`, with `path main.wasm`), and that component is made first.
 - `exe/<platform>` is linked through LLVM, so `clang` is needed, and only for the platform of
   the machine which links it: one for another platform is reported as not made, since nothing
-  here links across platforms. Resources on the classpath are embedded in it.
+  here links across platforms. Resources on the classpath are embedded in it. Each
+  `set link-option` line is one more word for the linker, as a library kept outside its usual
+  directories needs: `set link-option -L/opt/homebrew/opt/openssl@3/lib`.
 - `android-app`: `package`, `label`, `min-api` (26), `target-api` (36), `version-code` (1),
   `version-name` (1.0) and each `permission` are what an Android manifest would say. The module
   is compiled against Android itself by requiring it of its host:
