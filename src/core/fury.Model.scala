@@ -154,6 +154,10 @@ object Model:
     // itself is so in each of them, and what a universe says is so in that one alone.
     // A block may name several universes, and each is named by one block at most.
     def builds(name: Text): Boolean = universe.nil || universe.exists(_.name.has(name))
+
+    // The hosts the module's code runs on: its own, and its project's.
+    def hosts(project: Project): List[Host] =
+      host.lay(List[Host]())(List(_)) + project.host.lay(List[Host]())(List(_))
     def within(name: Text): Optional[Universe] = universe.seek(_.name.has(name))
 
     // The toolchains the module is built with: its own, or else its project's.

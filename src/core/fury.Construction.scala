@@ -228,13 +228,13 @@ object Construction:
         project.module.each: module =>
           modules(Plan.Step(project.id, module.name)) = (project, module)
 
-    // Android, which a step requires as the host it runs on (`require android.platform`): the
-    // classes of the release its `host` line names, which a step is compiled against and is
-    // not made of. They are those of the Android SDK the environment names.
+    // Android, which a step requires as the host it runs on (`require android.com/platform`):
+    // the classes of the release its `host` line names, which a step is compiled against and
+    // is not made of. They are those of the Android SDK the environment names.
     def android(step: Plan.Step): Optional[Text] =
       modules.at(step).let: (project, module) =>
         if !module.require.exists(_.module == Linking.android) then Unset else
-          module.host.or(project.host).let: host =>
+          Plan.host(Linking.android, module.hosts(project)).let: host =>
             summon[Environment].variable(t"ANDROID_HOME").let: home =>
               val jar: Text = t"$home/platforms/${host.tag}/android.jar"
               if path(jar).let(Filing.exists(_)).or(false) then jar else Unset
@@ -243,8 +243,30 @@ object Construction:
       modules.at(step).lay(List[Text]()): (project, module) =>
         if !module.require.exists(_.module == Linking.android) || android(step).present then Nil
         else
-          val release: Text = module.host.or(project.host).lay(t"no release, having no host line")(_.tag)
+          val release: Text =
+            Plan.host(Linking.android, module.hosts(project))
+            . lay(t"no release, having no host line of ${Linking.androidDomain}")(_.tag)
+
           List(t"it needs ${Linking.android} of $release, which ANDROID_HOME has no platform of")
+
+    // The libraries a step requires of the host it is linked on (`require openssl.org/libssl`),
+    // each with the release its `host` line names and the directory it is in, if it is
+    // anywhere. Only what is linked for the machine needs them: Scala Native.
+    def native(step: Plan.Step): List[(Text, Text, Optional[Text])] =
+      if plan.universe != Scalanative.universe then Nil else
+        modules.at(step).lay(List[(Text, Text, Optional[Text])]()): (project, module) =>
+          recipes.at(step).lay(List[Text]())(_.hosted).filter(_ != Linking.android).bind: reference =>
+            Plan.host(reference, module.hosts(project)).lay(List[(Text, Text, Optional[Text])]()): host =>
+              val name: Text = reference.cut(t"/") match
+                case _ :: name :: Nil => name
+                case _                => reference
+
+              List((reference, host.tag, Linking.library(name, host.tag)))
+
+    def lacking(step: Plan.Step): List[Text] =
+      native(step).bind: (reference, release, found) =>
+        if found.present then Nil
+        else List(t"it needs $reference of $release, which this machine has no such library of")
 
     // What answers a dependency from beyond the build: a file which was fetched from its
     // address, or what the compiler's own distribution has.
@@ -297,7 +319,7 @@ object Construction:
               . let((source, _))
 
     def obstacles(recipe: Recipe): List[Text] =
-      faults + hosting(recipe.step) + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
+      faults + hosting(recipe.step) + lacking(recipe.step) + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
         if !Fetching.remote(need.module) then
           if supplied(need).present then Nil
           else List(t"it needs ${need.module} from beyond the build, which nothing resolves yet")
@@ -661,7 +683,8 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                 world     = world,
                 platform  = android(step),
                 keystore  = if Linking.family(product.`type`) != Linking.apk then Unset
-                            else Linking.keystore(t"$store/android") )
+                            else Linking.keystore(t"$store/android"),
+                libraries = distinct(native(step).bind(_(2).lay(List[Text]())(List(_)))) )
 
         linking.set(t"")
 

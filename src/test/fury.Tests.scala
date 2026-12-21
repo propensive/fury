@@ -1072,6 +1072,18 @@ project plays
 
       . assert(_ == List(t"java.base", t"example.com/extras"))
 
+      test(m"what a domain names is of the host where a host line is of that domain"):
+        val required: Text =
+          t"    include core\n    host example.com 3\n    require example.com/extras\n"+
+            t"    require example.org/others\n    tool scalac"
+
+        val source = changed(t"    include core\n    tool scalac", required)
+
+        Recipe(decoded(source.read[Tel])).at(Plan.Step(t"example", t"test")).lay(List(t"absent")): recipe =>
+          recipe.hosted + List(t"|") + recipe.supplied.map(_.module)
+
+      . assert(_ == List(t"example.com/extras", t"|", t"example.org/others"))
+
       test(m"a tool runs on the stack its toolchain sets, and its edge's stands over that"):
         def source(edge: Text): Text =
           t"tel 1.0\n\ntoolchain deep\n  tool scalac\n    set stack 256M\n$edge"+

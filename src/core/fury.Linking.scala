@@ -55,7 +55,7 @@ import workingDirectories.javaBaseWorkingDirectory
 //  - `wasi-oci`, from a component the module assembles: that component as an OCI artifact.
 //  - `exe/<platform>`, from `nir`: an executable which runs the `main` of `main-class`, for the
 //    platform of the machine which links it, and no other: nothing here links across platforms.
-//    It needs `clang`, which is told each `link-option` besides.
+//    It needs `clang`, which is told where each library the module requires of its host is.
 //  - `jvm-app`, from `jvm`: a jar of the step and all it runs with, which runs `main-class`.
 //  - `android-app`, from `jvm`: the same classes as an Android package, dexed and signed, whose
 //    activity is `main-class`, and whose manifest is its settings: `package`, `label`,
@@ -69,7 +69,8 @@ object Linking:
   val apk: Text = t"android-app"
 
   // Android as a step requires it, of the release its `host` line names.
-  val android: Text = t"android.platform"
+  val android: Text = t"android.com/platform"
+  val androidDomain: Text = t"android.com"
 
   val main: Text = t"main-class"
   val optimizer: Text = t"optimizer"
@@ -113,7 +114,8 @@ object Linking:
       made:      Optional[Text] = Unset,
       world:     Optional[Text] = Unset,
       platform:  Optional[Text] = Unset,
-      keystore:  Optional[Text] = Unset ):
+      keystore:  Optional[Text] = Unset,
+      libraries: List[Text]     = Nil ):
 
     def setting(key: Text): Optional[Text] = settings.seek(_.key == key).let(_.value)
     def each(key: Text): List[Text] = settings.filter(_.key == key).map(_.value)
@@ -226,9 +228,9 @@ object Linking:
             val embedded: Toolchain.Setting =
               Toolchain.Setting[NativeConfig](any)(_.withEmbedResources(true))
 
-            // What the linker is told besides, as a library kept outside its usual directories
-            // needs: each `set link-option` line, in the order written
-            val told: List[Text] = job.each(t"link-option")
+            // Where the libraries the module requires of its host are, each a directory the
+            // linker is to look in besides its own
+            val told: List[Text] = job.libraries.map { directory => t"-L$directory" }
 
             val options: List[Toolchain.Setting] =
               if told.nil then Nil else
@@ -286,6 +288,64 @@ object Linking:
 
   // A keystore to sign an Android package with for debugging, as Android's own tools make
   // one: made once, in Fury's cache, by the `keytool` of the JDK Fury runs on.
+  // Where a library of the host is, which a module requires by the name its `pkg-config` file
+  // has (`libssl`, of `libssl.pc`), of the release its `host` line names: the directory which
+  // holds the first such file whose version is that release or within it, as `3.6.2` is within
+  // `3`. The files are looked for where `PKG_CONFIG_PATH` says, in each of Homebrew's
+  // packages, and in the directories a system keeps them in. Nothing is run to find it.
+  def library(name: Text, release: Text)(using Environment): Optional[Text] =
+    import java.nio.file as jnf
+
+    def children(directory: Text): List[Text] = List.build: found =>
+      val path = jnf.Path.of(directory.s).nn
+
+      if jnf.Files.isDirectory(path) then
+        try
+          val stream = jnf.Files.newDirectoryStream(path).nn
+
+          try
+            val entries = stream.iterator.nn
+            val names = java.util.TreeSet[String]()
+            while entries.hasNext do names.add(entries.next.nn.toString)
+            val ordered = names.iterator.nn
+            while ordered.hasNext do found.add(ordered.next.nn.tt)
+          finally stream.close()
+        catch case _: Exception => ()
+
+    val named: List[Text] =
+      summon[Environment].variable(t"PKG_CONFIG_PATH").lay(List[Text]()): paths =>
+        paths.cut(java.io.File.pathSeparator.nn.tt).filter(_ != t"")
+
+    val packaged: List[Text] =
+      List(t"/opt/homebrew/opt", t"/usr/local/opt", t"/home/linuxbrew/.linuxbrew/opt")
+      . bind(children(_)).map { directory => t"$directory/lib/pkgconfig" }
+
+    val system: List[Text] =
+      List(t"/usr/local/lib/pkgconfig", t"/usr/lib/pkgconfig", t"/usr/lib64/pkgconfig") +
+        children(t"/usr/lib").filter(_.s.endsWith("-linux-gnu"))
+        . map { directory => t"$directory/pkgconfig" }
+
+    def version(file: jnf.Path): Optional[Text] =
+      try
+        val lines = jnf.Files.readAllLines(file).nn.iterator.nn
+        var found: Optional[Text] = Unset
+
+        while found.absent && lines.hasNext do
+          val line: String = lines.next.nn
+          if line.startsWith("Version:") then found = line.substring(8).nn.trim.nn.tt
+
+        found
+      catch case _: Exception => Unset
+
+    def within(found: Text): Boolean = found == release || found.s.startsWith(release.s + ".")
+
+    (named + packaged + system).seek: directory =>
+      val file = jnf.Path.of(directory.s, name.s + ".pc").nn
+      jnf.Files.isRegularFile(file) && version(file).lay(false)(within(_))
+
+    . let: directory =>
+      Optional(jnf.Path.of(directory.s).nn.getParent).let(_.toString.tt)
+
   def keystore(directory: Text): Optional[Text] =
     val file = java.nio.file.Path.of(directory.s, "debug.keystore").nn
 

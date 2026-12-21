@@ -48,7 +48,8 @@ import soundness.*
 //
 // A requirement may also be of the host (hosts.md §6): `require java.base` says which module
 // of the Java platform the step's code uses. The host provides it, to the compiler as to the
-// code, so it is neither a step nor anything to resolve, and is kept apart as `hosted`.
+// code, so it is neither a step nor anything to resolve, and is kept apart as `hosted`. So is
+// one named by a domain which a `host` line is of: `require openssl.org/libssl`.
 //
 // A module's toolchain is a chain of deltas (fury.md §5): the toolchains it uses and all they
 // extend, each after every one it extends (`Inheritance`), then the module's own `tool`
@@ -248,8 +249,9 @@ object Recipe:
                               Plan.local(include.module, project.id).absent },
                 supplied  = required.filter { require =>
                               Plan.local(require.module, project.id).absent &&
-                                !Plan.hosted(require.module) },
-                hosted    = required.map(_.module).filter(Plan.hosted(_)),
+                                !Plan.hosted(require.module, module.hosts(project)) },
+                hosted    = required.map(_.module)
+                            . filter(Plan.hosted(_, module.hosts(project))),
                 plugins   = constituents.bind { component =>
                               component.module.let(Plan.local(_, project.id))
                               . lay(List[Plan.Step]())(List(_)) },

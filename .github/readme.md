@@ -395,9 +395,21 @@ which is launched. The other settings are a type's own:
   (`assemble app`, with `path main.wasm`), and that component is made first.
 - `exe/<platform>` is linked through LLVM, so `clang` is needed, and only for the platform of
   the machine which links it: one for another platform is reported as not made, since nothing
-  here links across platforms. Resources on the classpath are embedded in it. Each
-  `set link-option` line is one more word for the linker, as a library kept outside its usual
-  directories needs: `set link-option -L/opt/homebrew/opt/openssl@3/lib`.
+  here links across platforms. Resources on the classpath are embedded in it. A
+  library it is linked with is required of the host, by its domain and the name its
+  `pkg-config` file has:
+
+  ```
+  module app
+    host openssl.org 3
+    require openssl.org/libssl
+  ```
+
+  The linker is told the directory of the first `libssl.pc` whose version is within that
+  release (as `3.6.2` is within `3`), of those `PKG_CONFIG_PATH` names, those of Homebrew's
+  packages, and the system's own. Nothing is run to find it, and no path is written in the
+  build file; a module which requires a library the machine has none of is reported, and not
+  built.
 - `android-app`: `package`, `label`, `min-api` (26), `target-api` (36), `version-code` (1),
   `version-name` (1.0) and each `permission` are what an Android manifest would say. The module
   is compiled against Android itself by requiring it of its host:
@@ -405,7 +417,7 @@ which is launched. The other settings are a type's own:
   ```
   host android.com android-34
   module dice
-    require android.platform
+    require android.com/platform
   ```
 
   The classes are those of that release in the Android SDK which `ANDROID_HOME` names
@@ -426,6 +438,10 @@ A requirement may be of the host the code runs on: `require java.base` names a m
 Java platform, by one name with a dot in it and no domain before it. The host provides it, so
 it is neither built nor resolved; a `host` line (`host openjdk.org jdk-25`) says which release of
 the host is meant, and `fury check` warns of such a requirement where none does.
+A contract may also be named as what is fetched is, by a domain and a name within it
+(`require openssl.org/libssl`, `require android.com/platform`): it is of the host where a
+`host` line of the module or of its project is of that domain, and is otherwise something to
+fetch.
 
 Toolchains are a flat set, each with a name. One may `extend` others, and is then a delta over
 them: it has what they have, and what it says itself stands over what they say. A project or a
