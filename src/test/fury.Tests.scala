@@ -1071,6 +1071,42 @@ project plays
                   ( t"-experimental", t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"64",
                     t"-language:experimental.captureChecking" ) )
 
+      test(m"a key is of its parts, in their order, and of nothing else"):
+        val parts: List[Text] = List(t"compiler 3.9", t"source a.scala 01", t"step x/core interface 02")
+
+        ( Caching.key(parts) == Caching.key(parts),
+          Caching.key(parts) == Caching.key(parts.reverse),
+          Caching.key(parts) == Caching.key(parts + List(t"option -Ycc-new")) )
+
+      . assert(_ == (true, false, false))
+
+      test(m"an entry is found once it is moved to its key, and not before"):
+        import pyrocosm.Filing
+        import environments.javaBaseEnvironment
+        val key: Text = Caching.key(List(t"test ${java.util.UUID.randomUUID.toString.tt}"))
+
+        Caching.pending().lay((false, false, false, t"")): pending =>
+          unsafely(Filing.replace(t"$pending/classes/a.class".as[Path on Linux], t"first"))
+          val before: Boolean = Caching.lookup(key).present
+          val made = Caching.Entry(key, pending, t"i", Caching.content(t"$pending/classes"), false, 1, 0, 5L)
+          val kept = Caching.commit(pending, made, t"x/core", t"jvm", false)
+          val found = Caching.lookup(key)
+
+          // The same key again, made by another: the first stands, and the second is gone.
+          val second: Boolean = Caching.pending().lay(false): again =>
+            unsafely(Filing.replace(t"$again/classes/a.class".as[Path on Linux], t"second"))
+            val other = Caching.commit(again, made.copy(directory = again), t"x/core", t"jvm", false)
+            val gone: Boolean = !unsafely(Filing.exists(again.as[Path on Linux]))
+            other.directory == kept.directory && gone
+
+          val text: Text =
+            unsafely(Filing.text(t"${kept.classes}/a.class".as[Path on Linux])).or(t"")
+
+          Caching.discard(kept.directory)
+          (before, found.lay(false)(_.content == made.content), second, text)
+
+      . assert(_ == (false, true, true, t"first"))
+
       test(m"a universe for a platform is covered by each less specific one"):
         ( Universes.lineage(t"nir/linux/arm64"),
           Universes.covers(t"nir/linux", t"nir/linux/arm64"),

@@ -143,6 +143,8 @@ object settings:
     mvn"dev.propensive:anthology-apk:$soundness",            // Android packages
     mvn"dev.propensive:anthology-oci:$soundness",            // WebAssembly as an OCI artifact
     mvn"dev.propensive:aviation-core:$soundness",            // instants and durations
+    mvn"dev.propensive:degustation-core:$soundness",         // a step's interface, from its
+    mvn"dev.propensive:degustation-tasty:$soundness",        // TASTy, as LIRA's atoms
     mvn"dev.propensive:eucalyptus-core:$soundness",          // typed logging, and its sinks
     mvn"dev.propensive:exoskeleton-completions:$soundness",  // cli + tab-completion
     mvn"dev.propensive:exoskeleton-manpage:$soundness",      // `fury install`'s manpage

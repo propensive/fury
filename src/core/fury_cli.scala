@@ -62,6 +62,8 @@ object ui:
   val Edit = Subcommand("edit", "rewrite the build file, keeping what it says")
   val Reduce = Subcommand("reduce", "delete each dependency a module has anyway")
   val Hash = Subcommand("hash", "fetch each file named by its address, and write its hash")
+  val Cache = Subcommand("cache", "say what is kept of earlier builds, or clear it")
+  val Clear = Subcommand("clear", "delete everything which is kept of earlier builds")
 
 object Client uses parasite.threads, surveillance.Watcher:
   def run(): Unit =
@@ -109,7 +111,22 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
 
       ambient:
         Building.run
-          ( summon[WorkingDirectory].directory(), targets, asked.universe, width, asked.artifacts )
+          ( summon[WorkingDirectory].directory(), targets, asked.universe, width, asked.artifacts,
+            asked.fresh )
+
+    case ui.Cache() :: ui.Clear() :: _ =>
+      ambient:
+        val (entries, bytes) = Caching.measure()
+        Caching.clear()
+        Out.println(t"fury: cleared $entries entries, of ${bytes/(1024*1024)} MiB, from ${Caching.store}")
+        Exit.Ok
+
+    case ui.Cache() :: _ =>
+      ambient:
+        val (entries, bytes) = Caching.measure()
+        Out.println(t"fury: $entries entries, of ${bytes/(1024*1024)} MiB, are kept in ${Caching.store}")
+        Out.println(t"fury: `fury cache clear` deletes them")
+        Exit.Ok
 
     case ui.Edit() :: ui.Reduce() :: _ =>
       ambient:

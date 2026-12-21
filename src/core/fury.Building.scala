@@ -74,7 +74,12 @@ object Building:
   // What some words of a command line ask for: the universe, as `--universe=<name>` or as
   // `--universe <name>`, and each artifact, as `--artifact=<path>` or `--artifact <path>`;
   // with the words which are left.
-  case class Asked(operands: List[Text], universe: Optional[Text], artifacts: List[Text])
+  case class Asked
+    ( operands: List[Text], universe: Optional[Text], artifacts: List[Text],
+      fresh: Boolean = false )
+
+  // Nothing which was made before is used, and what is made stands in its place.
+  val uncached: Text = t"--no-cache"
 
   def asked(words: List[Text]): Asked =
     val universal: Text = t"--universe"
@@ -82,6 +87,7 @@ object Building:
     var universe: Optional[Text] = Unset
     var awaited: Optional[Text] = Unset
     var operands: List[Text] = Nil
+    var fresh: Boolean = false
 
     val artifacts: List[Text] = List.build: artifacts =>
       def take(flag: Text, value: Text): Unit =
@@ -92,12 +98,13 @@ object Building:
           if awaited.present then
             awaited.let(take(_, word))
             awaited = Unset
+          else if word == uncached then fresh = true
           else if word == universal || word == artifact then awaited = word
           else if word.starts(t"$universal=") then take(universal, word.skip(universal.length + 1))
           else if word.starts(t"$artifact=") then take(artifact, word.skip(artifact.length + 1))
           else operands.add(word)
 
-    Asked(operands, universe, artifacts)
+    Asked(operands, universe, artifacts, fresh)
 
   // The universes which are built, and not only planned.
   val built: Set[Text] = Set(Plan.jvm, Scalajs.universe, Scalanative.universe)
@@ -126,7 +133,8 @@ object Building:
       targets:   List[Text],
       asked:     Optional[Text],
       width:     Int,
-      artifacts: List[Text] = Nil )
+      artifacts: List[Text] = Nil,
+      fresh:     Boolean    = false )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
@@ -209,7 +217,7 @@ object Building:
                       val what: Text = t"this is the plan for ${plan.universe}"
                       Out.println(t"fury: $label $what, which nothing builds yet")
                       Unfinished
-                    else Construction.run(build, plan, root, width, chosen, universe)
+                    else Construction.run(build, plan, root, width, chosen, universe, fresh)
 
                   outcomes.seek(_ != Exit.Ok).or(Exit.Ok) ):
               fault =>
