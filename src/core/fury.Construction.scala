@@ -46,10 +46,10 @@ import pyrocosm.standardRendering.given
 
 object BuildFailed extends Status(5, t"the build failed")
 
-// The plan, carried out, for the `jvm` universe or for Scala.js (`sjsir`, `Scalajs`): each
-// step's sources compiled against the output of the steps it includes, a step as soon as those
-// it needs are done, and several at once; and then, for Scala.js, each artifact of the modules
-// the build is of linked.
+// The plan, carried out, for the JVM, Scala.js or Scala Native (`Backend`): each step's
+// sources compiled against the output of the steps it includes, a step as soon as those it
+// needs are done, and several at once; and then each artifact of the modules the build is of
+// which is made from that universe (`Linking`).
 //
 // This is Fever's work (fury.md §4), done here until Fever can `compile`: the compiler is the
 // one Fury itself was built with, which Anthology drives (`Dotty`), so a build file's own word about its compiler's
@@ -204,7 +204,7 @@ object Construction:
     val order: List[Plan.Step] = plan.steps.linearized
     val store: Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
     val home: Text = t"$store/${Digests.of(root)}"
-    val scalajs: Boolean = plan.universe == Scalajs.universe
+    val backend: Optional[Backend] = Backend.of(plan.universe)
 
     // What a step makes is kept by the universe it was made for, unless that is the JVM.
     def kept(step: Plan.Step): Text =
@@ -216,11 +216,35 @@ object Construction:
 
     // The libraries every step has: the compiler's own, and before them, for Scala.js, the
     // builds of them which have its IR.
-    lazy val platform: List[Text] =
-      if !scalajs then Nil else Scalajs.library.bind(Fetching.kept(fetched, _).lay(List[Text]())(List(_)))
-
+    lazy val platform: List[Text] = backend.lay(List[Text]())(_.libraries(fetched))
     lazy val standard: List[Text] = platform + Dotty.jars(Dotty.library)
-    lazy val faults: List[Text] = if scalajs then Scalajs.faults(fetched) else Nil
+    lazy val faults: List[Text] = backend.lay(List[Text]())(_.faults(fetched))
+
+    // What an artifact is made with, beside what its step made: the libraries of its universe.
+    lazy val runtime: List[Text] = if backend.absent then standard else platform
+
+    val modules: Map[Plan.Step, (Model.Project, Model.Module)] = Map.build: modules =>
+      build.project.each: project =>
+        project.module.each: module =>
+          modules(Plan.Step(project.id, module.name)) = (project, module)
+
+    // Android, which a step requires as the host it runs on (`require android.platform`): the
+    // classes of the release its `host` line names, which a step is compiled against and is
+    // not made of. They are those of the Android SDK the environment names.
+    def android(step: Plan.Step): Optional[Text] =
+      modules.at(step).let: (project, module) =>
+        if !module.require.exists(_.module == Linking.android) then Unset else
+          module.host.or(project.host).let: host =>
+            summon[Environment].variable(t"ANDROID_HOME").let: home =>
+              val jar: Text = t"$home/platforms/${host.tag}/android.jar"
+              if path(jar).let(Filing.exists(_)).or(false) then jar else Unset
+
+    def hosting(step: Plan.Step): List[Text] =
+      modules.at(step).lay(List[Text]()): (project, module) =>
+        if !module.require.exists(_.module == Linking.android) || android(step).present then Nil
+        else
+          val release: Text = module.host.or(project.host).lay(t"no release, having no host line")(_.tag)
+          List(t"it needs ${Linking.android} of $release, which ANDROID_HOME has no platform of")
 
     // What answers a dependency from beyond the build: a file which was fetched from its
     // address, or what the compiler's own distribution has.
@@ -244,7 +268,8 @@ object Construction:
     def classpath(recipe: Recipe): List[Text] =
       distinct
         ( (recipe.includes + recipe.requires).bind(exports.at(_).or(Nil)) +
-            (recipe.external + recipe.supplied).bind(beyond(_).or(Nil)) + standard )
+            (recipe.external + recipe.supplied).bind(beyond(_).or(Nil)) +
+            android(recipe.step).lay(List[Text]())(List(_)) + standard )
 
     // A compiler plugin is given to a compiler as one jar, of what the step made and all it
     // needs to run: a plugin is known, to the compiler and to itself, by the one file it is.
@@ -261,8 +286,18 @@ object Construction:
           _ => Jars.assemble(entries, t"${kept(plugin)}/plugin.jar").or(entries.join(t":")) )
       . nn
 
+    // The artifact another is made of: that of the module its module assembles, at the path
+    // it is assembled from.
+    def assembled(step: Plan.Step, product: Model.Product): Optional[(Plan.Step, Model.Product)] =
+      if Linking.family(product.`type`) != Linking.image then Unset else
+        modules.at(step).let(_(1).assemble).let: assembly =>
+          Plan.local(assembly.module, step.project).let: source =>
+            modules.at(source).let: (_, module) =>
+              module.artifact.seek { made => assembly.path.lay(true)(_ == made.path) }
+              . let((source, _))
+
     def obstacles(recipe: Recipe): List[Text] =
-      faults + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
+      faults + hosting(recipe.step) + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
         if !Fetching.remote(need.module) then
           if supplied(need).present then Nil
           else List(t"it needs ${need.module} from beyond the build, which nothing resolves yet")
@@ -278,16 +313,30 @@ object Construction:
     val board: Optional[Board] = Boards.board(t"fury: build ${plan.label}")
     val journal: Journal = Journal(board, columns)
 
-    // The artifacts to link once their module is built: those of each module the build is of,
-    // or of them the ones which were chosen for it. Only Scala.js is linked yet.
+    // The artifacts to make once their module is built: those of each module the build is of
+    // which are made from the universe it is for, or of them the ones which were chosen for
+    // it. An artifact which is made of another, as an image is of the component its module
+    // assembles, has that one made before it.
     val products: List[(Plan.Step, Model.Product)] =
-      if !scalajs then Nil else plan.targets.bind: step =>
+      val wanted: List[(Plan.Step, Model.Product)] = plan.targets.bind: step =>
         val paths: Optional[List[Text]] = chosen.at(step.reference)
 
-        build.project.filter(_.id == step.project).bind(_.module.filter(_.name == step.module))
-        . bind(_.artifact)
+        modules.at(step).lay(List[Model.Product]())(_(1).artifact)
         . filter { product => paths.lay(true)(_.exists(_ == product.path)) }
+        . filter { product => Linking.universe(product.`type`) == plan.universe }
         . map((step, _))
+
+      List.build: products =>
+        val seen: Set[Text] = Set.build: seen =>
+          def add(step: Plan.Step, product: Model.Product): Unit =
+            val name: Text = t"${step.reference} ${product.path}"
+
+            if !seen.has(name) then
+              assembled(step, product).let(add(_, _))
+              seen.add(name)
+              products.add((step, product))
+
+          wanted.each(add(_, _))
 
     val total: Int = order.count { _ => true } + products.count { _ => true }
 
@@ -346,7 +395,7 @@ object Construction:
 
     val unapplied: List[Text] =
       distinct(order.bind { step => recipes.at(step).lay(List[Text]())(_.unapplied) })
-      . filter { name => !scalajs || name != Scalajs.component }
+      . filter { name => backend.lay(true)(_.component != name) }
 
     if !unapplied.nil then
 journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(t", ")}")
@@ -363,17 +412,17 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           journal.line(t"fury: fetching $address")
           Fetching.fetch(fetched, address)
 
-    // And so are the libraries of Scala.js, where the build is for it.
-    if scalajs then
-      Scalajs.version.let: version =>
-        journal.line(t"fury: for Scala.js $version")
+    // And so are the libraries of the universe, where the build is not for the JVM.
+    backend.let: backend =>
+      backend.version.let: version =>
+        journal.line(t"fury: for ${backend.component} $version")
 
-      Scalajs.library.each: address =>
+      backend.addresses.each: address =>
         if Fetching.kept(fetched, address).absent then
           journal.line(t"fury: fetching $address")
           Fetching.fetch(fetched, address)
 
-        if Fetching.kept(fetched, address).present && !Scalajs.hashes.defines(address) then
+        if Fetching.kept(fetched, address).present && !backend.hashes.defines(address) then
           journal.line(t"fury: $address is used as it was fetched: Fury has no hash for it")
 
     def sources(recipe: Recipe): List[Text] = recipe.sources.bind(files(root, _))
@@ -401,7 +450,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           val plugins: List[Text] = recipe.plugins.map { plugin => t"-Xplugin:${packaged(plugin)}" }
 
           val universal: List[Text] =
-            if scalajs && !recipe.options.has(Scalajs.option) then List(Scalajs.option) else Nil
+            backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_))
 
           val options: List[Text] =
             universal + recipe.options + reporting + plugins + List(t"-sourceroot", root)
@@ -574,37 +623,56 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       val name: Text = t"${step.reference} ${product.path}"
       val abandoned: Boolean = board.let(_.aborted).or(false)
 
-      def setting(key: Text): Optional[Text] = product.set.seek(_.key == key).let(_.value)
+      // Where an artifact is, which is by the universe it is made from.
+      def place(step: Plan.Step, product: Model.Product): Text =
+        t"${kept(step)}/artifacts/${product.path}"
+
+      def wit(step: Plan.Step): Optional[Text] =
+        modules.at(step).let: (_, module) =>
+          module.source.seek(_.form == t"wit").let: source =>
+            val glob: Text = source.glob
+            t"$root/${if glob.ends(t"/**") then glob.skip(3, Rtl) else glob}"
 
       if !verdicts.at(step).let(_.done).or(false) || abandoned then
         unlinked.incrementAndGet()
-        journal.line(t"  - $name: not linked, since ${step.reference} was not built")
-      else if product.`type` != Scalajs.application then
-        unlinked.incrementAndGet()
-        journal.line(t"  ✗ $name: not linked: nothing links ${product.`type`} yet")
+        journal.line(t"  - $name: not made, since ${step.reference} was not built")
       else
         linking.set(name)
         gauge()
 
-        val result: Scalajs.Linked =
-          Scalajs.link
-            ( out(step),
-              distinct(exports.at(step).or(Nil).filter(_ != out(step)) + platform),
-              setting(Scalajs.main),
-              setting(Scalajs.optimizer).or(t"fast"),
-              t"${kept(step)}/link",
-              t"${kept(step)}/artifacts/${product.path}" )
+        // An image is of a component, and is described by the WIT and the world of it.
+        val source: Optional[(Plan.Step, Model.Product)] = assembled(step, product)
+        val origin: Plan.Step = source.lay(step)(_(0))
+
+        val world: Optional[Text] =
+          source.lay(product)(_(1)).set.seek(_.key == Linking.world).let(_.value)
+
+        val result: Linking.Linked =
+          Linking.link:
+            Linking.Job
+              ( kind      = product.`type`,
+                classes   = out(step),
+                classpath = distinct(exports.at(step).or(Nil).filter(_ != out(step)) + runtime),
+                settings  = product.set,
+                scratch   = t"${kept(step)}/link",
+                file      = place(step, product),
+                wit       = wit(origin),
+                made      = source.let(place(_, _)),
+                world     = world,
+                platform  = android(step),
+                keystore  = if Linking.family(product.`type`) != Linking.apk then Unset
+                            else Linking.keystore(t"$store/android") )
 
         linking.set(t"")
 
         result match
-          case Scalajs.Linked.Done(file, bytes, millis, said) =>
+          case Linking.Linked.Done(file, bytes, millis, said) =>
             journal.line(t"  ✓ $name: ${bytes/1024} KiB in ${seconds(millis)}, at $file")
             said.each { message => journal.line(t"      $message") }
 
-          case Scalajs.Linked.Failed(said, millis) =>
+          case Linking.Linked.Failed(said, millis) =>
             unlinked.incrementAndGet()
-            journal.line(t"  ✗ $name: not linked, in ${seconds(millis)}")
+            journal.line(t"  ✗ $name: not made, in ${seconds(millis)}")
             said.each { message => journal.line(t"      $message") }
 
       ended.incrementAndGet()

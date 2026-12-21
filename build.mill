@@ -138,6 +138,10 @@ object settings:
     mvn"dev.propensive:anthology-scala:$soundness",          // the compiler, until Fever compiles
     mvn"dev.propensive:anthology-java:$soundness",           // the Java compiler
     mvn"dev.propensive:anthology-link:$soundness",           // the Scala.js linker
+    mvn"dev.propensive:anthology-nir:$soundness",            // the Scala Native linker
+    mvn"dev.propensive:anthology-dex:$soundness",            // Android's dexer
+    mvn"dev.propensive:anthology-apk:$soundness",            // Android packages
+    mvn"dev.propensive:anthology-oci:$soundness",            // WebAssembly as an OCI artifact
     mvn"dev.propensive:aviation-core:$soundness",            // instants and durations
     mvn"dev.propensive:eucalyptus-core:$soundness",          // typed logging, and its sinks
     mvn"dev.propensive:exoskeleton-completions:$soundness",  // cli + tab-completion
@@ -187,6 +191,11 @@ object deps extends CruxModule:
 // A module compiled with the pinned fork, against the pinned libraries.
 trait Fork extends CruxScalaModule:
   def crux = deps
+
+  // Google's repository has what Maven Central does not (R8, which dexes for Android), and is
+  // last so that it is asked for that alone.
+  override def repositories: T[Seq[String]] = Task:
+    super.repositories() :+ "https://maven.google.com"
 
 trait Project extends Module:
   def moduleDir = super.moduleDir / os.up / "src"

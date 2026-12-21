@@ -340,23 +340,34 @@ module core
 A `universe` line may name several universes, and is then what would be written for each of
 them. A universe is named by one line of a module, and no more.
 
-A build is for one universe. `fury build <module> --universe sjsir` (or `--universe=sjsir`) says
+`fury build` takes one module or several, and plans them together. A build is for one
+universe. `fury build <module> --universe sjsir` (or `--universe=sjsir`) says
 which; where nothing does it is the JVM, unless the module names universes of which the JVM is
 not one, and names one alone, when it is that one. So a module which is for Scala.js only is
 built for it by `fury build <module>`. A command of the build file is built for the universe
 its modules would each be built for, where that is the same for them all.
 
-### Scala.js
+### Other universes, and artifacts
 
 In the `sjsir` universe a step is compiled by the same compiler, with `-scalajs`, so that it
-writes Scala.js IR beside its classes, against the Scala.js builds of the libraries every step
-has. Those are fetched once and kept, as a file named by its address is: the ones which are
-Scala's from the compiler's release, and Scala.js's library of Java from Maven Central, each
-held to the hash Fury was built with. The classes are still written, since a macro or a compiler
-plugin is run from them.
+writes Scala.js IR beside its classes; in `nir`, with Scala Native's compiler plugin, so that it
+writes NIR. Either is compiled against the builds of the standard libraries for that universe,
+which are fetched once and kept, as a file named by its address is: those which are Scala's from
+the compiler's release, and the rest from Maven Central, each held to the hash Fury was built
+with where it has one. The classes are still written, since a macro or a compiler plugin is run
+from them.
 
-An artifact of the type `js-app` is then linked from the module's IR and what it reaches, by the
-Scala.js linker of the release Fury was built with, into one script:
+An artifact is made from what its module compiled in one universe, by the tool of the release
+Fury was built with, which Anthology drives:
+
+| type | from | what it is |
+|---|---|---|
+| `js-app` | `sjsir` | one script of JavaScript |
+| `wasi-component` | `sjsir` | a WebAssembly component of a WIT world |
+| `wasi-oci` | `sjsir` | a component, as an OCI artifact |
+| `exe/<platform>` | `nir` | an executable for one platform |
+| `jvm-app` | `jvm` | a jar which runs, of the module and all it runs with |
+| `android-app` | `jvm` | an Android package, dexed and signed |
 
 ```
 module app
@@ -369,16 +380,42 @@ module app
     set optimizer closure
 ```
 
-`main-class` names the object whose `main` runs when the script is loaded; without it nothing
-runs. `optimizer` is `fast` where nothing is said, which is the linker's own optimizer; `none`
-is without it; and `closure` is with it and then through Google's Closure compiler, without the
-checks a program in production does without. No source map is written.
+`main-class` names the object whose `main` runs: for a script it may be left out, when nothing
+runs as it is loaded; an executable needs one; and for an Android package it is the activity
+which is launched. The other settings are a type's own:
 
-`fury build <module>` links every artifact of the module, and `--artifact <path>` (which may be
-given more than once) only those it names; a `build` step of a command links those its
-`artifact` lines name, or all of them. Each is written beneath the step's output, under
-`sjsir/artifacts`, and where it is is said when it is linked. An artifact of another type is
-reported as not linked, and the status is 5.
+- `js-app` and `wasi-component`: `optimizer` is `fast` where nothing is said, which is the
+  linker's own optimizer; `none` is without it; and `closure`, for a script, is with it and then
+  through Google's Closure compiler, without the checks a program in production does without.
+  No source map is written.
+- `wasi-component`: `world` names the world of the WIT which the module has as a source of the
+  form `wit` (`source wit/** wit`). `wasm-tools` and the scala-wasm fork of `wit-bindgen` are
+  needed on the path.
+- `wasi-oci` has no settings. Its module assembles the module whose component it is
+  (`assemble app`, with `path main.wasm`), and that component is made first.
+- `exe/<platform>` is linked through LLVM, so `clang` is needed, and only for the platform of
+  the machine which links it: one for another platform is reported as not made, since nothing
+  here links across platforms. Resources on the classpath are embedded in it.
+- `android-app`: `package`, `label`, `min-api` (26), `target-api` (36), `version-code` (1),
+  `version-name` (1.0) and each `permission` are what an Android manifest would say. The module
+  is compiled against Android itself by requiring it of its host:
+
+  ```
+  host android.com android-34
+  module dice
+    require android.platform
+  ```
+
+  The classes are those of that release in the Android SDK which `ANDROID_HOME` names
+  (`platforms/android-34/android.jar`), and a module which requires them where there are none
+  is not built. The package is signed with a debug key, which Fury makes once and keeps in its
+  cache.
+
+`fury build <module>` makes every artifact of the module which is made from the universe the
+build is for, and `--artifact <path>` (which may be given more than once) only those it names;
+a `build` step of a command makes those its `artifact` lines name, or all of them. Each is
+written beneath the step's output, under `artifacts`, and where it is is said when it is made.
+An artifact which cannot be made is reported with the reason, and the status is 5.
 
 A module which names universes may not need, in one of them, a module which names universes and
 not that one; `fury check` reports it.
@@ -438,16 +475,14 @@ from `base` alone.
 
 This is a first build, and a plain one:
 
-- The `jvm` and `sjsir` universes are built, from Scala and Java sources; a `form resource`
-  source is copied. Where a module has both, the Scala compiler is shown the Java sources and
-  compiles its own, and the Java compiler of the JDK Fury runs on then compiles the Java
-  against what was made.
-  `fury build <module> --universe=nir` plans the build for Scala Native, and shows the plan,
-  but carries nothing out.
+- Every universe is built, from Scala and Java sources; a `form resource` source is copied.
+  Where a module has both, the Scala compiler is shown the Java sources and compiles its own,
+  and the Java compiler of the JDK Fury runs on then compiles the Java against what was made.
 - Every step of a build is built for its universe, a compiler plugin among them, though a
-  plugin runs on the JVM whatever it is used to compile.
-- Only a `js-app` artifact is made, and only as a script: no artifact of the JVM is, and none
-  which is WebAssembly or a module of ECMAScript.
+  plugin runs on the JVM whatever it is used to compile. A plugin is given to the compiler as
+  one jar, of what its step made and all that needs.
+- A script is the only form of JavaScript which is linked, and a component the only form of
+  WebAssembly; an executable is linked for the machine's own platform alone.
 - The compiler is the one Fury was built with, whatever version the build file names. Anthology
   drives it (`Scalac`), inside Fury, in a classloader of its own, so that a macro or a compiler
   plugin a step compiles is the one a later step uses. Fever is to do this work, and does not
@@ -481,8 +516,7 @@ operand: a command takes nothing it does not say it takes.
 
 The modules a command builds, and those it runs, are built together, as one plan. That is as far
 as a command is yet carried out: nothing runs a module, extracts from the store or watches a
-file, and a step's choice of option changes nothing, nor its choice of artifact unless the
-build is for Scala.js. Each of these is said, and a
+file, and a step's choice of option changes nothing. Each of these is said, and a
 command with a `run` or an `extract` ends with status 7.
 
 A command may not have the name of one of Fury's own subcommands: `command build` or `command

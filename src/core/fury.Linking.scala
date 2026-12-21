@@ -1,0 +1,299 @@
+                                                                                                  /*
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                                                                                                  ┃
+┃                                 ╭───╮╭───╮                                                       ┃
+┃                                 │   ││   │                                                       ┃
+┃                                 │   │╰───╯                                                       ┃
+┃                                 │   │╭───╮╭───╮╌────╮╭─────────╮                                 ┃
+┃                                 │   ││   ││   ╭──╮  ││   ╭─╮   │                                 ┃
+┃                                 │   ││   ││   │  ╰──╯│   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   ╰─╯   │                                 ┃
+┃                                 ╰───╯╰───╯╰───╯      ╰─────╌╰──╯                                 ┃
+┃                                                                                                  ┃
+┃    LIRA, version 0.1.0.                                                                          ┃
+┃    © Copyright 2026 Jon Pretty, Propensive OÜ.                                                   ┃
+┃                                                                                                  ┃
+┃    The primary distribution site is:                                                             ┃
+┃                                                                                                  ┃
+┃        https://lira.nexus/                                                                       ┃
+┃                                                                                                  ┃
+┃    Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file     ┃
+┃    except in compliance with the License. You may obtain a copy of the License at                ┃
+┃                                                                                                  ┃
+┃        https://www.apache.org/licenses/LICENSE-2.0                                               ┃
+┃                                                                                                  ┃
+┃    Unless required by applicable law or agreed to in writing,  software distributed under the    ┃
+┃    License is distributed on an "AS IS" BASIS,  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,    ┃
+┃    either express or implied. See the License for the specific language governing permissions    ┃
+┃    and limitations under the License.                                                            ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                                                                                  */
+package fury
+
+import soundness.*
+
+import org.scalajs.linker.interface.StandardConfig
+import scala.scalanative.build.NativeConfig
+
+import filesystemBackends.javaBaseFilesystem
+import probates.cancelProbate
+import systems.javaBaseSystem
+import workingDirectories.javaBaseWorkingDirectory
+
+// An artifact, made from what a step compiled: each type of artifact is a format which one of
+// Anthology's toolchains reaches from the universe the step was compiled for, and the tools on
+// the way are those of the releases Fury was built with.
+//
+//  - `js-app`, from `sjsir`: one script, which runs the `main` of `main-class` when it is
+//    loaded, if one is named. `optimizer` is `fast` where nothing is said, which is the
+//    linker's own; `none` is without it; and `closure` is with it and then through Google's
+//    Closure compiler, without the checks a program in production does without.
+//  - `wasi-component`, from `sjsir`: a WebAssembly component of the `world` it names, of the
+//    WIT the module has as a source of the form `wit`. It needs `wasm-tools` and `wit-bindgen`.
+//  - `wasi-oci`, from a component the module assembles: that component as an OCI artifact.
+//  - `exe/<platform>`, from `nir`: an executable which runs the `main` of `main-class`, for the
+//    platform of the machine which links it, and no other: nothing here links across platforms.
+//    It needs `clang`.
+//  - `jvm-app`, from `jvm`: a jar of the step and all it runs with, which runs `main-class`.
+//  - `android-app`, from `jvm`: the same classes as an Android package, dexed and signed, whose
+//    activity is `main-class`, and whose manifest is its settings: `package`, `label`,
+//    `min-api`, `target-api`, `version-code`, `version-name`, and each `permission`.
+object Linking:
+  val script: Text = t"js-app"
+  val component: Text = t"wasi-component"
+  val image: Text = t"wasi-oci"
+  val executable: Text = t"exe"
+  val jar: Text = t"jvm-app"
+  val apk: Text = t"android-app"
+
+  // Android as a step requires it, of the release its `host` line names.
+  val android: Text = t"android.platform"
+
+  val main: Text = t"main-class"
+  val optimizer: Text = t"optimizer"
+  val world: Text = t"world"
+
+  def family(kind: Text): Text = kind.cut(t"/").head
+
+  // The universe an artifact of a type is made from, where anything makes it.
+  def universe(kind: Text): Optional[Text] =
+    val family: Text = this.family(kind)
+
+    if family == script || family == component || family == image then Scalajs.universe
+    else if family == executable then Scalanative.universe
+    else if family == jar || family == apk then Plan.jvm
+    else Unset
+
+  // The platform of the machine Fury runs on, as an executable's type names one.
+  def host: Text =
+    val name: String = java.lang.System.getProperty("os.name").nn.toLowerCase.nn
+    val machine: String = java.lang.System.getProperty("os.arch").nn.toLowerCase.nn
+    val system: Text = if name.contains("mac") then t"darwin" else if name.contains("win") then t"windows" else t"linux"
+    val processor: Text = if machine.contains("aarch64") || machine.contains("arm64") then t"arm64" else t"amd64"
+    t"$system/$processor"
+
+  enum Linked:
+    case Done(file: Text, bytes: Long, millis: Long, said: List[Text])
+    case Failed(said: List[Text], millis: Long)
+
+  // What is to be linked: the classes of the step and what they run with, the settings of the
+  // artifact, and where it is to be. A component has the directory of its WIT, an image the
+  // component it is made of and that component's WIT and world, and an Android package the
+  // platform it is dexed against and the keystore it is signed by.
+  case class Job
+    ( kind:      Text,
+      classes:   Text,
+      classpath: List[Text],
+      settings:  List[Model.Setting],
+      scratch:   Text,
+      file:      Text,
+      wit:       Optional[Text] = Unset,
+      made:      Optional[Text] = Unset,
+      world:     Optional[Text] = Unset,
+      platform:  Optional[Text] = Unset,
+      keystore:  Optional[Text] = Unset ):
+
+    def setting(key: Text): Optional[Text] = settings.seek(_.key == key).let(_.value)
+    def each(key: Text): List[Text] = settings.filter(_.key == key).map(_.value)
+
+  // What the linker says which a reader wants: its warnings and its errors.
+  private final class Hearing extends Loggable:
+    type Self = Link.Event
+    val said: java.util.concurrent.ConcurrentLinkedQueue[Text] =
+      java.util.concurrent.ConcurrentLinkedQueue()
+
+    def log(level: Log.Level, timestamp: Long, event: => Link.Event): Unit =
+      if level == Log.Level.Warn || level == Log.Level.Fail then event match
+        case Link.Event.Message(message) => said.add(message)
+        case _                           => ()
+
+  private def entry(path: Text): Classpath.Entry.Directory | Classpath.Entry.Jar =
+    if java.nio.file.Files.isDirectory(java.nio.file.Path.of(path.s)) || path.ends(t"/")
+    then Classpath.Entry.Directory(path)
+    else Classpath.Entry.Jar(path)
+
+  private val any: Artifact -> Boolean = _ => true
+
+  private def script(edit: StandardConfig -> StandardConfig): Toolchain.Setting =
+    Toolchain.Setting[StandardConfig](any)(edit)
+
+  private def optimized(job: Job): List[Toolchain.Setting] =
+    val chosen: Text = job.setting(optimizer).or(t"fast")
+
+    List(script(_.withSourceMap(false))) +
+      ( if chosen == t"none" then List(script(_.withOptimizer(false)))
+        else if chosen != t"closure" then List(script(_.withOptimizer(true)))
+        else
+          List
+            ( script(_.withOptimizer(true)),
+              script(_.withClosureCompiler(true)),
+              script(_.withSemantics(_.optimized)) ) )
+
+  // One link. A tool names what it writes itself, so it writes into the job's scratch
+  // directory, and what it made is moved to where the artifact is to be.
+  def link(job: Job)(using Monitor, Environment): Linked =
+    val started: Long = java.lang.System.currentTimeMillis
+    def elapsed: Long = java.lang.System.currentTimeMillis - started
+    val hearing: Hearing = Hearing()
+    def said: List[Text] = hearing.said.to[List]
+    val family: Text = this.family(job.kind)
+    val parameter: Text = job.kind.skip(family.length + 1)
+    def refused(reason: Text): Linked = Linked.Failed(List(reason), elapsed)
+
+    def number(key: Text, otherwise: Int): Int =
+      job.setting(key).let { value => safely(value.s.toInt) }.or(otherwise)
+
+    try
+      unsafely:
+        given (Link.Event is Loggable) = hearing
+
+        val emission: Deliverable =
+          Deliverable.Emission
+            ( job.classes.as[Path on Local], LocalClasspath(job.classpath.map(entry(_))*) )
+
+        val entries: List[EntryPoint] =
+          job.setting(main).lay(List[EntryPoint]()) { name => List(EntryPoint(Fqcn(name))) }
+
+        val scratch: Path on Local = job.scratch.as[Path on Local]
+
+        def moved(linked: Path on Local): Linked =
+          val made = java.nio.file.Path.of(linked.encode.s).nn
+          val target = java.nio.file.Path.of(job.file.s).nn
+          java.nio.file.Files.createDirectories(target.getParent)
+          java.nio.file.Files.move(made, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+          Linked.Done(job.file, java.nio.file.Files.size(target), elapsed, said)
+
+        def described: Optional[Wasi.World] =
+          job.wit.let { wit => job.world.let { world => Wasi.World(wit.as[Path on Local], world) } }
+
+        if family == script then
+          moved:
+            Toolchain(sjsEdges()).produce
+              ( emission, Toolchain.Universe.Sjsir, anthology.Js(anthology.Js.Module.Script),
+                scratch, optimized(job), entries )
+
+        else if family == component then
+          described.lay(refused(t"a component names its world, with set world, and has a wit source")):
+            world =>
+              given Wasi.World = world
+              given WasiToolchain = WasiToolchain()
+
+              moved:
+                Toolchain(sjsEdges(), List(sjsEdges.wasi())).produce
+                  ( emission, Toolchain.Universe.Sjsir, Wasi(Wasi.Version.Wasip2), scratch,
+                    List(script(_.withCheckIR(true))) + optimized(job), Nil )
+
+        else if family == image then
+          val made: Optional[Linked] =
+            job.made.let: component =>
+              described.let: world =>
+                given Wasi.World = world
+
+                moved:
+                  Toolchain(ociEdges()).produce
+                    ( Deliverable.Product(component.as[Path on Local]),
+                      Wasi(Wasi.Version.Wasip2), OciImage, scratch, Nil, Nil )
+
+          made.or(refused(t"an image is of a component which the module assembles"))
+
+        else if family == executable then
+          if parameter != host
+          then refused(t"this machine links for $host alone, and nothing here links across platforms")
+          else if entries.nil then refused(t"an executable names what it runs, with set main-class")
+          else Toolchain.Triple.host.lay(refused(t"nothing links for this machine")): triple =>
+            val embedded: Toolchain.Setting =
+              Toolchain.Setting[NativeConfig](any)(_.withEmbedResources(true))
+
+            moved:
+              Toolchain(nativeEdges()).produce
+                ( emission, Toolchain.Universe.Nir, Artifact.Binary(triple), scratch,
+                  List(embedded), entries )
+
+        else if family == jar then
+          moved:
+            Toolchain(jarEdges()).produce
+              ( emission, Toolchain.Universe.Classfile, Artifact.Jar, scratch, Nil, entries )
+
+        else if family == apk then
+          if entries.nil then refused(t"an Android package names its activity, with set main-class")
+          else job.setting(t"package").lay(refused(t"an Android package names itself, with set package")):
+            name =>
+              val settings: List[Toolchain.Setting] =
+                List
+                  ( apkOptions.minApi(number(t"min-api", 26)),
+                    dexOptions.mode.release,
+                    apkOptions.targetApi(number(t"target-api", 36)),
+                    apkOptions.packageName(name),
+                    apkOptions.label(job.setting(t"label").or(name)),
+                    apkOptions.version
+                      ( number(t"version-code", 1), job.setting(t"version-name").or(t"1.0") ) ) +
+                  job.each(t"permission").map(apkOptions.permission(_)) +
+                  job.platform.lay(List[Toolchain.Setting]()): jar =>
+                    List(dexOptions.platform(jar.as[Path on Local]))
+                  + job.keystore.lay(List[Toolchain.Setting]()): store =>
+                    List(apkOptions.keystore(store, t"android", t"androiddebugkey", t"android"))
+
+              moved:
+                Toolchain(dexEdges(), apkEdges()).produce
+                  ( emission, Toolchain.Universe.Classfile, Apk, scratch, settings, entries )
+
+        else refused(t"nothing links ${job.kind} yet")
+
+    catch
+      case error: Link.Error =>
+        val reason: Text = error.reason match
+          case Link.Error.Reason.Failed(trace) => t"${trace.className}: ${trace.message.text}"
+          case _                               => error.message.text
+
+        Linked.Failed(said + List(reason), elapsed)
+
+      case error: Error =>
+        Linked.Failed(said + List(error.message.text), elapsed)
+
+      case error: Exception =>
+        Linked.Failed(said + List(error.toString.tt), elapsed)
+
+  // A keystore to sign an Android package with for debugging, as Android's own tools make
+  // one: made once, in Fury's cache, by the `keytool` of the JDK Fury runs on.
+  def keystore(directory: Text): Optional[Text] =
+    val file = java.nio.file.Path.of(directory.s, "debug.keystore").nn
+
+    if java.nio.file.Files.isRegularFile(file) then file.toString.tt else
+      try
+        java.nio.file.Files.createDirectories(file.getParent)
+        val keytool = java.nio.file.Path.of(java.lang.System.getProperty("java.home").nn, "bin", "keytool").nn
+
+        val process =
+          ProcessBuilder
+            ( keytool.toString, "-genkeypair", "-keystore", file.toString, "-storetype", "PKCS12",
+              "-storepass", "android", "-keypass", "android", "-alias", "androiddebugkey",
+              "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
+              "-dname", "CN=Android Debug,O=Android,C=US" )
+          . redirectErrorStream(true).nn
+          . start().nn
+
+        process.getInputStream.nn.readAllBytes
+        if process.waitFor() == 0 && java.nio.file.Files.isRegularFile(file) then file.toString.tt else Unset
+      catch case _: Exception => Unset

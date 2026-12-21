@@ -48,8 +48,9 @@ object NoPlan extends Status(4, t"the build has no plan")
 // when it is the one universe it names. A module which names no universe is built for
 // whichever that is, and one which names any only for those it names.
 //
-// The JVM and Scala.js (`sjsir`) are built. For Scala.js the artifacts of the module are linked
-// once it is built: all of them, or those `--artifact` names by their paths.
+// Every universe is built. The artifacts of a module which are made from the universe the
+// build is for are made once the module is built: all of them, or those `--artifact` names by
+// their paths.
 //
 // The module is named as `<project>/<module>`, and the modules of the build file at or above
 // the working directory are what tab-completion offers for it.
@@ -99,7 +100,7 @@ object Building:
     Asked(operands, universe, artifacts)
 
   // The universes which are built, and not only planned.
-  val built: Set[Text] = Set(Plan.jvm, Scalajs.universe)
+  val built: Set[Text] = Set(Plan.jvm, Scalajs.universe, Scalanative.universe)
 
   // The universe some modules are built for where none is asked for: the one each of them
   // would be built for alone, where that is the same for them all, and the JVM where it is not.
@@ -176,9 +177,6 @@ object Building:
 
                     NoPlan
                   else
-                    if !artifacts.nil && universe != Scalajs.universe
-                    then Out.println(t"fury: no artifact is made for $universe yet")
-
                     Construction.run(build, plan, root, width, chosen)
 
   // No module was named (↯/f.33.18): the commands of the build file say what its author means

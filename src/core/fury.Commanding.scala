@@ -46,9 +46,8 @@ object Unfinished extends Status(7, t"the command has steps which nothing carrie
 //
 // A command is carried out as far as Fury can yet carry anything out: the modules it builds,
 // and those it runs, are built together, as one plan. Nothing runs a module yet, extracts from
-// the store or watches a file, and a step's choice of option changes nothing, nor its choice
-// of artifact unless the build is for Scala.js, so each of these is said, and a command with
-// a `run` or an `extract` does not succeed.
+// the store or watches a file, and a step's choice of option changes nothing, so each of
+// these is said, and a command with a `run` or an `extract` does not succeed.
 //
 // Fury's own subcommands are not to be had: a command with the name of one is an error of the
 // build file, and is never run.
@@ -203,8 +202,6 @@ object Commanding:
         if !step.set.nil
         then ignored.add(t"build ${step.module}: its options are not chosen yet")
 
-        if !step.artifact.nil && universe != Scalajs.universe
-        then ignored.add(t"build ${step.module}: its artifacts are not made yet")
 
     // What the command says which is not done at all.
     val undone: List[Text] = List.build: undone =>
