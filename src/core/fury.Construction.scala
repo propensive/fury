@@ -845,6 +845,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                 among(entries).map { part => t"step ${entry(part).lay(t"absent")(_.content)}" } +
                 (entries.filter(!made.defines(_)) + runtime).map { file => t"library ${Caching.digest(file)}" } +
                 bound.at(step).or(Nil).map { library => t"bound $library" } +
+                Linking.clients(product.`type`) +
                 native(0).map { directory => t"at $directory" } +
                 wit(origin).lay(List[Text]()) { wit => List(t"wit ${Caching.digest(wit)}") } +
                 android(step).lay(List[Text]()) { jar => List(t"platform ${Caching.digest(jar)}") } +

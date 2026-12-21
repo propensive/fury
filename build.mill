@@ -189,6 +189,7 @@ object deps extends CruxModule:
   def soundness: T[String] = Task(version("soundness")())
   def pyrocosm: T[String] = Task(version("pyrocosm")())
   def lira: T[String] = Task(version("lira")())
+  def xek: T[String] = Task(version("xek")())
 
 // A module compiled with the pinned fork, against the pinned libraries.
 trait Fork extends CruxScalaModule:
@@ -271,17 +272,19 @@ object fury extends Project:
   // The libraries fury is built on, as released coordinates: the store, the hashing domains and
   // the manifest types of the `lira` jar, and the `lira.tool` contract, both of the propensive/lira
   // release pinned in etc/refs.
-  def libraries(soundness: String, pyrocosm: String, lira: String) =
+  def libraries(soundness: String, pyrocosm: String, lira: String, xek: String) =
     settings.soundnessDeps(soundness) ++ settings.pyrocosmDeps(pyrocosm) ++ Seq(
       mvn"dev.propensive:lira:$lira",
       mvn"dev.propensive:lira-tool:$lira",
+      // What makes a jar an executable: xek's packager, as an Anthology toolchain
+      mvn"dev.propensive:xek-toolchain:$xek",
       // What answers `scala-lang.org/scala3-tasty-inspector` in a build, as the compiler's own
       // jars answer the coordinates of the compiler: it comes of the same release
       mvn"org.scala-lang::scala3-tasty-inspector:${settings.scalaVersion}")
 
   // Released as `dev.propensive:fury-core`: the engine, the model, the daemon's commands.
   object core extends Component(), Pyrocosmic("fury"), Publishing:
-    def mvnDeps = Task(libraries(deps.soundness(), deps.pyrocosm(), deps.lira()))
+    def mvnDeps = Task(libraries(deps.soundness(), deps.pyrocosm(), deps.lira(), deps.xek()))
 
     // The schemas fury validates against are the repository's own, copied into a `schemas/`
     // resource directory so that `fury check` reads build.schema.tel from its jar.
@@ -313,7 +316,7 @@ object fury extends Project:
   object launcher extends Component():
     def mvnDeps = Task:
       mvn"dev.propensive:fury-core:${core.publishVersion()}"
-        +: libraries(deps.soundness(), deps.pyrocosm(), deps.lira())
+        +: libraries(deps.soundness(), deps.pyrocosm(), deps.lira(), deps.xek())
 
     def finalMainClass = "fury.fury"
 

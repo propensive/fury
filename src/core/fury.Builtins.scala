@@ -86,6 +86,7 @@ object Builtins:
       ( t"jvm-app"        -> Parameter.None,
         t"android-app"    -> Parameter.None,
         t"xek-bundle"     -> Parameter.None,
+        t"xek-exe"        -> Parameter.Required,
         t"native-image"   -> Parameter.Required,
         t"exe"            -> Parameter.Required,
         t"js-app"         -> Parameter.None,
@@ -98,7 +99,18 @@ object Builtins:
         t"lira-tool"      -> Parameter.None )
 
   // The families whose parameter is a platform an executable is linked for.
-  val native: Set[Text] = Set(t"exe", t"native-image")
+  val native: Set[Text] = Set(t"exe", t"native-image", t"xek-exe")
+
+  // The platforms xek has a client for, each with the name xek has for it. An executable
+  // of xek's is a client and a jar, and the client is published, so one for any of these is
+  // made on any machine.
+  val clients: Map[Text, Text] =
+    Map
+      ( t"linux/amd64"   -> t"linux-x64",
+        t"linux/arm64"   -> t"linux-arm64",
+        t"darwin/amd64"  -> t"macos-x64",
+        t"darwin/arm64"  -> t"macos-arm64",
+        t"windows/amd64" -> t"windows-x64" )
 
   // The platforms, each with the triple a linker is given for it. A platform is an operating
   // system and a processor, by the names OCI images and Go have for them, and then the C

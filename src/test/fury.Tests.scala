@@ -826,12 +826,14 @@ project plays
         val family = found(changed(t"artifact fast.js js-app", t"artifact fast.js js-bundle"))
         val bare = found(changed(t"exe/linux/amd64", t"exe"))
         val platform = found(changed(t"exe/linux/amd64", t"exe/linux/x86"))
+        val client = found(changed(t"exe/linux/amd64", t"xek-exe/linux/riscv64"))
         val kind = found(changed(t"    presume command git", t"    presume mood good"))
-        (universe, family, bare, platform, kind)
+        (universe, family, bare, platform, client, kind)
 
       . assert:
           _ == ( List((t"↯/f.35.8.1", t"build.tel:42:5")),
                  List((t"↯/f.35.8.16", t"build.tel:47:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:49:5")),
                  List((t"↯/f.35.8.16", t"build.tel:49:5")),
                  List((t"↯/f.35.8.16", t"build.tel:49:5")),
                  List((t"↯/f.35.8.19", t"build.tel:40:5")) )
@@ -1154,6 +1156,14 @@ project plays
           Linking.universe(t"js-app") )
 
       . assert(_ == (t"nir/linux/arm64/musl", t"jvm", t"sjsir"))
+
+      test(m"an executable of xek's is made from the JVM's universe, of a client xek has"):
+        ( Linking.universe(t"xek-exe/windows/amd64"), Linking.universe(t"xek-bundle"),
+          Linking.clients(t"xek-exe/darwin/arm64").map(_.starts(t"client macos-arm64 ")),
+          Linking.clients(t"xek-exe/linux/riscv64"), Linking.clients(t"xek-bundle").count { _ => true },
+          Linking.clients(t"jvm-app") )
+
+      . assert(_ == (t"jvm", t"jvm", List(true), Nil, 5, Nil))
 
       test(m"a module's hosts are its own over its project's, and those its universe can run on"):
         val hosts: Text =
