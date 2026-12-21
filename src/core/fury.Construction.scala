@@ -196,7 +196,8 @@ object Construction:
       plan:    Plan.Planned,
       root:    Text,
       columns: Int,
-      chosen:  Map[Text, List[Text]] = Map() )
+      chosen:  Map[Text, List[Text]] = Map(),
+      asked:   Optional[Text]        = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | BuildFailed.type =
 
@@ -206,10 +207,31 @@ object Construction:
     val home: Text = t"$store/${Digests.of(root)}"
     val backend: Optional[Backend] = Backend.of(plan.universe)
 
+    // The universe a step is built for: the plan's, as the step and those it is compiled
+    // against know it. A step of which nothing differs for a platform is the same step in a
+    // build for any, and is built once for them all.
+    val realms: Map[Plan.Step, Text] = Map.build: realms =>
+      order.each: step =>
+        val named: Set[Text] = Set.build: named =>
+          build.project.each: project =>
+            if project.id == step.project then project.module.each: module =>
+              if module.name == step.module then module.named.each(named.add(_))
+
+        val own: Text = Universes.settled(plan.universe, named)
+
+        val needed: List[Text] = recipes.at(step).lay(List[Text]()): recipe =>
+          (recipe.includes + recipe.requires + recipe.plugins).bind: need =>
+            realms.at(need).lay(List[Text]())(List(_))
+
+        var longest: Text = own
+        needed.each { next => if next.length > longest.length then longest = next }
+        realms(step) = longest
+
     // What a step makes is kept by the universe it was made for, unless that is the JVM.
     def kept(step: Plan.Step): Text =
       val module: Text = t"$home/${step.project}/${step.module}"
-      if plan.universe == Plan.jvm then module else t"$module/${plan.universe}"
+      val realm: Text = realms.at(step).or(plan.universe)
+      if realm == Plan.jvm then module else t"$module/$realm"
 
     def out(step: Plan.Step): Text = t"${kept(step)}/classes"
     val fetched: Text = Fetching.store
@@ -345,7 +367,7 @@ object Construction:
 
         modules.at(step).lay(List[Model.Product]())(_(1).artifact)
         . filter { product => paths.lay(true)(_.exists(_ == product.path)) }
-        . filter { product => Linking.universe(product.`type`) == plan.universe }
+        . filter { product => Linking.universe(product.`type`).lay(false)(plan.makes(_, asked.or(plan.universe))) }
         . map((step, _))
 
       List.build: products =>

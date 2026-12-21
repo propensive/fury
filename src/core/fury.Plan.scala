@@ -140,7 +140,23 @@ object Plan:
     Digraph(needs(build, universe))
 
   // A plan has the steps which were asked for, and every step any of them needs.
-  case class Planned(targets: List[Step], steps: Dag[Step], universe: Text = jvm):
+  //
+  // The universe is the one which was asked for, as those who say what differs know it: where
+  // no step says anything of a platform, a build for `nir/linux/arm64` is the build for `nir`,
+  // and is known as that one, so that it is built once for every platform.
+  case class Planned
+    ( targets: List[Step], steps: Dag[Step], universe: Text = jvm, named: Set[Text] = Set() ):
+
+    // Whether an artifact which is made from a universe is one this plan makes: building for
+    // that universe, and for the one which was asked for, is this build.
+    def makes(from: Text, asked: Text): Boolean =
+      val wanted: Optional[Text] =
+        if Universes.covers(asked, from) then from
+        else if Universes.covers(from, asked) then asked
+        else Unset
+
+      wanted.lay(false)(Universes.settled(_, named) == universe)
+
     // What the plan is of, which is too much to say where it is of many modules.
     def label: Text =
       val count: Int = targets.count { _ => true }
@@ -191,4 +207,9 @@ object Plan:
         val graph: Digraph[Step] = Digraph(reached)
 
         graph.cycle.let(Fault.Circular(_)).or:
-          safely(graph.acyclic).let(Planned(targets, _, universe)).or(Fault.Circular(Nil))
+          val named: Set[Text] = Set.build: named =>
+            reached.to[List].each: (step, _) =>
+              modules.at(step).let(_.named.each(named.add(_)))
+
+          safely(graph.acyclic).let(Planned(targets, _, Universes.settled(universe, named), named))
+          . or(Fault.Circular(Nil))

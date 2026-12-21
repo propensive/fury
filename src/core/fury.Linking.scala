@@ -75,12 +75,15 @@ object Linking:
 
   def family(kind: Text): Text = kind.cut(t"/").head
 
-  // The universe an artifact of a type is made from, where anything makes it.
+  // The universe an artifact of a type is made from, where anything makes it: for an
+  // executable, the one for its platform.
   def universe(kind: Text): Optional[Text] =
     val family: Text = this.family(kind)
 
     if family == script || family == component || family == image then Scalajs.universe
-    else if family == executable then Scalanative.universe
+    else if family == executable then
+      if kind.contains(t"/") then t"${Scalanative.universe}/${kind.skip(family.length + 1)}"
+      else Scalanative.universe
     else if family == jar || family == apk then Plan.jvm
     else Unset
 

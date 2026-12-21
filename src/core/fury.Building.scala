@@ -135,49 +135,86 @@ object Building:
         if !Check.report(reading, width) then CheckFailed else
           val universe: Text = asked.or(this.universe(build, targets))
 
-          if !Builtins.universes.has(universe) then
+          if !Universes.known(universe) then
             val label: Text = FuryBolts(FuryBolts.core, 22).label
             val known: Text = Builtins.universes.to[List].join(t", ")
-            Out.println(t"fury: $label there is no universe $universe: the registry has $known")
+            val platform: Text = t"each alone, or with a platform after it, as nir/linux/arm64"
+            Out.println(t"fury: $label there is no universe $universe: the registry has $known, $platform")
             NoPlan
           else if targets.nil then unnamed(build) else
-            Plan.of(build, targets, universe) match
-              case fault: Plan.Fault =>
-                Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
-                NoPlan
+            // An artifact which is asked for is one which a module to be built has,
+            // and is made for each of them which has it.
+            def products(target: Text): List[Model.Product] =
+              build.project.bind: project =>
+                project.module.filter { module => t"${project.id}/${module.name}" == target }
+                . bind(_.artifact)
 
-              case plan: Plan.Planned =>
-                show(plan, width)
-                Out.println(t"")
+            def paths(target: Text): List[Text] = products(target).map(_.path)
 
-                // The plan is that of any universe, and the building only of some yet.
-                if !built.has(universe) then
-                  val label: Text = FuryBolts(FuryBolts.core, 23).label
-                  Out.println(t"fury: $label this is the plan for $universe, which nothing builds yet")
-                  Unfinished
+            val chosen: Map[Text, List[Text]] = Map.build: chosen =>
+              if !artifacts.nil then targets.each: target =>
+                chosen(target) = artifacts.filter(paths(target).has(_))
+
+            // The universes to build for. An artifact for a platform is made from the universe
+            // for that platform, so there is one for each platform the artifacts are for; and
+            // where nothing which is built differs by platform, they are all one build.
+            val wanted: List[Text] =
+              val made: List[Text] = targets.bind: target =>
+                products(target).filter { product => artifacts.nil || artifacts.has(product.path) }
+                . bind { product => Linking.universe(product.`type`).lay(List[Text]())(List(_)) }
+                . bind: from =>
+                    if Universes.covers(universe, from) then List(from)
+                    else if Universes.covers(from, universe) then List(universe)
+                    else Nil
+
+              if made.nil then List(universe) else made
+
+            val planned: List[Plan.Planned | Plan.Fault] = wanted.map(Plan.of(build, targets, _))
+
+            val fault: Optional[Plan.Fault] =
+              planned.bind { case fault: Plan.Fault => List(fault); case _ => Nil }.seek { _ => true }
+
+            val plans: List[Plan.Planned] = List.build: plans =>
+              val seen: Set[Text] = Set.build: seen =>
+                planned.each:
+                  case plan: Plan.Planned =>
+                    if !seen.has(plan.universe) then
+                      seen.add(plan.universe)
+                      plans.add(plan)
+
+                  case _ =>
+                    ()
+
+            val absent: List[Text] =
+              artifacts.filter { path => !targets.exists(paths(_).has(path)) }
+
+            fault.lay[Outcome]
+              ( if !absent.nil then
+                  absent.each: path =>
+                    Out.println(t"fury: ${targets.join(t", ")} has no artifact $path")
+
+                  NoPlan
                 else
                   val root: Text = reading.file.parent.let(_.encode).or(t"/")
-                  // An artifact which is asked for is one which a module to be built has,
-                  // and is made for each of them which has it.
-                  def paths(target: Text): List[Text] =
-                    build.project.bind: project =>
-                      project.module.filter { module => t"${project.id}/${module.name}" == target }
-                      . bind(_.artifact.map(_.path))
 
-                  val chosen: Map[Text, List[Text]] = Map.build: chosen =>
-                    if !artifacts.nil then targets.each: target =>
-                      chosen(target) = artifacts.filter(paths(target).has(_))
+                  val outcomes: List[Outcome] = plans.map: plan =>
+                    if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
+                    if plans.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
+                    show(plan, width)
+                    Out.println(t"")
 
-                  val absent: List[Text] =
-                    artifacts.filter { path => !targets.exists(paths(_).has(path)) }
+                    // The plan is that of any universe, and the building only of some yet.
+                    if !built.has(Universes.base(plan.universe)) then
+                      val label: Text = FuryBolts(FuryBolts.core, 23).label
+                      val what: Text = t"this is the plan for ${plan.universe}"
+                      Out.println(t"fury: $label $what, which nothing builds yet")
+                      Unfinished
+                    else Construction.run(build, plan, root, width, chosen, universe)
 
-                  if !absent.nil then
-                    absent.each: path =>
-                      Out.println(t"fury: ${plan.label} has no artifact $path")
-
-                    NoPlan
-                  else
-                    Construction.run(build, plan, root, width, chosen)
+                  outcomes.seek(_ != Exit.Ok).or(Exit.Ok) ):
+              fault =>
+                Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+                NoPlan
 
   // No module was named (↯/f.33.18): the commands of the build file say what its author means
   // to be built, so they are listed.

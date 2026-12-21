@@ -23,6 +23,10 @@ scalar Selector
   description  A version prefix x[.y[.z]], or a tag-name where not version-shaped (§12.6)
   validate     selector
 
+scalar Realm
+  description  A universe, and the platform it is for where it is for one: nir, nir/linux, nir/linux/arm64
+  validate     realm
+
 scalar Glob
   description  A relative path glob
   validate     glob
@@ -320,10 +324,16 @@ record Axis
 #
 # A block may name several universes (`universe sjsir nir`), and is then what would be
 # written for each of them: a universe is still named by one block of a module, and no more.
+#
+# A universe may be for one platform, which is named after it as an executable's type names
+# one: `universe nir/linux`, `universe nir/linux/arm64`. What a block says is so for each
+# universe more specific than its own as well, so a build for `nir/linux/arm64` has what the
+# blocks of `nir`, `nir/linux` and `nir/linux/arm64` say, and one for `nir/darwin` only what
+# the first does. A module is built for a universe which one of its blocks is for.
 record Universe
   description  A realm-section overlay (§9.3); each name is a universe realm
 
-  field name Identifier repeatable
+  field name Realm repeatable
   field ephemeral Flag optional
   field source Source optional repeatable
   field omit Glob optional repeatable

@@ -85,7 +85,8 @@ object Backend:
 
   val central: Text = t"https://repo1.maven.org/maven2"
 
-  def of(universe: Text): Optional[Backend] =
+  def of(realm: Text): Optional[Backend] =
+    val universe: Text = Universes.base(realm)
     val scalajs: Optional[Backend] = Scalajs
     val native: Optional[Backend] = Scalanative
     if universe == Scalajs.universe then scalajs else if universe == Scalanative.universe then native else Unset

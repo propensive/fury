@@ -466,7 +466,7 @@ object Lint:
                 refuse(code(8, 25), block, message)
 
         val unknown = universe.name.bind: name =>
-          if Builtins.universes.has(name) then Nil else List:
+          if Universes.known(name) then Nil else List:
             val message = t"$here: universe $name: the registry has no such universe"
             refuse(code(8, 1), block, message)
 

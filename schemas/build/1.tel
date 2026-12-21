@@ -23,6 +23,10 @@ scalar Selector
   description  A version prefix x[.y[.z]], or a tag-name where not version-shaped (§12.6)
   validate     selector
 
+scalar Realm
+  description  A universe, and the platform it is for where it is for one: nir, nir/linux, nir/linux/arm64
+  validate     realm
+
 scalar Glob
   description  A relative path glob
   validate     glob
@@ -258,7 +262,7 @@ record Axis
 record Universe
   description  A realm-section overlay (§9.3); the name is a universe realm
 
-  field name Identifier
+  field name Realm
   field ephemeral Flag optional
   field source Source optional repeatable
   field omit Glob optional repeatable

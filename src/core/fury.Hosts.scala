@@ -61,7 +61,9 @@ object Hosts:
 
   // Whether what is built for a universe can run on a host at all: a host which cannot is
   // not one of that build's, wherever it is written.
-  def serves(host: Model.Host, universe: Text): Boolean =
+  def serves(host: Model.Host, realm: Text): Boolean =
+    val universe: Text = Universes.base(realm)
+
     if host.name == java || host.name == android then universe == jvm
     else if host.name == libraries then universe == jvm || universe == nir
     else true

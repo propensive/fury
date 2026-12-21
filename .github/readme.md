@@ -340,8 +340,40 @@ module core
 A `universe` line may name several universes, and is then what would be written for each of
 them. A universe is named by one line of a module, and no more.
 
+A universe may be for one platform, which is written after it as an executable's type writes
+one: `nir/linux` is NIR for Linux, and `nir/linux/arm64` NIR for Linux on that processor.
+What a block says is so for each universe more specific than its own as well:
+
+```
+module core
+  source src/core/*.scala
+  universe nir
+    host freedesktop.org/pkg-config
+      interface openssl 3
+  universe nir/linux               # added to what `universe nir` says
+    source src/linux/*.scala
+    host freedesktop.org/pkg-config
+      interface libsystemd 250
+```
+
+A build for `nir/linux/arm64` has what the blocks of `nir` and `nir/linux` say, and one for
+`nir/darwin/arm64` only what the first does; a build for `nir` alone has what is so for every
+platform. A host in a more specific block stands whole over the same host in a less specific
+one. A module is built for a universe which one of its blocks is for, so one whose only block
+is `universe nir/linux` is not built for `nir/darwin`. This is the one place a platform is
+said to differ, for every universe: `jvm/linux` is the JVM where a binding is to a library
+only Linux has, and a compiler whose output is for one platform from the start would have a
+universe which is never without one.
+
+An artifact for a platform is made from the universe for that platform, so `exe/linux/arm64`
+is made from `nir/linux/arm64`, and `fury build` plans one build for each platform its
+artifacts are for. Where no module which is built says anything for a platform, those are
+all the same build, and it is planned and built once, as `nir`. A step of which nothing
+differs for a platform (neither it, nor anything it is compiled against) is likewise built
+once, and is the same step in the build for each.
+
 `fury build` takes one module or several, and plans them together. A build is for one
-universe. `fury build <module> --universe sjsir` (or `--universe=sjsir`) says
+universe, or for one for each platform its artifacts are for. `fury build <module> --universe sjsir` (or `--universe=sjsir`) says
 which; where nothing does it is the JVM, unless the module names universes of which the JVM is
 not one, and names one alone, when it is that one. So a module which is for Scala.js only is
 built for it by `fury build <module>`. A command of the build file is built for the universe
@@ -599,7 +631,7 @@ model Fury holds a build in (`fury.Model`) is derived from the same fields. A bu
 the schema it was written against on its first line, by that schema's signature:
 
 ```
-tel 1.0 ḩҚFHỲḞvżtùĜÆçμ9ґƥќẉgŻḢćoҢĿÐxϗẓûƥƏ
+tel 1.0 ĄẘǶÐįțḋίμvįąḣpƧẁĆÇſVḢŠḢḣuΊçĮẋΔωpǽ
 ```
 
 A file which names none is read as the schema the running Fury reads. One which names a schema

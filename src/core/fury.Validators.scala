@@ -50,6 +50,7 @@ object Validators:
         case Request.Scalar(method, value) => method.s match
           case "module-ref"    => moduleRef(value)
           case "selector"      => selector(value)
+          case "realm"         => realm(value)
           case "glob"          => nonEmpty(value, 3, t"a glob")
           case "form"          => form(value, 4, t"a form")
           case "path"          => nonEmpty(value, 5, t"a path")
@@ -105,6 +106,11 @@ object Validators:
     else
       val rule: Text = t"a name, <project>/<module>, <domain>/<name> or an https address"
       fail(value, 1, t"a module reference is $rule")
+
+  // A universe, and then as much of a platform as it is for: `nir`, `nir/linux/arm64/musl`.
+  private def realm(value: Text): Response =
+    if matches(value, segment + "(/" + segment + "){0,3}") then Response.Valid
+    else fail(value, 15, t"a universe is a name, and then the platform it is for: nir/linux/arm64")
 
   // The SHA-256 hash of a file, as `shasum -a 256` prints it.
   private def digest(value: Text): Response =

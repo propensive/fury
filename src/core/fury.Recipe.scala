@@ -179,6 +179,9 @@ object Recipe:
     val toolchains: Map[Text, Model.Toolchain] = Inheritance.declared(build)
     val descriptor: Optional[Builtins.Tool] = Builtins.tools.at(compiler)
 
+    // A tool's edge is of a form, whichever platform the universe is for.
+    val form: Text = Universes.base(universe)
+
     Map.build: recipes =>
       build.project.each: project =>
         project.module.each: module =>
@@ -208,14 +211,14 @@ object Recipe:
 
           val deltas: List[Model.Tool] = told.filter(_.name == compiler)
 
-          val constituents: List[Model.Component] = components(deltas, universe)
+          val constituents: List[Model.Component] = components(deltas, form)
 
           val options: List[Text] = descriptor.lay(List[Text]()): descriptor =>
             val edges: List[Model.Setting] =
-              deltas.bind(_.edge.filter(_.name == universe).bind(_.set))
+              deltas.bind(_.edge.filter(_.name == form).bind(_.set))
 
             val edge: Map[Text, Builtins.Setting] =
-              descriptor.edges.at(universe).let(_.settings).or(Map())
+              descriptor.edges.at(form).let(_.settings).or(Map())
 
             // An edge may set what is its own, or anything the tool has, for its universe alone.
             flags(deltas, descriptor) + assigned(deltas, descriptor) +
@@ -234,8 +237,8 @@ object Recipe:
                             . map(_.glob),
                 resources = written.filter(_.form == t"resource").map(_.glob),
                 options   = options,
-                stack     = stack(deltas, universe),
-                javaStack = stack(told.filter(_.name == t"javac"), universe),
+                stack     = stack(deltas, form),
+                javaStack = stack(told.filter(_.name == t"javac"), form),
                 includes  = included.bind { include =>
                               Plan.local(include.module, project.id).lay(List[Plan.Step]()): need =>
                                 if need == step then Nil else List(need) },

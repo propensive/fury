@@ -1071,6 +1071,54 @@ project plays
                   ( t"-experimental", t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"64",
                     t"-language:experimental.captureChecking" ) )
 
+      test(m"a universe for a platform is covered by each less specific one"):
+        ( Universes.lineage(t"nir/linux/arm64"),
+          Universes.covers(t"nir/linux", t"nir/linux/arm64"),
+          Universes.covers(t"nir/linux", t"nir/linuxish"),
+          Universes.covers(t"nir/linux/arm64", t"nir/linux"),
+          Universes.settled(t"nir/linux/arm64", Set(t"nir", t"nir/linux", t"nir/darwin")),
+          Universes.settled(t"nir/linux/arm64", Set(t"jvm")),
+          List(t"nir", t"nir/linux", t"nir/linux/arm64/musl", t"nir/plan9", t"elf/linux")
+          . map(Universes.known(_)) )
+
+      . assert:
+          _ == ( List(t"nir", t"nir/linux", t"nir/linux/arm64"), true, false, false,
+                 t"nir/linux", t"nir", List(true, true, true, false, false) )
+
+      test(m"what a module says for a platform is added to what it says for every one"):
+        val blocks: Text =
+          t"    include core\n    universe jvm\n    universe nir\n"+
+            t"      source src/native/*.scala\n      host freedesktop.org/pkg-config\n"+
+            t"        interface openssl 3\n    universe nir/linux\n"+
+            t"      source src/linux/*.scala\n      host freedesktop.org/pkg-config\n"+
+            t"        interface libsystemd 250\n    tool scalac"
+
+        val build = decoded(changed(t"    include core\n    tool scalac", blocks).read[Tel])
+
+        def said(universe: Text): List[Text] =
+          build.project.bind: project =>
+            project.module.filter(_.name == t"test").map: module =>
+              val sources: Text = module.within(universe).lay(t"")(_.source.map(_.glob).join(t","))
+
+              val libraries: Text =
+                Hosts.linked(module.hosts(project, universe)).map(_.name).join(t",")
+
+              t"${if module.builds(universe) then t"true" else t"false"} $sources $libraries"
+
+        (said(t"nir"), said(t"nir/linux/arm64"), said(t"nir/darwin/arm64"), said(t"sjsir"))
+
+      . assert:
+          _ == ( List(t"true src/native/*.scala openssl"),
+                 List(t"true src/native/*.scala,src/linux/*.scala libsystemd"),
+                 List(t"true src/native/*.scala openssl"),
+                 List(t"false  ") )
+
+      test(m"an executable is made from the universe for its platform"):
+        ( Linking.universe(t"exe/linux/arm64/musl"), Linking.universe(t"jvm-app"),
+          Linking.universe(t"js-app") )
+
+      . assert(_ == (t"nir/linux/arm64/musl", t"jvm", t"sjsir"))
+
       test(m"a module's hosts are its own over its project's, and those its universe can run on"):
         val hosts: Text =
           t"    include core\n    host openjdk.org/jdk 21\n      interface java.desktop\n"+

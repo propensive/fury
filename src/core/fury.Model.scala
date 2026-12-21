@@ -152,8 +152,10 @@ object Model:
     // A module which names no universe is for whichever it is asked for, which is the JVM
     // where none is; one which names any is for those it names, and no other. What it says
     // itself is so in each of them, and what a universe says is so in that one alone.
-    // A block may name several universes, and each is named by one block at most.
-    def builds(name: Text): Boolean = universe.nil || universe.exists(_.name.has(name))
+    // A block may name several universes, and each is named by one block at most. The module
+    // is built for a universe which a block of it is for: that one, or one less specific.
+    def builds(name: Text): Boolean =
+      universe.nil || universe.exists(_.name.exists(Universes.covers(_, name)))
 
     // The hosts the module's code runs on when it is built for a universe: those of that
     // universe's block, then the module's own, then its project's, the first of each name
@@ -168,7 +170,36 @@ object Model:
             if !seen.has(host.name) then
               seen.add(host.name)
               if Hosts.serves(host, universe) then kept.add(host)
-    def within(name: Text): Optional[Universe] = universe.seek(_.name.has(name))
+
+    // What the module says for a universe alone: what each block says which is for that
+    // universe or a less specific one, the least specific first, as one block. The hosts are
+    // the other way about, since the first of a name stands over a later one.
+    def within(name: Text): Optional[Universe] =
+      val blocks: List[Universe] =
+        Universes.lineage(name).bind { covering => universe.filter(_.name.has(covering)) }
+
+      blocks match
+        case Nil         => Unset
+        case only :: Nil => only
+
+        case _ =>
+          Universe
+            ( name        = List(name),
+              ephemeral   = blocks.exists(_.ephemeral),
+              source      = blocks.bind(_.source),
+              omit        = blocks.bind(_.omit),
+              include     = blocks.bind(_.include),
+              exclude     = blocks.bind(_.exclude),
+              require     = blocks.bind(_.require),
+              obviate     = blocks.bind(_.obviate),
+              presume     = blocks.bind(_.presume),
+              host        = blocks.reverse.bind(_.host),
+              tool        = blocks.bind(_.tool),
+              integration = blocks.bind(_.integration),
+              option      = blocks.bind(_.option) )
+
+    // The universes the module's blocks are for, as they are written.
+    def named: List[Text] = universe.bind(_.name)
 
     // The toolchains the module is built with: its own, or else its project's.
     def used(project: Project): List[Text] = use.or(project.use).lay(List[Text]())(_.toolchain)
