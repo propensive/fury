@@ -58,13 +58,13 @@ import workingDirectories.javaBaseWorkingDirectory
 //    It needs `clang`, which is told where each library is which the step, or a step it
 //    includes, has as an interface of the machine it runs on.
 //  - `jvm-app`, from `jvm`: a jar of the step and all it runs with, which runs `main-class`.
-//  - `xek-exe/<platform>`, from `jvm`: that jar as an executable of xek's for one platform,
+//  - `xek/<platform>`, from `jvm`: that jar as an executable of xek's for one platform,
 //    which is its client for that platform and then the jar. The client is the one xek has
 //    published, fetched once and checked against the digest this release of xek has of it, so
 //    an executable for any platform is made on any machine. It is started by a Java of at
 //    least `java-min` (21), and of `java` (25) where the client is to fetch one, which is a
 //    JRE unless `runtime` is `jdk`. `app-id` and `build-id` are what an upgrade is checked by.
-//  - `xek-bundle`, from `jvm`: the same for every platform xek has a client for, in one file
+//  - `xek`, from `jvm`: the same for every platform xek has a client for, in one file
 //    which each platform's shell can run, and which unpacks the client for where it is run.
 //  - `android-app`, from `jvm`: the same classes as an Android package, dexed and signed, whose
 //    activity is `main-class`, and whose manifest is its settings: `package`, `label`,
@@ -76,8 +76,7 @@ object Linking:
   val executable: Text = t"exe"
   val jar: Text = t"jvm-app"
   val apk: Text = t"android-app"
-  val stub: Text = t"xek-exe"
-  val bundle: Text = t"xek-bundle"
+  val packaged: Text = t"xek"
 
   val main: Text = t"main-class"
   val optimizer: Text = t"optimizer"
@@ -94,7 +93,7 @@ object Linking:
     else if family == executable then
       if kind.contains(t"/") then t"${Scalanative.universe}/${kind.skip(family.length + 1)}"
       else Scalanative.universe
-    else if family == jar || family == apk || family == stub || family == bundle then Plan.jvm
+    else if family == jar || family == apk || family == packaged then Plan.jvm
     else Unset
 
   // The clients an executable of xek's is made of, each as the digest xek has of it: what
@@ -103,9 +102,9 @@ object Linking:
     val family: Text = this.family(kind)
 
     val labels: List[Text] =
-      if family == bundle then xek.Client.labels
-      else if family == stub then Builtins.clients.at(kind.skip(family.length + 1)).lay(List[Text]())(List(_))
-      else Nil
+      if family != packaged then Nil
+      else if !kind.contains(t"/") then xek.Client.labels
+      else Builtins.clients.at(kind.skip(family.length + 1)).lay(List[Text]())(List(_))
 
     labels.map { label => t"client $label ${xek.Client.hashes.at(label).or(t"")}" }
 
@@ -271,8 +270,8 @@ object Linking:
             Toolchain(jarEdges()).produce
               ( emission, Toolchain.Universe.Classfile, Artifact.Jar, scratch, Nil, entries )
 
-        else if family == stub || family == bundle then
-          val single: Boolean = family == stub
+        else if family == packaged then
+          val single: Boolean = job.kind.contains(t"/")
           val label: Optional[Text] = Builtins.clients.at(parameter)
 
           if entries.nil then refused(t"an executable names what it runs, with set main-class")

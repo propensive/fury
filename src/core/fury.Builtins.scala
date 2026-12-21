@@ -85,8 +85,7 @@ object Builtins:
     Map
       ( t"jvm-app"        -> Parameter.None,
         t"android-app"    -> Parameter.None,
-        t"xek-bundle"     -> Parameter.None,
-        t"xek-exe"        -> Parameter.Required,
+        t"xek"            -> Parameter.Optional,
         t"native-image"   -> Parameter.Required,
         t"exe"            -> Parameter.Required,
         t"js-app"         -> Parameter.None,
@@ -99,7 +98,7 @@ object Builtins:
         t"lira-tool"      -> Parameter.None )
 
   // The families whose parameter is a platform an executable is linked for.
-  val native: Set[Text] = Set(t"exe", t"native-image", t"xek-exe")
+  val native: Set[Text] = Set(t"exe", t"native-image")
 
   // The platforms xek has a client for, each with the name xek has for it. An executable
   // of xek's is a client and a jar, and the client is published, so one for any of these is

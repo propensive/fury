@@ -400,8 +400,8 @@ Fury was built with, which Anthology drives:
 | `exe/<platform>` | `nir` | an executable for one platform |
 | `jvm-app` | `jvm` | a jar which runs, of the module and all it runs with |
 | `android-app` | `jvm` | an Android package, dexed and signed |
-| `xek-exe/<platform>` | `jvm` | an executable of [xek](https://github.com/propensive/xek)'s for one platform |
-| `xek-bundle` | `jvm` | an executable of xek's for every platform, in one file |
+| `xek` | `jvm` | an executable of [xek](https://github.com/propensive/xek)'s for every platform, in one file |
+| `xek/<platform>` | `jvm` | an executable of xek's for one platform |
 
 ```
 module app
@@ -439,13 +439,13 @@ which is launched. The other settings are a type's own:
   (`platforms/android-34/android.jar`), and a module whose host it is where there are none is
   not built. The package is signed with a debug key, which Fury makes once and keeps in its
   cache.
-- `xek-exe/<platform>` and `xek-bundle` are the module's jar behind xek's client, which starts
+- `xek` and `xek/<platform>` are the module's jar behind xek's client, which starts
   the program as a daemon on a JVM and is how each later invocation reaches it in milliseconds,
   so the program is one which Ethereal runs (`cli:`). An executable is for `linux/amd64`,
   `linux/arm64`, `darwin/amd64`, `darwin/arm64` or `windows/amd64`, and unlike `exe/<platform>`
   each is made on any machine, since the client is not linked but fetched, once, from xek's
-  release, and refused unless it is the one whose digest Fury was built with. A bundle is a
-  script every platform's shell runs, holding all five. `java-min` (21) is the earliest Java
+  release, and refused unless it is the one whose digest Fury was built with. With no platform
+  it is a script every platform's shell runs, holding all five. `java-min` (21) is the earliest Java
   the program runs on, and `java` (25) the one which is fetched where the machine has none,
   which is a JRE unless `runtime` is `jdk`; `app-id` and `build-id` identify and order what
   the program may upgrade itself to. Keys to verify an upgrade by are not yet settings.
@@ -454,9 +454,9 @@ which is launched. The other settings are a type's own:
 module example
   source src/example/*.scala
   include ethereal/core
-  artifact hello xek-bundle
+  artifact hello xek
     set main-class ethereal.run
-  artifact windows/hello.exe xek-exe/windows/amd64
+  artifact windows/hello.exe xek/windows/amd64
     set main-class ethereal.run
     set java-min 21
 ```
@@ -691,7 +691,7 @@ model Fury holds a build in (`fury.Model`) is derived from the same fields. A bu
 the schema it was written against on its first line, by that schema's signature:
 
 ```
-tel 1.0 ĄẘǶÐįțḋίμvįąḣpƧẁĆÇſVḢŠḢḣuΊçĮẋΔωpǽ
+tel 1.0 Ĝ0ӜӫǼñΎțÔ4ΦϗƥӟùӁḠsOǼyẆ3ỷϕЬWĝΊĥ9ỵḢ
 ```
 
 A file which names none is read as the schema the running Fury reads. One which names a schema

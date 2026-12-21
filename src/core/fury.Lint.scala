@@ -528,7 +528,7 @@ object Lint:
 
             List(refuse(code(8, 16), block, message))
 
-          case _ if family == Linking.stub && !Builtins.clients.defines(platform) =>
+          case _ if bound && family == Linking.packaged && !Builtins.clients.defines(platform) =>
             val message = t"$what: xek has no client for $platform"
             List(refuse(code(8, 16), block, message))
 

@@ -826,7 +826,7 @@ project plays
         val family = found(changed(t"artifact fast.js js-app", t"artifact fast.js js-bundle"))
         val bare = found(changed(t"exe/linux/amd64", t"exe"))
         val platform = found(changed(t"exe/linux/amd64", t"exe/linux/x86"))
-        val client = found(changed(t"exe/linux/amd64", t"xek-exe/linux/riscv64"))
+        val client = found(changed(t"exe/linux/amd64", t"xek/linux/riscv64"))
         val kind = found(changed(t"    presume command git", t"    presume mood good"))
         (universe, family, bare, platform, client, kind)
 
@@ -1158,9 +1158,9 @@ project plays
       . assert(_ == (t"nir/linux/arm64/musl", t"jvm", t"sjsir"))
 
       test(m"an executable of xek's is made from the JVM's universe, of a client xek has"):
-        ( Linking.universe(t"xek-exe/windows/amd64"), Linking.universe(t"xek-bundle"),
-          Linking.clients(t"xek-exe/darwin/arm64").map(_.starts(t"client macos-arm64 ")),
-          Linking.clients(t"xek-exe/linux/riscv64"), Linking.clients(t"xek-bundle").count { _ => true },
+        ( Linking.universe(t"xek/windows/amd64"), Linking.universe(t"xek"),
+          Linking.clients(t"xek/darwin/arm64").map(_.starts(t"client macos-arm64 ")),
+          Linking.clients(t"xek/linux/riscv64"), Linking.clients(t"xek").count { _ => true },
           Linking.clients(t"jvm-app") )
 
       . assert(_ == (t"jvm", t"jvm", List(true), Nil, 5, Nil))

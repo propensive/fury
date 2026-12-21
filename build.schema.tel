@@ -56,7 +56,7 @@ scalar ToolchainRef
   validate     toolchain-ref
 
 scalar AppType
-  description  A registry application-type name: jvm-app, xek-bundle, exe/<os>/<arch>
+  description  A registry application-type name: jvm-app, xek, exe/<os>/<arch>
   validate     app-type
 
 scalar Entry
