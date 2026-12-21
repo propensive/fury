@@ -580,7 +580,38 @@ This is a first build, and a plain one:
   its `artifacts`. What is made for a universe other than the JVM is in a directory of that
   universe's name.
 
-### What is kept
+### A swarm
+
+A Fury daemon is a node of the Pyrocosm swarm, and one machine joins another's with `fury swarm
+invite` on the one and `fury swarm join` on the other. Machines which are linked compile for
+each other: a build gives some of its steps to the Fury of another machine, and nothing it
+shows says which. There is nothing to configure, and no way yet to say that a build is to be
+compiled here alone.
+
+A step is handed over as the cache is asked for it, by its key. A machine which has that key
+already answers with what it has. One which has not is sent what the step is made from, each
+thing by its digest, so that nothing it has had before is sent again: the classpath, the
+compiler's plugins, and the step's sources and resources. It compiles the step, keeps it as it
+keeps its own, and sends back the classes, what its cache recorded of them, and what its
+compiler said; and while it compiles, it says how far it has got. So a machine in a swarm is a
+cache for the others as well as a compiler.
+
+A step comes back to be compiled where it was asked for if the other machine will not take
+it (it is busy, or its compiler is another release), if nothing is heard of it for twenty
+seconds, or if the link is lost. Steps are given to this machine and to each linked machine
+in turn, four to a machine at most; how they are shared out is not yet clever.
+
+- Every daemon listens for the Fury of other machines on port 8093 (`work-port` in
+  `~/.config/fury/config.tel`), and admits whoever its machine's swarm admits. A machine
+  which compiles a step runs that step's macros and compiler plugins: joining a swarm is
+  trusting its machines with that.
+- A link is made by the machine which joined, to the machine which invited it, and work then
+  goes both ways along it. Two machines which are both linked to a third, and not to each
+  other, do not compile for each other.
+- The two machines' Furies must be the same build, and a step is only taken by a machine with
+  the same compiler.
+
+## What is kept
 
 Each step's output is kept in a directory of its own, under `fury/store` in the user's cache,
 named by its **key**: a digest of everything its compiler was given. That is the compiler's

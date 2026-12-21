@@ -1416,6 +1416,15 @@ project plays
           val kept: Optional[Caching.Entry] = Caching.lookup(job(t"hamlet.scala", t"").key)
           val (again, remade, _) = once(t"hamlet.scala")
           val (bad, _, _) = once(t"yorick.scala")
+
+          // A link which is lost gives the step back, to be compiled where it was asked for.
+          val lost: Boolean = seated(50).lay(false): line =>
+            line.close()
+
+            Caching.pending().lay(false): pending =>
+              val result = Farm.compile(line, job(t"hamlet.scala", pending))(_ => ())
+              Caching.discard(pending)
+              result.absent
           kept.let { entry => Caching.discard(entry.directory) }
           Caching.discard(root)
           listener.stop()
@@ -1424,10 +1433,10 @@ project plays
           ( good.lay(false)(_.run.result == Compiler.Result.Success), made,
             good.lay(false) { result => kept.lay(false)(_.content == result.content) },
             again.lay(false)(_.run.result == Compiler.Result.Success) && remade,
-            bad.lay(false)(_.run.result == Compiler.Result.Failure),
+            bad.lay(false)(_.run.result == Compiler.Result.Failure), lost,
             bad.lay(List[Text]())(_.run.notices.map(_.file.ends(t"/src/yorick.scala")).map(_.toString.tt)) )
 
-      . assert(_ == (true, true, true, true, true, List(t"true")))
+      . assert(_ == (true, true, true, true, true, true, List(t"true")))
 
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):
