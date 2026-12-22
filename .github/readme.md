@@ -626,8 +626,11 @@ compiler has got; one which was compiled before is full from the start. Beside t
 the steps being compiled, those which failed, and those which were not attempted since a step
 they need was not built, and a build which is running has a gauge at the head of the page.
 
-The chart is drawn once. From then on only a band in which a step has moved is sent to the
-page, over the socket every Pyrocosm front-end keeps open, a few times a second at most.
+The steps are laid out once, when a page first shows the build, so that a step keeps its
+place. From then on the chart is drawn again as the steps move, up to ten times a second, and
+only a band whose drawing has changed is sent to the page, over the socket every Pyrocosm
+front-end keeps open. A large build is drawn less often, so that drawing it takes no more than
+a fifth of the time.
 The builds are the daemon's memory of them and no more: the latest fifty, until it stops.
 What a compiler said of a step is not shown here yet, and nor is an artifact being linked.
 

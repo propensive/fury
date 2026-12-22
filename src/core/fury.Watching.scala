@@ -45,11 +45,11 @@ import pyrocosm.WebService
 // got. It is drawn once, and from then on only the bands in which something moved are sent,
 // over the socket every Pyrocosm front-end keeps with its page.
 object Watching:
-  // A step in the chart: its name, how much of its band is its, and how much of it is done.
-  case class Node(name: Text, weight: Double, done: Double) derives Discernible
+  // A step in the chart: its name, and how much of its band is its. How far it has got is
+  // no part of it: it is the same step throughout, so that the chart is laid out once.
+  case class Node(name: Text, weight: Double) derives Discernible
 
   given Node is Weighted = _.weight
-  given Node is Progressive = _.done
 
   // A step with no sources has nothing to compile, and is a sliver beside those which have.
   private val least: Double = 0.2
@@ -59,47 +59,68 @@ object Watching:
 
   type Drawn = Chart[Dag[Node], Annulus, Annulus.Fit[Node], Annulus.Style]
 
-  // A build's steps as the chart has them, with how far each has got.
+  // A build's steps as the chart has them, without the needs which others imply: a step is
+  // placed by what it needs, and is in the same band with or without them.
   def graph(watch: Builds.Watch): Dag[Node] =
-    def node(step: Text): Node =
-      Node(step, watch.weights.at(step).or(0.0).max(least), watch.completion(step))
+    val steps: Dag[Text] = watch.steps.reduction
+    def node(step: Text): Node = Node(step, watch.weights.at(step).or(0.0).max(least))
 
     // The steps are a graph without a cycle already, so these are too.
     unsafely:
-      Dag(watch.steps.nodes.map(node(_))) { step => watch.steps.successors(step.name).map(node(_)) }
+      Dag(steps.nodes.map(node(_))) { step => steps.successors(step.name).map(node(_)) }
 
   private def show(svg: Svg): Text = svg.in[Xml].show
 
-  // A chart of a build, and the figure it is shown as. It is revised from the watch whenever
-  // the watch has changed: a band in which a step has moved is replaced, and the whole is
-  // drawn again only if the page has not got the band.
+  // How often a chart is drawn again, at most: no more often than `fastest`, and for no
+  // more than one part in `share` of the time, since a large graph takes long to draw.
+  private val fastest: Long = 100L
+  private val share: Long = 5L
+
+  // A chart of a build, and the figure it is shown as. The steps are laid out once, when the
+  // chart is made, and how far each has got is read from the watch whenever it is drawn.
+  // It is drawn again when the watch has changed, and each band whose drawing is not what
+  // was last sent is sent: the page replaces that band, and the rest stay as they are.
   final class Charted(watch: Builds.Watch):
-    @scala.caps.unsafe.untrackedCaptures
-    private var chart: Drawn = graph(watch).chart(Annulus())
+    private given Node is Progressive = node => watch.completion(node.name)
+
+    private val chart: Drawn = graph(watch).chart(Annulus())
+
+    private val sent: java.util.HashMap[Text, Text] = java.util.HashMap()
 
     @scala.caps.unsafe.untrackedCaptures
     private var revision: Long = watch.revision
 
+    @scala.caps.unsafe.untrackedCaptures
+    private var drawn: Long = 0L
+
+    @scala.caps.unsafe.untrackedCaptures
+    private var cost: Long = 0L
+
     val figure: pyrocosm.Figure =
-      pyrocosm.Figure(Inline.text(t"The steps of ${watch.label}, and how far each has got"), show(chart.in[Svg]))
+      val drawing: Chart.Drawing = chart.drawing
+      drawing.parts.to[List].each { (pair: (Svg.Id, Svg.Figure)) => sent.put(pair(0).text, pair(1).in[Xml].show) }
+      pyrocosm.Figure(Inline.text(t"The steps of ${watch.label}, and how far each has got"), show(drawing.in[Svg]))
 
     def refresh(): Unit = synchronized:
       val latest: Long = watch.revision
+      val began: Long = java.lang.System.currentTimeMillis
+      val due: Boolean = !watch.running || began - drawn >= fastest.max(cost*share)
 
-      if latest != revision then
+      if latest != revision && due then
         revision = latest
-        val known: List[Text] = chart.drawing.parts.to[List].map { (pair: (Svg.Id, Svg.Figure)) => pair(0).text }
-        val (next, revisions) = chart.revise(graph(watch))
-        chart = next
-        lazy val whole: Text = show(next.in[Svg])
+        val drawing: Chart.Drawing = chart.drawing
+        lazy val whole: Text = show(drawing.in[Svg])
 
-        val fresh: Boolean = revisions.exists:
-          case Chart.Revision.Replace(id, _) => !known.has(id.text)
-          case _                             => false
+        drawing.parts.to[List].each: (pair: (Svg.Id, Svg.Figure)) =>
+          val part: Text = pair(0).text
+          val markup: Text = pair(1).in[Xml].show
 
-        if fresh then figure.redraw(whole) else revisions.each:
-          case Chart.Revision.Redraw(svg)         => figure.redraw(show(svg))
-          case Chart.Revision.Replace(id, part)   => figure.replace(id.text, part.in[Xml].show, whole)
+          if sent.get(part) != markup then
+            sent.put(part, markup)
+            figure.replace(part, markup, whole)
+
+        drawn = java.lang.System.currentTimeMillis
+        cost = drawn - began
 
   private def seconds(millis: Long): Text =
     if millis < 60000L then t"${millis/1000}.${(millis%1000)/100}s"
@@ -117,8 +138,11 @@ object Watching:
       val minute: Int = time.getMinute
       t"${time.getHour}:${if minute < 10 then t"0" else t""}$minute"
 
+  // The front-end answers nothing but its own pages.
+  private val unanswered: Http.Request -> Optional[Http.Response] = _ => Unset
+
   val web: Tool.Web =
-    WebService(): () =>
+    WebService(0, 0.1*Second, unanswered): () =>
       val watching = new Watching()
 
       // A page is first drawn from what the session has when it opens, so it is brought
