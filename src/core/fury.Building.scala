@@ -225,7 +225,29 @@ object Building:
                 else
                   val root: Text = reading.file.parent.let(_.encode).or(t"/")
 
-                  val ledger: Construction.Ledger = java.util.concurrent.ConcurrentHashMap()
+                  val ledger: Construction.Ledger = Construction.Ledger()
+
+                  // What any step of a plan crosses to another universe for is built for that
+                  // universe before the plan is: every such module, as one build for each.
+                  val crossings: List[Recipe.Crossing] = plans.bind: plan =>
+                    val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe)
+                    plan.steps.linearized.bind { step => recipes.at(step).lay(List[Recipe.Crossing]())(_.crossings) }
+
+                  val crossed: List[Outcome] =
+                    crossings.map(_.universe).to[Set].to[List].map: universe =>
+                      val needed: List[Text] =
+                        crossings.filter(_.universe == universe).map(_.step.reference).to[Set].to[List]
+
+                      Plan.of(build, needed, universe) match
+                        case fault: Plan.Fault =>
+                          Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+                          NoPlan
+
+                        case plan: Plan.Planned =>
+                          val count: Int = needed.count { _ => true }
+                          Out.println(t"fury: for $universe, which $count of the modules are had for as well:")
+                          Out.println(t"")
+                          Construction.run(build, plan, root, width, Map(), universe, fresh, ledger)
 
                   val outcomes: List[Outcome] = plans.map: plan =>
                     if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
@@ -249,16 +271,15 @@ object Building:
                         files(target).count: product =>
                           val parts: List[Liras.Part] = plans.bind: plan =>
                             if !forms(target).has(plan.universe) then Nil else
-                              ledger.get(t"$target ${plan.universe}") match
-                                case part: Liras.Part => List(part)
-                                case _                => Nil
+                              ledger.part(target, plan.universe).lay(List[Liras.Part]())(List(_))
 
                           val file: Text = t"${Construction.home(root)}/$target/artifacts/${product.path}"
                           !filed(target, product.path, parts, file)
 
                       . total
 
-                  if unfiled > 0 then BuildFailed else outcomes.seek(_ != Exit.Ok).or(Exit.Ok) ):
+                  if unfiled > 0 then BuildFailed
+                  else (crossed + outcomes).seek(_ != Exit.Ok).or(Exit.Ok) ):
               fault =>
                 Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
                 NoPlan

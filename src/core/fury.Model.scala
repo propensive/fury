@@ -209,8 +209,14 @@ object Model:
   // What a module is compiled against, as `include` or as `require` names it.
   // An address in place of a module is of one file from beyond the build, and `hash` is of
   // what is there.
+  // A module which is included may be had for another universe as well (`cross sjsir`):
+  // whatever includes it is then compiled while what that module makes there, and all it
+  // is compiled against there, is to hand, for a macro which compiles for that universe.
   case class Dependency
-    ( module: Text, selector: Optional[Text] = Unset, hash: Optional[Text] = Unset )
+    ( module:   Text,
+      selector: Optional[Text] = Unset,
+      hash:     Optional[Text] = Unset,
+      cross:    List[Text]     = Nil )
 
   // Something the code runs on, and each thing of it the code uses. A host is told from
   // another by its name, which is `<domain>/<name>` of its steward, so that of two lines of

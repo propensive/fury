@@ -1325,6 +1325,33 @@ project plays
 
       . assert(_ == List(t"src/hamlet/*.scala", t"src/hamlet/**/*.java"))
 
+      test(m"a module which is included may be had for another universe as well"):
+        val source: Text =
+          t"tel 1.0\n\nproject plays\n  module hamlet\n    source src/hamlet/*.scala\n"+
+            t"    universe jvm sjsir\n  module macbeth\n    source src/macbeth/*.scala\n"+
+            t"  module lear\n    source src/lear/*.scala\n    include hamlet\n      cross sjsir\n"+
+            t"    include macbeth\n      cross nir\n"
+
+        val build = decoded(source.read[Tel])
+
+        val crossings: List[Text] =
+          Recipe(build).at(Plan.Step(t"plays", t"lear")).lay(List(t"absent")): recipe =>
+            recipe.crossings.map { crossing => t"${crossing.step.reference} ${crossing.universe}" }
+
+        (crossings, Lint(build).filter(_.error).map(_.message).count { _ => true })
+
+      . assert(_ == (List(t"plays/hamlet sjsir", t"plays/macbeth nir"), 0))
+
+      test(m"what is had for another universe must be built for it"):
+        val source: Text =
+          t"tel 1.0\n\nproject plays\n  module hamlet\n    source src/hamlet/*.scala\n"+
+            t"    universe jvm\n  module lear\n    source src/lear/*.scala\n"+
+            t"    include hamlet\n      cross sjsir\n"
+
+        Lint(decoded(source.read[Tel])).filter(_.error).map(_.message)
+
+      . assert(_ == List(t"project plays: module lear: include hamlet: cross sjsir: hamlet is not built for sjsir"))
+
       test(m"a step has what its module says, and what the universe it is built for adds"):
         def recipe(universe: Text): List[Text] =
           Recipe(decoded(platforms.read[Tel]), universe).at(Plan.Step(t"plays", t"macbeth"))

@@ -71,9 +71,13 @@ case class Recipe
     supplied:  List[Model.Dependency],
     plugins:   List[Plan.Step],
     unapplied: List[Text],
-    obstacles: List[Text] )
+    obstacles: List[Text],
+    crossings: List[Recipe.Crossing] )
 
 object Recipe:
+  // A step which is had for another universe than the one its includer is built for.
+  case class Crossing(universe: Text, step: Plan.Step)
+
   private val compiler: Text = t"scalac"
 
   // Each of some texts once, where it first is.
@@ -253,4 +257,7 @@ object Recipe:
                               component.module.let(Plan.local(_, project.id))
                               . lay(List[Plan.Step]())(List(_)) },
                 unapplied = constituents.filter(_.module.absent).map(_.name),
-                obstacles = obstacles )
+                obstacles = obstacles,
+                crossings = included.bind { include =>
+                              Plan.local(include.module, project.id).lay(List[Crossing]()): need =>
+                                include.cross.map(Crossing(_, need)) } )
