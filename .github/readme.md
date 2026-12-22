@@ -402,6 +402,7 @@ Fury was built with, which Anthology drives:
 | `android-app` | `jvm` | an Android package, dexed and signed |
 | `xek` | `jvm` | an executable of [xek](https://github.com/propensive/xek)'s for every platform, in one file |
 | `xek/<platform>` | `jvm` | an executable of xek's for one platform |
+| `lira` | every universe the module names | a [LIRA](https://github.com/propensive/lira) file of all the module made |
 
 ```
 module app
@@ -425,6 +426,14 @@ which is launched. The other settings are a type's own:
 - `wasi-component`: `world` names the world of the WIT which the module has as a source of the
   form `wit` (`source wit/** wit`). `wasm-tools` and the scala-wasm fork of `wit-bindgen` are
   needed on the path.
+- `lira` has no settings. The module is built for every universe it names, or for the one
+  the build is for where it names none, and the file has a section for each: what the module
+  made there, each file stored once however many sections have it, with the atoms of the
+  module's interface. LIRA holds that a module has one interface, so the file is not made
+  where the sections' atoms differ, or where no atoms can be made of a section, and what
+  differs is said. A resource is part of that interface, and is the same in every section,
+  but for the registries of services and of givens (`META-INF/services`, `META-INF/givens`),
+  which may differ. Only the module is in the file, and nothing it includes.
 - `wasi-oci` has no settings. Its module assembles the module whose component it is
   (`assemble app`, with `path main.wasm`), and that component is made first.
 - `exe/<platform>` is linked through LLVM, so `clang` is needed, and only for the platform of
@@ -636,8 +645,8 @@ What a compiler said of a step is not shown here yet, and nor is an artifact bei
 
 ## What is kept
 
-Each step's output is kept in a directory of its own, under `fury/store` in the user's cache,
-named by its **key**: a digest of everything its compiler was given. That is the compiler's
+Each step's output is kept as a LIRA file, in a directory of its own under `fury/store` in the
+user's cache, named by its **key**: a digest of everything its compiler was given. That is the compiler's
 version and its options, the universe, each source and resource by its path and what is in
 it, each file from beyond the build, each compiler plugin, and each step it is compiled
 against. A step whose key is there already is not compiled, in any workspace of the machine,
@@ -657,12 +666,23 @@ kinds of step are in a key by their whole **content** instead, every byte they m
 An artifact is kept the same way, by the content of every step it is made of and what it is
 told, and is copied from where it is kept to where it is written.
 
+The file of an entry is `step.lira`: one section, of what the step made and the atoms of its
+interface, which are those its key was worked out from and are not made twice. A compiler
+reads directories and not LIRA files, so what a step made is also kept unpacked, under
+`fury/classes`, by the same key; that is what a classpath names. The file is written from
+there by a thread of the lowest priority, after the step has ended and those compiled against
+it have begun, so that no step waits for a file. An entry which has its file and is not
+unpacked, as one made on another machine is, is unpacked when it is first needed; so
+`fury/classes` may be deleted at any time.
+
 An entry is added whole, or not at all. It is made in a directory which nothing reads, and
 moved to its key in one step, which the filesystem does atomically, once it is complete; a
 build which fails or is killed leaves nothing under a key. Where two builds make the same
 thing, the first stands. An entry is never changed afterwards.
 
-- `fury cache` says how many entries are kept, and of how many bytes.
+- `fury cache` says how many entries are kept, of how many bytes as files and unpacked, how
+  long the files took to make beside how long their steps took to compile, and how many have
+  no atoms.
 - `fury cache clear` deletes them all. Nothing else ever does: the store only grows.
 - `fury build --no-cache` uses nothing which is kept, and what it makes stands in its place.
 

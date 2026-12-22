@@ -515,7 +515,9 @@ object Farm:
 
               run.result match
                 case Compiler.Result.Success =>
-                  val interface: Text = Caching.interface(classes, entries, !offer.java.nil)(0)
+                  val found = Caching.inspect(classes, entries, !offer.java.nil)
+                  val interface: Text = found(0)
+                  val atoms: Liras.Atoms = found(2).lay(Liras.Atoms.Opaque)(Liras.Atoms.Known(_))
                   val count: Int = (offer.scala + offer.java).count { _ => true }
 
                   val entry: Caching.Entry =
@@ -523,7 +525,7 @@ object Farm:
                       ( offer.key, pending, interface, Caching.content(classes),
                         Caching.macros(classes), count, notes.count { _ => true }, run.millis )
 
-                  reply(Caching.commit(pending, entry, offer.step, offer.universe, false), notes, run.millis)
+                  reply(Caching.commit(pending, entry, offer.step, offer.universe, false, atoms), notes, run.millis)
 
                 case Compiler.Result.Failure =>
                   Caching.discard(pending)

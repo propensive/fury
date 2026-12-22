@@ -56,6 +56,15 @@ import java.nio.file as jnf
 // every byte it made. And a step whose TASTy the discipline cannot read, or which has Java
 // sources, is known by its content too, until a discipline can say what its interface is.
 //
+// An entry is a LIRA file (`Liras`) of one section, which holds everything the step made, with
+// a record beside it; that is what is kept, and what could be given to another machine. A
+// compiler cannot read it, so what it holds is also kept unpacked, in a directory by the same
+// key beneath `classes`: that is where the compiler wrote it, and it is what is given to the
+// steps compiled against it. Nothing depends on the directory but speed: where it is gone, it
+// is unpacked again from the file. The file is written after the step is done, by a thread of
+// its own, so that no step waits for it; a build which ends before then leaves the directory
+// with its record, and the next build which finds it writes the file.
+//
 // An entry is added whole or not at all. The compiler writes beneath `pending`, which nothing
 // reads; when it has succeeded, and the entry's record has been written beside what it made,
 // the directory is moved to its key in one step which the filesystem does atomically. A build
@@ -64,10 +73,13 @@ import java.nio.file as jnf
 object Caching:
   // The form of an entry and of a key: a change to either makes every earlier entry one
   // which is never found.
-  val version: Text = t"1"
+  val version: Text = t"2"
 
   def store(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"store").encode
-  private def waiting(using Environment): Text = t"$store/pending"
+  def worked(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"classes").encode
+  private def waiting(using Environment): Text = t"$worked/pending"
+  private def filing(using Environment): Text = t"$store/pending"
+  private val filed: Text = t"step.lira"
 
   // What is recorded of an entry, beside what was made: `interface` and `content` as above,
   // whether it has a macro, and what its compiler said of it.
@@ -79,7 +91,8 @@ object Caching:
       macros:    Boolean,
       sources:   Int,
       warnings:  Int,
-      millis:    Long ):
+      millis:    Long,
+      unfiled:   Boolean = false ):
 
     def classes: Text = t"$directory/classes"
 
@@ -136,6 +149,13 @@ object Caching:
   // with every file which is neither TASTy nor made from it. Where no discipline can say,
   // it is the content.
   def interface(classes: Text, classpath: List[Text], java: Boolean): (Text, Boolean) =
+    val found = inspect(classes, classpath, java)
+    (found(0), found(1))
+
+  // The same, with the atoms it was made from, where a discipline made it of atoms.
+  def inspect(classes: Text, classpath: List[Text], java: Boolean)
+  :   (Text, Boolean, Optional[List[degustation.ScalaAtom]]) =
+
     val files: List[Text] = beneath(classes)
     val tasty: List[Text] = files.filter(_.ends(t".tasty"))
     val derived: List[Text] = List(t".tasty", t".class", t".sjsir", t".nir")
@@ -143,20 +163,20 @@ object Caching:
     val others: List[Text] =
       files.filter { file => !derived.exists(file.ends(_)) }.map(line(t"file", classes, _))
 
-    if java then (content(classes), false)
-    else if tasty.nil then (Digests.of((t"interface" :: others)*), true)
+    if java then (content(classes), false, Unset)
+    else if tasty.nil then (Digests.of((t"interface" :: others)*), true, List[degustation.ScalaAtom]())
     else
-      val atoms: Optional[List[Text]] =
-        try
-          safely(degustation.Inspection.atomize(tasty, classes :: classpath)).let: atoms =>
-            atoms.map: atom =>
-              val kind: Text = if atom.replaceable then t"replaceable" else t"rigid"
-              t"atom $kind ${Digests.of(atom.encoding)} ${atom.key}"
+      val made: Optional[List[degustation.ScalaAtom]] =
+        try safely(degustation.Inspection.atomize(tasty, classes :: classpath))
         catch case _: (Exception | StackOverflowError) => Unset
 
-      atoms.lay((content(classes), false)): atoms =>
+      made.lay((content(classes), false, Unset)): made =>
+        val atoms: List[Text] = made.map: atom =>
+          val kind: Text = if atom.replaceable then t"replaceable" else t"rigid"
+          t"atom $kind ${Digests.of(atom.encoding)} ${atom.key}"
+
         val sorted: List[Text] = (atoms + others).stdlibSorted
-        (Digests.of((t"interface" :: sorted)*), true)
+        (Digests.of((t"interface" :: sorted)*), true, made)
 
   extension (texts: List[Text])
     private def stdlibSorted: List[Text] =
@@ -166,37 +186,59 @@ object Caching:
 
   private val recorded: Text = t"entry.tel"
 
-  private def write(directory: Text, entry: Entry, step: Text, universe: Text): Boolean =
-    val lines: List[Text] =
-      List
-        ( t"key ${entry.key}", t"step $step", t"universe $universe",
-          t"interface ${entry.interface}", t"content ${entry.content}",
-          t"macros ${if entry.macros then t"yes" else t"no"}", t"sources ${entry.sources}",
-          t"warnings ${entry.warnings}", t"millis ${entry.millis}",
-          t"made ${java.lang.System.currentTimeMillis}" )
+  private def lines(entry: Entry, step: Text, universe: Text): List[Text] =
+    List
+      ( t"key ${entry.key}", t"step $step", t"universe $universe",
+        t"interface ${entry.interface}", t"content ${entry.content}",
+        t"macros ${if entry.macros then t"yes" else t"no"}", t"sources ${entry.sources}",
+        t"warnings ${entry.warnings}", t"millis ${entry.millis}",
+        t"made ${java.lang.System.currentTimeMillis}" )
 
+  private def write(directory: Text, lines: List[Text]): Boolean =
     path(t"$directory/$recorded").lay(false)(Filing.replace(_, lines.join(t"", t"\n", t"\n")))
 
-  // The entry of a key, where one is there whole: its record is the last thing written before
-  // it is moved to its key, so what has a record has everything.
-  def lookup(key: Text)(using Environment): Optional[Entry] =
-    val directory: Text = t"$store/$key"
-
+  // What a record says, by the name of each line of it.
+  private def record(directory: Text): Optional[Map[Text, Text]] =
     path(t"$directory/$recorded").let(Filing.text(_)).let: text =>
-      val fields: Map[Text, Text] = Map.build: fields =>
+      Map.build: fields =>
         text.cut(t"\n").each: line =>
           line.cut(t" ") match
             case name :: value :: Nil => fields(name) = value
             case _                    => ()
 
-      def number(name: Text): Long =
-        try java.lang.Long.parseLong(fields.at(name).or(t"0").s) catch case _: Exception => 0L
+  private def number(fields: Map[Text, Text], name: Text): Long =
+    try java.lang.Long.parseLong(fields.at(name).or(t"0").s) catch case _: Exception => 0L
 
-      fields.at(t"interface").let: interface =>
-        fields.at(t"content").let: content =>
-          Entry
-            ( key, directory, interface, content, fields.at(t"macros").or(t"no") == t"yes",
-              number(t"sources").toInt, number(t"warnings").toInt, number(t"millis") )
+  private def entry(key: Text, directory: Text, fields: Map[Text, Text], unfiled: Boolean)
+  :   Optional[Entry] =
+
+    fields.at(t"interface").let: interface =>
+      fields.at(t"content").let: content =>
+        Entry
+          ( key, directory, interface, content, fields.at(t"macros").or(t"no") == t"yes",
+            number(fields, t"sources").toInt, number(fields, t"warnings").toInt,
+            number(fields, t"millis"), unfiled )
+
+  // The entry of a key, where one is there whole: its record is the last thing written before
+  // it is moved to its key, so what has a record has everything. What the file holds is
+  // unpacked, if it is not there unpacked already; and where there is no file yet, but what a
+  // build made and did not live to file, that is the entry, and it is said to be unfiled.
+  def lookup(key: Text)(using Environment): Optional[Entry] =
+    val kept: Text = t"$store/$key"
+    val local: Text = t"$worked/$key"
+
+    record(kept).lay(record(local).let(entry(key, local, _, true))): fields =>
+      if record(local).present then entry(key, local, fields, false)
+      else pending().let: directory =>
+        val universe: Text = fields.at(t"universe").or(Plan.jvm)
+        val unpacked: Boolean = Liras.unpack(t"$kept/$filed", universe, t"$directory/classes")
+        val written: Boolean = unpacked && path(t"$kept/$recorded").let(Filing.text(_)).lay(false): text =>
+          path(t"$directory/$recorded").lay(false)(Filing.replace(_, text))
+
+        if !written then
+          discard(directory)
+          Unset
+        else settle(worked, directory, key, false).let(entry(key, _, fields, false))
 
   // A directory nothing reads, for what is being made.
   def pending()(using Environment): Optional[Text] =
@@ -216,20 +258,102 @@ object Caching:
   // another build made the same thing first, and that one stands; unless this one is to stand
   // in its place, when the other is moved aside first. Where it cannot be moved in one step,
   // nothing is kept, and what was made is used from where it is for as long as the build runs.
-  def commit(directory: Text, entry: Entry, step: Text, universe: Text, replace: Boolean)
+  def commit
+    ( directory: Text,
+      entry:     Entry,
+      step:      Text,
+      universe:  Text,
+      replace:   Boolean,
+      atoms:     Liras.Atoms = Liras.Atoms.Opaque )
     ( using Environment )
   :   Entry =
 
     val unkept: Entry = entry.copy(directory = directory)
 
-    if !write(directory, entry, step, universe) then unkept
-    else settle(directory, entry.key, replace).lay(unkept): target =>
-      if replace then entry.copy(directory = target) else lookup(entry.key).or(unkept)
+    if !write(directory, lines(entry, step, universe)) then unkept
+    else settle(worked, directory, entry.key, replace).lay(unkept): target =>
+      val kept: Entry = entry.copy(directory = target)
+      file(kept, step, universe, atoms, replace)
+      kept
+
+  // The threads which write the files, and how many files they have still to write. They are
+  // of the least priority, since nothing waits for what they do.
+  private val writers: java.util.concurrent.ExecutorService =
+    java.util.concurrent.Executors.newFixedThreadPool
+      ( 2,
+        work =>
+          val thread: Thread = Thread(null, work, "fury-lira", 1L << 28)
+          thread.setDaemon(true)
+          thread.setPriority(Thread.MIN_PRIORITY)
+          thread )
+    . nn
+
+  private val owed: java.util.concurrent.atomic.AtomicInteger =
+    java.util.concurrent.atomic.AtomicInteger(0)
+
+  // Waits until every file which is to be written has been, for as long as `millis`.
+  def settled(millis: Long = 600000L): Boolean =
+    val limit: Long = java.lang.System.currentTimeMillis + millis
+    while owed.get > 0 && java.lang.System.currentTimeMillis < limit do Thread.sleep(10)
+    owed.get == 0
+
+  // An entry's file is written, from what is unpacked, and moved to its key with its record:
+  // which says, beside what the entry's own record says, how long the file took to make, how
+  // large it is, and whether it has atoms.
+  def file(entry: Entry, step: Text, universe: Text, atoms: Liras.Atoms, replace: Boolean = false)
+    ( using Environment )
+  :   Unit =
+
+    val target: Text = store
+    val scratch: Text = t"$filing/${java.util.UUID.randomUUID.toString.tt}"
+    val compiler: Text = Dotty.version
+    val told: List[Text] = lines(entry, step, universe)
+    owed.incrementAndGet()
+
+    val work: Runnable = () =>
+      try
+        val began: Long = java.lang.System.nanoTime
+        val part: Liras.Part = Liras.Part(universe, entry.classes, atoms)
+
+        Liras.assemble(step, List(part), compiler, true) match
+          case Liras.Made.File(data, opaque) =>
+            val took: Long = (java.lang.System.nanoTime - began)/1000000L
+            jnf.Files.createDirectories(native(scratch))
+            jnf.Files.write(native(t"$scratch/$filed"), Array.unsafeJvm(data))
+
+            val more: List[Text] =
+              List
+                ( t"packing $took", t"packed ${data.length}",
+                  t"atoms ${if opaque then t"no" else t"yes"}" )
+
+            if !write(scratch, told + more) || place(target, scratch, entry.key, replace).absent
+            then discard(scratch)
+
+          case Liras.Made.Refused(_) =>
+            ()
+
+      catch case _: (Exception | StackOverflowError) => discard(scratch)
+      finally owed.decrementAndGet()
+
+    try writers.execute(work) catch case _: Exception => owed.decrementAndGet()
 
   // A directory which is whole is moved to its key, in one step, and where it is then is the
   // answer; or there is none, and it is where it was.
   def settle(directory: Text, key: Text, replace: Boolean)(using Environment): Optional[Text] =
-    val target: Text = t"$store/$key"
+    settle(store, directory, key, replace)
+
+  def settle(base: Text, directory: Text, key: Text, replace: Boolean)(using Environment)
+  :   Optional[Text] =
+
+    place(base, directory, key, replace, t"$waiting/${java.util.UUID.randomUUID.toString.tt}")
+
+  // The same, of a thread which has no environment to ask where anything is: what is moved
+  // aside is moved beside what it was.
+  private def place
+    ( base: Text, directory: Text, key: Text, replace: Boolean, aside0: Optional[Text] = Unset )
+  :   Optional[Text] =
+
+    val target: Text = t"$base/$key"
 
     def move(from: Text, to: Text): Boolean =
       try
@@ -245,7 +369,7 @@ object Caching:
       discard(directory)
       target
     else
-      val aside: Text = t"$waiting/${java.util.UUID.randomUUID.toString.tt}"
+      val aside: Text = aside0.or(t"$base/pending/${java.util.UUID.randomUUID.toString.tt}")
 
       if move(target, aside) && move(directory, target) then
         discard(aside)
@@ -278,36 +402,73 @@ object Caching:
   def sweep()(using Environment): Unit =
     val limit: Long = java.lang.System.currentTimeMillis - 24L*60*60*1000
 
-    try
-      val found = jnf.Files.list(native(waiting)).nn
-
+    List(waiting, filing).each: left =>
       try
-        found.forEach: directory =>
-          if jnf.Files.getLastModifiedTime(directory).nn.toMillis < limit
-          then discard(directory.nn.toString.tt)
-      finally found.close()
+        val found = jnf.Files.list(native(left)).nn
+
+        try
+          found.forEach: directory =>
+            if jnf.Files.getLastModifiedTime(directory).nn.toMillis < limit
+            then discard(directory.nn.toString.tt)
+        finally found.close()
+      catch case _: Exception => ()
+
+  // What the cache holds: how many entries are filed, and how many of them have no atoms; how
+  // many bytes the files are, and how many what is unpacked of them is; and how long the
+  // steps they are of took to compile, and their files to make.
+  case class Measure
+    ( entries: Int, opaque: Int, filed: Long, unpacked: Long, compiling: Long, packing: Long )
+
+  private def bytes(directory: Text): Long =
+    var total: Long = 0L
+
+    try
+      val all = jnf.Files.walk(native(directory)).nn
+      try all.forEach { file => if jnf.Files.isRegularFile(file) then total += jnf.Files.size(file) }
+      finally all.close()
     catch case _: Exception => ()
 
-  // How many entries there are, and how many bytes they are of.
-  def measure()(using Environment): (Int, Long) =
+    total
+
+  def measure()(using Environment): Measure =
     var entries: Int = 0
-    var bytes: Long = 0L
+    var opaque: Int = 0
+    var compiling: Long = 0L
+    var packing: Long = 0L
 
     try
       val found = jnf.Files.list(native(store)).nn
 
-      try found.forEach { directory => if directory.nn.getFileName.nn.toString != "pending" then entries += 1 }
+      try
+        found.forEach: directory =>
+          record(directory.nn.toString.tt).let: fields =>
+            if fields.defines(t"packed") then
+              entries += 1
+              if fields.at(t"atoms").or(t"yes") == t"no" then opaque += 1
+              compiling += number(fields, t"millis")
+              packing += number(fields, t"packing")
+
       finally found.close()
-
-      val all = jnf.Files.walk(native(store)).nn
-
-      try all.forEach { file => if jnf.Files.isRegularFile(file) then bytes += jnf.Files.size(file) }
-      finally all.close()
     catch case _: Exception => ()
 
-    (entries, bytes)
+    Measure(entries, opaque, bytes(store), bytes(worked), compiling, packing)
 
-  def clear()(using Environment): Unit = discard(store)
+  def clear()(using Environment): Unit =
+    discard(store)
+    discard(worked)
+
+  // One entry is forgotten: its file, and what was unpacked of it.
+  def forget(key: Text)(using Environment): Unit =
+    discard(t"$store/$key")
+    discard(t"$worked/$key")
+
+  // Whether an entry's file has been written.
+  // The atoms an entry's file has, where it has a file, and that has any.
+  def atomization(key: Text)(using Environment): Optional[_root_.lira.Atomization] =
+    if filed(key) then Liras.atoms(t"$store/$key/$filed") else Unset
+
+  def filed(key: Text)(using Environment): Boolean =
+    path(t"$store/$key/$filed").let(Filing.exists(_)).or(false)
 
   // A file of an entry, where a build's own tree has it: a copy, so that nothing done to it
   // there is done to the entry.

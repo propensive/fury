@@ -1104,10 +1104,88 @@ project plays
           val text: Text =
             unsafely(Filing.text(t"${kept.classes}/a.class".as[Path on Linux])).or(t"")
 
-          Caching.discard(kept.directory)
+          Caching.settled()
+          Caching.forget(key)
           (before, found.lay(false)(_.content == made.content), second, text)
 
       . assert(_ == (false, true, true, t"first"))
+
+      test(m"an entry is filed as LIRA once it is made, and is unpacked from its file again"):
+        import pyrocosm.Filing
+        import environments.javaBaseEnvironment
+        val key: Text = Caching.key(List(t"test ${java.util.UUID.randomUUID.toString.tt}"))
+
+        Caching.pending().lay((false, false, false, false, t"")): pending =>
+          unsafely(Filing.replace(t"$pending/classes/play/hamlet.txt".as[Path on Linux], t"to be"))
+          val made = Caching.Entry(key, pending, t"i", Caching.content(t"$pending/classes"), false, 1, 0, 5L)
+          val kept = Caching.commit(pending, made, t"elsinore/core", t"jvm", false)
+          val unfiled: Boolean = Caching.lookup(key).lay(false)(_.unfiled) || Caching.filed(key)
+          val settled: Boolean = Caching.settled()
+          val filed: Boolean = Caching.filed(key)
+
+          // What was unpacked is gone, as if it had been made on another machine.
+          Caching.discard(kept.directory)
+          val found = Caching.lookup(key)
+
+          val text: Text =
+            found.let { entry => unsafely(Filing.text(t"${entry.classes}/play/hamlet.txt".as[Path on Linux])) }
+            . or(t"")
+
+          Caching.forget(key)
+          (unfiled, settled, filed, found.lay(false)(!_.unfiled), text)
+
+      . assert(_ == (true, true, true, true, t"to be"))
+
+      test(m"a module's LIRA file has a section for each universe, with its own registries"):
+        import pyrocosm.Filing
+        import environments.javaBaseEnvironment
+
+        Caching.pending().lay((false, t"", t"", t"")): pending =>
+          def write(universe: Text, path: Text, text: Text): Unit =
+            unsafely(Filing.replace(t"$pending/$universe/$path".as[Path on Linux], text))
+
+          write(t"jvm", t"play/hamlet.txt", t"to be")
+          write(t"sjsir", t"play/hamlet.txt", t"to be")
+          write(t"jvm", t"META-INF/services/elsinore.Guard", t"elsinore.Bernardo")
+          write(t"sjsir", t"META-INF/services/elsinore.Guard", t"elsinore.Francisco")
+
+          val parts: List[Liras.Part] =
+            List(t"jvm", t"sjsir").map { universe => Liras.Part(universe, t"$pending/$universe", Liras.Atoms.Filed(unsafely(_root_.lira.Atomization.of(_root_.lira.TastyDiscipline.id, Nil)))) }
+
+          val result = Liras.assemble(t"elsinore/core", parts, t"3", false) match
+            case Liras.Made.File(data, _) =>
+              java.nio.file.Files.write(java.nio.file.Paths.get(t"$pending/elsinore.lira".s), Array.unsafeJvm(data))
+              val unpacked: Boolean = Liras.unpack(t"$pending/elsinore.lira", t"sjsir", t"$pending/out")
+              def read(path: Text): Text = unsafely(Filing.text(t"$pending/out/$path".as[Path on Linux])).or(t"")
+              (unpacked, read(t"play/hamlet.txt"), read(t"META-INF/services/elsinore.Guard"), t"")
+
+            case Liras.Made.Refused(reason) =>
+              (false, t"", t"", reason)
+
+          Caching.discard(pending)
+          result
+
+      . assert(_ == (true, t"to be", t"elsinore.Francisco", t""))
+
+      test(m"a LIRA file is refused where its sections do not have one interface"):
+        import pyrocosm.Filing
+        import environments.javaBaseEnvironment
+
+        Caching.pending().lay(t""): pending =>
+          unsafely(Filing.replace(t"$pending/jvm/play/hamlet.txt".as[Path on Linux], t"to be"))
+          unsafely(Filing.replace(t"$pending/sjsir/play/hamlet.txt".as[Path on Linux], t"not to be"))
+
+          val parts: List[Liras.Part] =
+            List(t"jvm", t"sjsir").map { universe => Liras.Part(universe, t"$pending/$universe", Liras.Atoms.Opaque) }
+
+          val result: Text = Liras.assemble(t"elsinore/core", parts, t"3", false) match
+            case Liras.Made.File(_, _)      => t"made"
+            case Liras.Made.Refused(reason) => if reason.contains(t"play/hamlet.txt") then t"refused" else reason
+
+          Caching.discard(pending)
+          result
+
+      . assert(_ == t"refused")
 
       test(m"a universe for a platform is covered by each less specific one"):
         ( Universes.lineage(t"nir/linux/arm64"),
