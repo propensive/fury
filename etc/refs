@@ -9,5 +9,5 @@
 # `lira.tool` contract of the `lira-tool` jar, both of a propensive/lira release.
 propensive/soundness	0.84.0
 propensive/pyrocosm	0.26.2-267b2af1b622	88360002c34b8eff7e3f2e72434e9abbc4733c99
-propensive/lira	0.5.0
+propensive/lira	0.7.0
 propensive/xek	1.11.0	9930830a3ded656f824f4c7191b2955a0097f414
