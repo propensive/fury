@@ -1,0 +1,263 @@
+                                                                                                  /*
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                                                                                                  ┃
+┃                                 ╭───╮╭───╮                                                       ┃
+┃                                 │   ││   │                                                       ┃
+┃                                 │   │╰───╯                                                       ┃
+┃                                 │   │╭───╮╭───╮╌────╮╭─────────╮                                 ┃
+┃                                 │   ││   ││   ╭──╮  ││   ╭─╮   │                                 ┃
+┃                                 │   ││   ││   │  ╰──╯│   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   ╰─╯   │                                 ┃
+┃                                 ╰───╯╰───╯╰───╯      ╰─────╌╰──╯                                 ┃
+┃                                                                                                  ┃
+┃    LIRA, version 0.1.0.                                                                          ┃
+┃    © Copyright 2026 Jon Pretty, Propensive OÜ.                                                   ┃
+┃                                                                                                  ┃
+┃    The primary distribution site is:                                                             ┃
+┃                                                                                                  ┃
+┃        https://lira.nexus/                                                                       ┃
+┃                                                                                                  ┃
+┃    Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file     ┃
+┃    except in compliance with the License. You may obtain a copy of the License at                ┃
+┃                                                                                                  ┃
+┃        https://www.apache.org/licenses/LICENSE-2.0                                               ┃
+┃                                                                                                  ┃
+┃    Unless required by applicable law or agreed to in writing,  software distributed under the    ┃
+┃    License is distributed on an "AS IS" BASIS,  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,    ┃
+┃    either express or implied. See the License for the specific language governing permissions    ┃
+┃    and limitations under the License.                                                            ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                                                                                  */
+package fury
+
+import soundness.*
+
+import pyrocosm.{Block, Inline, TerminalRenderer, Tone}
+import pyrocosm.standardRendering.given
+
+object NoPlan extends Status(4, t"the build has no plan")
+
+// `fury build <module>`: find the build file, plan the build of one of its modules (`Plan`),
+// show the plan as a lane diagram, each step beneath the steps it needs, and carry it out
+// (`Construction`), showing what each step's compiler says.
+//
+// A build is for one universe: the one `--universe` names (`--universe=sjsir`, or `--universe
+// sjsir`), or else the JVM, unless the module names universes and the JVM is not one of them,
+// when it is the one universe it names. A module which names no universe is built for
+// whichever that is, and one which names any only for those it names.
+//
+// Every universe is built. The artifacts of a module which are made from the universe the
+// build is for are made once the module is built: all of them, or those `--artifact` names by
+// their paths.
+//
+// The module is named as `<project>/<module>`, and the modules of the build file at or above
+// the working directory are what tab-completion offers for it.
+object Building:
+  type Outcome =
+    Exit | NoBuildFile.type | CheckFailed.type | NoPlan.type | BuildFailed.type | Unfinished.type
+
+  // The modules of the build file, as suggestions for the argument which names one: each with
+  // its description, or its project's name.
+  def suggest(arguments: List[Argument], directory: Text)(using Cli): Unit =
+    arguments.head.let: argument =>
+      val modules: List[Suggestion] =
+        Buildfile.in(directory).let(_.build).lay(List[Suggestion]()): build =>
+          build.project.bind: project =>
+            project.module.map: module =>
+              val description: Optional[Text] = module.description.or(project.name)
+              Suggestion(t"${project.id}/${module.name}", description, operand = true)
+
+      summon[Cli].suggest(argument, modules, t"", t"")
+
+  // What some words of a command line ask for: the universe, as `--universe=<name>` or as
+  // `--universe <name>`, and each artifact, as `--artifact=<path>` or `--artifact <path>`;
+  // with the words which are left.
+  case class Asked
+    ( operands: List[Text], universe: Optional[Text], artifacts: List[Text],
+      fresh: Boolean = false )
+
+  // Nothing which was made before is used, and what is made stands in its place.
+  val uncached: Text = t"--no-cache"
+
+  def asked(words: List[Text]): Asked =
+    val universal: Text = t"--universe"
+    val artifact: Text = t"--artifact"
+    var universe: Optional[Text] = Unset
+    var awaited: Optional[Text] = Unset
+    var operands: List[Text] = Nil
+    var fresh: Boolean = false
+
+    val artifacts: List[Text] = List.build: artifacts =>
+      def take(flag: Text, value: Text): Unit =
+        if flag == universal then universe = value else artifacts.add(value)
+
+      operands = List.build: operands =>
+        words.each: word =>
+          if awaited.present then
+            awaited.let(take(_, word))
+            awaited = Unset
+          else if word == uncached then fresh = true
+          else if word == universal || word == artifact then awaited = word
+          else if word.starts(t"$universal=") then take(universal, word.skip(universal.length + 1))
+          else if word.starts(t"$artifact=") then take(artifact, word.skip(artifact.length + 1))
+          else operands.add(word)
+
+    Asked(operands, universe, artifacts, fresh)
+
+  // The universes which are built, and not only planned.
+  val built: Set[Text] = Set(Plan.jvm, Scalajs.universe, Scalanative.universe)
+
+  // The universe some modules are built for where none is asked for: the one each of them
+  // would be built for alone, where that is the same for them all, and the JVM where it is not.
+  def universe(build: Model.Build, targets: List[Text]): Text =
+    targets.map(universe(build, _)) match
+      case first :: rest if rest.exists(_ != first) == false => first
+      case _                                                 => Plan.jvm
+
+  // The universe a module is built for where none is asked for: the JVM, unless the module
+  // names universes of which the JVM is not one and there is one alone.
+  def universe(build: Model.Build, target: Text): Text =
+    val named: List[Text] =
+      build.project.bind: project =>
+        project.module.filter { module => t"${project.id}/${module.name}" == target }
+        . bind(_.universe.bind(_.name))
+
+    named match
+      case only :: Nil if only != Plan.jvm => only
+      case _                               => Plan.jvm
+
+  def run
+    ( directory: Text,
+      targets:   List[Text],
+      asked:     Optional[Text],
+      width:     Int,
+      artifacts: List[Text] = Nil,
+      fresh:     Boolean    = false )
+    ( using Stdio, Console, Environment, Monitor, Resident )
+  :   Outcome =
+
+    Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
+      reading.build.lay[Outcome](Check.failed(reading, width)): build =>
+        if !Check.report(reading, width) then CheckFailed else
+          val universe: Text = asked.or(this.universe(build, targets))
+
+          if !Universes.known(universe) then
+            val label: Text = FuryBolts(FuryBolts.core, 22).label
+            val known: Text = Builtins.universes.to[List].join(t", ")
+            val platform: Text = t"each alone, or with a platform after it, as nir/linux/arm64"
+            Out.println(t"fury: $label there is no universe $universe: the registry has $known, $platform")
+            NoPlan
+          else if targets.nil then unnamed(build) else
+            // An artifact which is asked for is one which a module to be built has,
+            // and is made for each of them which has it.
+            def products(target: Text): List[Model.Product] =
+              build.project.bind: project =>
+                project.module.filter { module => t"${project.id}/${module.name}" == target }
+                . bind(_.artifact)
+
+            def paths(target: Text): List[Text] = products(target).map(_.path)
+
+            val chosen: Map[Text, List[Text]] = Map.build: chosen =>
+              if !artifacts.nil then targets.each: target =>
+                chosen(target) = artifacts.filter(paths(target).has(_))
+
+            // The universes to build for. An artifact for a platform is made from the universe
+            // for that platform, so there is one for each platform the artifacts are for; and
+            // where nothing which is built differs by platform, they are all one build.
+            val wanted: List[Text] =
+              val made: List[Text] = targets.bind: target =>
+                products(target).filter { product => artifacts.nil || artifacts.has(product.path) }
+                . bind { product => Linking.universe(product.`type`).lay(List[Text]())(List(_)) }
+                . bind: from =>
+                    if Universes.covers(universe, from) then List(from)
+                    else if Universes.covers(from, universe) then List(universe)
+                    else Nil
+
+              if made.nil then List(universe) else made
+
+            val planned: List[Plan.Planned | Plan.Fault] = wanted.map(Plan.of(build, targets, _))
+
+            val fault: Optional[Plan.Fault] =
+              planned.bind { case fault: Plan.Fault => List(fault); case _ => Nil }.seek { _ => true }
+
+            val plans: List[Plan.Planned] = List.build: plans =>
+              val seen: Set[Text] = Set.build: seen =>
+                planned.each:
+                  case plan: Plan.Planned =>
+                    if !seen.has(plan.universe) then
+                      seen.add(plan.universe)
+                      plans.add(plan)
+
+                  case _ =>
+                    ()
+
+            val absent: List[Text] =
+              artifacts.filter { path => !targets.exists(paths(_).has(path)) }
+
+            fault.lay[Outcome]
+              ( if !absent.nil then
+                  absent.each: path =>
+                    Out.println(t"fury: ${targets.join(t", ")} has no artifact $path")
+
+                  NoPlan
+                else
+                  val root: Text = reading.file.parent.let(_.encode).or(t"/")
+
+                  val outcomes: List[Outcome] = plans.map: plan =>
+                    if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
+                    if plans.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
+                    show(plan, width)
+                    Out.println(t"")
+
+                    // The plan is that of any universe, and the building only of some yet.
+                    if !built.has(Universes.base(plan.universe)) then
+                      val label: Text = FuryBolts(FuryBolts.core, 23).label
+                      val what: Text = t"this is the plan for ${plan.universe}"
+                      Out.println(t"fury: $label $what, which nothing builds yet")
+                      Unfinished
+                    else Construction.run(build, plan, root, width, chosen, universe, fresh)
+
+                  outcomes.seek(_ != Exit.Ok).or(Exit.Ok) ):
+              fault =>
+                Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+                NoPlan
+
+  // No module was named (↯/f.33.18): the commands of the build file say what its author means
+  // to be built, so they are listed.
+  private def unnamed(build: Model.Build)(using Stdio): NoPlan.type =
+    val label: Text = FuryBolts(FuryBolts.core, 18).label
+    Out.println(t"fury: $label name the module to build, as fury build <project>/<module>")
+
+    build.command.each: command =>
+      command.build.each: step =>
+        Out.println(t"  command ${command.name} builds ${step.module}")
+
+    NoPlan
+
+  // The plan as Pyrocosm's graph, which the terminal draws in lanes: a vertex for each step,
+  // the one to be built marked, and an edge from each step to one it needs.
+  //
+  // Not every need is an edge. A step which needs two others, one of which needs the other,
+  // is drawn with an edge to the first alone: the second is reached through it, and an edge
+  // for each need of a module which everything needs would be most of the diagram. This is the
+  // plan's transitive reduction, which has the same steps.
+  def graph(plan: Plan.Planned): Block.Graph =
+    val reduced: Dag[Plan.Step] = plan.steps.reduction
+
+    val vertices: List[Block.Vertex] = reduced.linearized.map: step =>
+      val tone: Optional[Tone] = if plan.targets.exists(_ == step) then Tone.Accent else Unset
+      Block.Vertex(step.reference, Inline.text(step.reference), tone)
+
+    val edges: List[Block.Edge] = reduced.edges.to[List].map: (step, needed) =>
+      Block.Edge(step.reference, needed.reference)
+
+    Block.Graph(vertices, edges)
+
+  def show(plan: Plan.Planned, width: Int)(using Stdio, Environment): Unit =
+    val count: Int = plan.steps.size
+    val steps: Text = if count == 1 then t"1 step" else t"$count steps"
+    Out.println(t"$steps to build ${plan.label}, each beneath those it needs:")
+    Out.println(t"")
+    TerminalRenderer().printOut(List(graph(plan)), width)

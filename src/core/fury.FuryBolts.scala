@@ -39,6 +39,16 @@ package fury
 object FuryBolts:
   // Errors 2 to 10 of `core` are retired: they were the lint's findings, released as such, and
   // are now those of `lint`, ↯/f.35.*. A code is never reused, so no new error takes them.
+  //
+  // Error 11 is retired too: it was a build file which validated and yet could not be decoded by
+  // hand, which the derived decoder has no case of. Error 14 is a build file Fury cannot use,
+  // other than for what TEL finds in it (`Buildfile.Error`).
+  //
+  // Errors 15 to 18 are of a build which cannot be planned (`Plan.Fault`, `Building`): the
+  // module to build is not in the build file, a step needs one which is not, the steps need
+  // each other in a circle, and no module was named. Errors 21 to 23 are of the universe a
+  // build is for: a step is not for it, it is not one the registry has, and nothing builds
+  // it yet.
   final val core     = 33
   final val launcher = 34
 

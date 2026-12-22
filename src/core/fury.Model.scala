@@ -32,347 +32,266 @@
                                                                                                   */
 package fury
 
-import scala.collection.immutable as sci
-
 import soundness.*
 
-// A build file which passed validation, yet does not say what the model needs: ↯/f.33.11, with
-// a variant for each fault.
-object BuildError:
-  object Reason:
-    given communicable: Reason is Communicable =
-      case Unnamed(what)      => m"$what needs a name"
-      case Repeated(keyword)  => m"the $keyword field is repeated"
-      case NotSingle(keyword) => m"the $keyword field needs exactly one value"
-      case Missing(keyword)   => m"the $keyword field is missing"
-      case Empty(keyword)     => m"the $keyword field needs at least one value"
-      case Selection          => m"a selection is `set <option> <case>`"
-      case Setting            => m"a setting is `set <key> <value>`"
-      case Extract            => m"an extract needs three values"
-      case Host               => m"a host is `host [<domain>] <tag>`"
-      case Presumption        => m"a presumption needs a kind and a name"
-      case Artifact           => m"an artifact is `artifact <name> <app-type> [<filename>]`"
-
-  enum Reason(val number: Int):
-    case Unnamed(what: Text)      extends Reason(1)
-    case Repeated(keyword: Text)  extends Reason(2)
-    case NotSingle(keyword: Text) extends Reason(3)
-    case Missing(keyword: Text)   extends Reason(4)
-    case Empty(keyword: Text)     extends Reason(5)
-    case Selection                extends Reason(6)
-    case Setting                  extends Reason(7)
-    case Extract                  extends Reason(8)
-    case Host                     extends Reason(9)
-    case Presumption              extends Reason(10)
-    case Artifact                 extends Reason(11)
-
-case class BuildError(reason: BuildError.Reason)(using Diagnostics)
-extends Error(m"build file: $reason"):
-  override def bolt: fulminate.Bolt = FuryBolts(FuryBolts.core, 11, reason.number)
-
-// The typed model of a build.tel (build.schema.tel), hand-decoded from the validated document in
-// the style `Lira.Manifest.decode` was written in before its derivation — ladder step 1 tests
-// whether that is tolerable at this schema's size (fury.md §15). Positional atoms are read in the
-// schema's field order and child fields by keyword. Nothing here resolves anything: forms, tools
-// and coordinates stay texts until `fury resolve`.
+// The typed model of a build.tel: the ADT a build file is held as once it has been read. Each
+// case class is a record of build.schema.tel, with a field for each of the record's, named as its
+// keyword is and in the schema's order, so that stratiform derives the decoder: the leading
+// fields take the atoms written on the keyword's own line, and the rest are read by keyword from
+// the lines beneath. A repeatable field is a `List`, an optional one an `Optional`, and a flag a
+// `Boolean` (through `Model.flag`). `Tests` holds the two together: the schema derived from these
+// types and the one written in build.schema.tel must each read what the other does.
+//
+// Nothing here resolves anything: forms, tools and coordinates stay texts until `fury resolve`,
+// and what a scalar may look like is the schema's validators' business (`Validators`), which
+// have passed before a document is decoded (`Buildfile`).
 object Model:
-  case class Build
-    ( registries:   List[Registry],
-       commands:     List[Command],
-       toolchains:   List[Toolchain],
-       repositories: List[Repository],
-       projects:     List[Project],
-       topologies:   List[Text] )
+  // A flag (TEL §20) is its keyword's presence alone, which a Scala `Boolean` is not: the
+  // derivation's own decoder reads an explicit `true` or `false`. This one reads presence, and
+  // the field's default says what absence means.
+  given flag: Tactic[Tel.Error] => (Boolean is Tel.Decodable) =
+    Tel.Decodable(() => Morphology.Bool, Tel.Nature.Flag): tel => !tel.keyword.nil
 
-  case class Registry(coordinate: Text, selector: Optional[Text])
-  case class Argument(name: Text, default: Optional[Text], option: Optional[Text])
-  case class Selection(option: Text, choice: Text)
-  case class BuildStep(module: Text, artifacts: List[Text], selections: List[Selection])
-  case class RunStep(module: Text, arguments: List[Text], selections: List[Selection])
-  case class Extract(module: Text, entry: Text, path: Text)
+  def decode(tel: Tel): Build raises Tel.Error tracks Tel.Focus = tel.as[Build]
+
+  case class Build
+    ( registry:   List[Registry]   = Nil,
+      command:    List[Command]    = Nil,
+      toolchain:  List[Toolchain]  = Nil,
+      repository: List[Repository] = Nil,
+      project:    List[Project]    = Nil,
+      topology:   List[Topology]   = Nil )
+
+  case class Registry(coordinate: Text, selector: Optional[Text] = Unset)
 
   case class Command
     ( name:     Text,
-       args:     List[Argument],
-       builds:   List[BuildStep],
-       runs:     List[RunStep],
-       watches:  List[Text],
-       extracts: List[Extract] )
+      argument: List[Argument]  = Nil,
+      build:    List[BuildStep] = Nil,
+      run:      List[RunStep]   = Nil,
+      watch:    List[Watch]     = Nil,
+      extract:  List[Extract]   = Nil )
 
-  case class Setting(key: Text, value: Text)
-  case class Component(name: Text, selector: Optional[Text])
-  case class Edge(name: Text, components: List[Component], settings: List[Setting])
+  // An argument is named as it is given on the command line, `--only`; `key` is the name alone,
+  // by which a `run` line refers to its value, as `$only`.
+  case class Argument(name: Text, default: Optional[Text] = Unset, option: Optional[Text] = Unset):
+    def key: Text = if name.starts(t"--") then name.skip(2) else name
+
+  case class Selection(option: Text, `case`: Text)
+  case class BuildStep(module: Text, artifact: List[Text] = Nil, set: List[Selection] = Nil)
+  case class RunStep(module: Text, argument: List[Text] = Nil, set: List[Selection] = Nil)
+  case class Watch(pattern: Text)
+  case class Extract(module: Text, entry: Text, path: Text)
+
+  // Toolchains by name, as an `extend` or a `use` line has them.
+  case class Toolchains(toolchain: List[Text] = Nil)
+
+  case class Toolchain
+    ( name:   Text,
+      extend: Optional[Toolchains] = Unset,
+      tool:   List[Tool]           = Nil ):
+
+    def extended: List[Text] = extend.lay(List[Text]())(_.toolchain)
 
   case class Tool
     ( name:     Text,
-       module:   Optional[Text],
-       selector: Optional[Text],
-       version:  Optional[Text],
-       flags:    List[Text],
-       settings: List[Setting],
-       edges:    List[Edge] )
+      module:   Optional[Text]   = Unset,
+      selector: Optional[Text]   = Unset,
+      version:  Optional[Text]   = Unset,
+      set:      List[Assignment] = Nil,
+      edge:     List[Edge]       = Nil,
+      unset:    List[Assignment] = Nil )
 
-  case class Toolchain(name: Text, tools: List[Tool], children: List[Toolchain])
-  case class Repository(name: Text, origin: Text, scope: Optional[Text], track: Optional[Text])
-  case class Host(domain: Optional[Text], tag: Text)
-  case class Presumption(kind: Text, name: Text, predicate: Optional[Text])
-  case class Source(glob: Text, form: Optional[Text])
-  case class Include(module: Text, selector: Optional[Text])
-  case class Assembly(module: Text, path: Optional[Text])
-  case class Product(name: Text, appType: Text, filename: Optional[Text], platforms: List[Text])
-  case class Axis(name: Text, cases: List[Text], ephemeral: Boolean)
-  case class Universe(name: Text, ephemeral: Boolean)
+  case class Setting(key: Text, value: Text)
 
-  case class Module
-    ( name:         Text,
-       apply:        Optional[Text],
-       sources:      List[Source],
-       requires:     List[Text],
-       presumes:     List[Presumption],
-       guarantees:   List[Presumption],
-       includes:     List[Include],
-       assemble:     Optional[Assembly],
-       artifacts:    List[Product],
-       generates:    List[Text],
-       integrations: List[Axis],
-       options:      List[Axis],
-       universes:    List[Universe],
-       host:         Optional[Host] )
+  // What a tool is told with `set` or `unset`: a flag is a name with no value, and a setting
+  // a key with one. An `unset` of a setting with no value is of every value it has.
+  case class Assignment(key: Text, value: Optional[Text] = Unset)
+  case class Edge(name: Text, component: List[Component] = Nil, set: List[Setting] = Nil)
+
+  case class Component
+    ( name:     Text,
+      selector: Optional[Text] = Unset,
+      module:   Optional[Text] = Unset,
+      set:      List[Setting]  = Nil )
+
+  case class Repository
+    ( name:   Text,
+      origin: Text,
+      scope:  Optional[Text] = Unset,
+      track:  Optional[Text] = Unset )
 
   case class Project
     ( id:          Text,
-       name:        Optional[Text],
-       description: Optional[Text],
-       apply:       Optional[Text],
-       host:        Optional[Host],
-       modules:     List[Module] )
+      name:        Optional[Text]       = Unset,
+      description: Optional[Text]       = Unset,
+      use:         Optional[Toolchains] = Unset,
+      host:        List[Host]           = Nil,
+      module:      List[Module]         = Nil ):
 
-  def decode(tel: Tel): Build raises BuildError =
-    val top = tel.childCompounds.stdlib.toVector
+    def used: List[Text] = use.lay(List[Text]())(_.toolchain)
 
-    Build
-      ( registries   = named(top, t"registry").map(registry).to(List),
-        commands     = named(top, t"command").map(command).to(List),
-        toolchains   = named(top, t"toolchain").map(toolchain).to(List),
-        repositories = named(top, t"repository").map(repository).to(List),
-        projects     = named(top, t"project").map(project).to(List),
-        topologies   = named(top, t"topology").map(first(_, t"a topology")).to(List) )
+  case class Module
+    ( name:        Text,
+      use:         Optional[Toolchains] = Unset,
+      source:      List[Source]         = Nil,
+      require:     List[Dependency]     = Nil,
+      presume:     List[Presumption]    = Nil,
+      guarantee:   List[Presumption]    = Nil,
+      include:     List[Dependency]     = Nil,
+      assemble:    Optional[Assembly]   = Unset,
+      artifact:    List[Product]        = Nil,
+      generate:    List[Text]           = Nil,
+      integration: List[Axis]           = Nil,
+      option:      List[Axis]           = Nil,
+      universe:    List[Universe]       = Nil,
+      host:        List[Host]           = Nil,
+      description: Optional[Text]       = Unset,
+      tool:        List[Tool]           = Nil ):
 
-  private def bad(reason: BuildError.Reason): BuildError =
-    import errorDiagnostics.emptyDiagnostics
-    BuildError(reason)
+    // A module which names no universe is for whichever it is asked for, which is the JVM
+    // where none is; one which names any is for those it names, and no other. What it says
+    // itself is so in each of them, and what a universe says is so in that one alone.
+    // A block may name several universes, and each is named by one block at most. The module
+    // is built for a universe which a block of it is for: that one, or one less specific.
+    def builds(name: Text): Boolean =
+      universe.nil || universe.exists(_.name.exists(Universes.covers(_, name)))
 
-  private def texts(compound: Tel.Compound): sci.Vector[Text] =
-    compound.atoms.stdlib.collect:
-      case Tel.Atom.Inline(text, _)  => text
-      case Tel.Atom.Source(text)     => text
-      case Tel.Atom.Literal(_, text) => text
+    // The hosts the module's code runs on when it is built for a universe: those of that
+    // universe's block, then the module's own, then its project's, the first of each name
+    // standing whole over a later one; and of those, the ones which host that universe.
+    def hosts(project: Project, universe: Text): List[Host] =
+      val written: List[Host] =
+        within(universe).lay(List[Host]())(_.host) + host + project.host
 
-    . toVector
+      List.build: kept =>
+        val seen: Set[Text] = Set.build: seen =>
+          written.each: host =>
+            if !seen.has(host.name) then
+              seen.add(host.name)
+              if Hosts.serves(host, universe) then kept.add(host)
 
-  private def children(compound: Tel.Compound): sci.Vector[Tel.Compound] =
-    compound.children.stdlib.flatMap(_.compounds.stdlib).toVector
+    // What the module says for a universe alone: what each block says which is for that
+    // universe or a less specific one, the least specific first, as one block. The hosts are
+    // the other way about, since the first of a name stands over a later one.
+    def within(name: Text): Optional[Universe] =
+      val blocks: List[Universe] =
+        Universes.lineage(name).bind { covering => universe.filter(_.name.has(covering)) }
 
-  private def named(compounds: sci.Vector[Tel.Compound], keyword: Text): sci.Vector[Tel.Compound] =
-    compounds.filter(_.keyword == keyword)
+      blocks match
+        case Nil         => Unset
+        case only :: Nil => only
 
-  private def atom(compound: Tel.Compound, index: Int): Optional[Text] =
-    val atoms: sci.Vector[Text] = texts(compound)
-    if index < atoms.length then atoms(index) else Unset
+        case _ =>
+          Universe
+            ( name        = List(name),
+              ephemeral   = blocks.exists(_.ephemeral),
+              source      = blocks.bind(_.source),
+              omit        = blocks.bind(_.omit),
+              include     = blocks.bind(_.include),
+              exclude     = blocks.bind(_.exclude),
+              require     = blocks.bind(_.require),
+              obviate     = blocks.bind(_.obviate),
+              presume     = blocks.bind(_.presume),
+              host        = blocks.reverse.bind(_.host),
+              tool        = blocks.bind(_.tool),
+              integration = blocks.bind(_.integration),
+              option      = blocks.bind(_.option) )
 
-  private def first(compound: Tel.Compound, what: Text): Text raises BuildError =
-    atom(compound, 0).or(abort(bad(BuildError.Reason.Unnamed(what))))
+    // The universes the module's blocks are for, as they are written.
+    def named: List[Text] = universe.bind(_.name)
 
-  // A child field with exactly one atom, absent or present at most once.
-  private def field(compounds: sci.Vector[Tel.Compound], keyword: Text)
-  :   Optional[Text] raises BuildError =
+    // The toolchains the module is built with: its own, or else its project's.
+    def used(project: Project): List[Text] = use.or(project.use).lay(List[Text]())(_.toolchain)
 
-    named(compounds, keyword) match
-      case sci.Vector()         => Unset
-      case sci.Vector(compound) => single(compound, keyword)
-      case _                    => abort(bad(BuildError.Reason.Repeated(keyword)))
+  case class Source(glob: Text, form: Optional[Text] = Unset)
 
-  private def single(compound: Tel.Compound, keyword: Text): Text raises BuildError =
-    texts(compound) match
-      case sci.Vector(value) => value
-      case _                 => abort(bad(BuildError.Reason.NotSingle(keyword)))
+  // What a module is compiled against, as `include` or as `require` names it.
+  // An address in place of a module is of one file from beyond the build, and `hash` is of
+  // what is there.
+  case class Dependency
+    ( module: Text, selector: Optional[Text] = Unset, hash: Optional[Text] = Unset )
 
-  private def required(compounds: sci.Vector[Tel.Compound], keyword: Text)
-  :   Text raises BuildError =
+  // Something the code runs on, and each thing of it the code uses. A host is told from
+  // another by its name, which is `<domain>/<name>` of its steward, so that of two lines of
+  // one name, one stands for both, whatever release each is of.
+  case class Interface(name: Text, release: Optional[Text] = Unset)
 
-    field(compounds, keyword).or(abort(bad(BuildError.Reason.Missing(keyword))))
+  case class Host
+    ( name: Text, release: Optional[Text] = Unset, interface: List[Interface] = Nil ):
 
-  // Every atom of every occurrence of a repeatable single-value field.
-  private def repeated(compounds: sci.Vector[Tel.Compound], keyword: Text)
-  :   sci.Vector[Text] raises BuildError =
+    // The host as it is written, for a message.
+    def written: Text = release.lay(name) { release => t"$name $release" }
+  case class Assembly(module: Text, path: Optional[Text] = Unset)
 
-    named(compounds, keyword).flatMap: compound =>
-      val atoms = texts(compound)
-      if atoms.isEmpty then abort(bad(BuildError.Reason.Empty(keyword)))
-      atoms
+  case class Presumption
+    ( kind:      Text,
+      name:      Text,
+      predicate: Optional[Text]    = Unset,
+      schema:    Optional[Dependency] = Unset )
 
-  private def flag(compounds: sci.Vector[Tel.Compound], keyword: Text): Boolean =
-    named(compounds, keyword).nonEmpty
+  // An artifact is named by the path it is written to, beneath wherever it is put.
+  case class Product
+    ( path:     Text,
+      `type`:   Text,
+      platform: List[Text]     = Nil,
+      set:      List[Setting]  = Nil )
 
-  private def optionally[value](compounds: sci.Vector[Tel.Compound])
-    ( decode: Tel.Compound => value )
-  :   Optional[value] =
+  // An axis groups its cases; whether it is an integration or an option is said by the keyword
+  // that declares it.
+  case class Axis(name: Text, ephemeral: Boolean = false, `case`: List[Case] = Nil)
 
-    compounds.headOption.map(decode).getOrElse(Unset)
+  // A universe's block and an axis's case share one grammar of deltas, which the schema must
+  // write out twice, and so the model does.
+  case class Case
+    ( name:        Text,
+      ephemeral:   Boolean            = false,
+      source:      List[Source]       = Nil,
+      omit:        List[Text]         = Nil,
+      include:     List[Dependency]   = Nil,
+      exclude:     List[Text]         = Nil,
+      require:     List[Dependency]   = Nil,
+      obviate:     List[Text]         = Nil,
+      presume:     List[Presumption]  = Nil,
+      host:        List[Host]         = Nil,
+      tool:        List[Tool]         = Nil,
+      integration: List[Axis]         = Nil,
+      option:      List[Axis]         = Nil )
 
-  private def registry(compound: Tel.Compound): Registry raises BuildError =
-    Registry(first(compound, t"a registry layer"), atom(compound, 1))
+  case class Universe
+    ( name:        List[Text],
+      ephemeral:   Boolean            = false,
+      source:      List[Source]       = Nil,
+      omit:        List[Text]         = Nil,
+      include:     List[Dependency]   = Nil,
+      exclude:     List[Text]         = Nil,
+      require:     List[Dependency]   = Nil,
+      obviate:     List[Text]         = Nil,
+      presume:     List[Presumption]  = Nil,
+      host:        List[Host]         = Nil,
+      tool:        List[Tool]         = Nil,
+      integration: List[Axis]         = Nil,
+      option:      List[Axis]         = Nil )
 
-  private def selections(compounds: sci.Vector[Tel.Compound]): List[Selection] raises BuildError =
-    named(compounds, t"set").map: set =>
-      texts(set) match
-        case sci.Vector(option, choice) => Selection(option, choice)
-        case _                          => abort(bad(BuildError.Reason.Selection))
+  case class Topology
+    ( name:        Text,
+      service:     List[Service]     = Nil,
+      guarantee:   List[Presumption] = Nil,
+      environment: List[Environment] = Nil )
 
-    . to(List)
+  case class Service
+    ( name:     Text,
+      deploy:  Optional[Text] = Unset,
+      address: Optional[Text] = Unset,
+      require: List[Text]     = Nil,
+      serve:   List[Text]     = Nil )
 
-  private def settings(compounds: sci.Vector[Tel.Compound]): List[Setting] raises BuildError =
-    named(compounds, t"set").map: set =>
-      texts(set) match
-        case sci.Vector(key, value) => Setting(key, value)
-        case _                      => abort(bad(BuildError.Reason.Setting))
+  case class Override(address: Text, service: Text)
 
-    . to(List)
-
-  private def command(compound: Tel.Compound): Command raises BuildError =
-    val fields = children(compound)
-
-    val args = named(fields, t"arg").map: arg =>
-      Argument
-        ( first(arg, t"an argument"),
-          atom(arg, 1),
-          atom(arg, 2).or(field(children(arg), t"option")) )
-
-    val builds = named(fields, t"build").map: build =>
-      val sub = children(build)
-      BuildStep(first(build, t"a build step"), repeated(sub, t"artifact").to(List), selections(sub))
-
-    val runs = named(fields, t"run").map: run =>
-      RunStep(first(run, t"a run step"), texts(run).drop(1).to(List), selections(children(run)))
-
-    val extracts = named(fields, t"extract").map: extract =>
-      texts(extract) match
-        case sci.Vector(module, entry, path) => Extract(module, entry, path)
-        case _                               => abort(bad(BuildError.Reason.Extract))
-
-    Command
-      ( name     = first(compound, t"a command"),
-        args     = args.to(List),
-        builds   = builds.to(List),
-        runs     = runs.to(List),
-        watches  = named(fields, t"watch").map(first(_, t"a watch")).to(List),
-        extracts = extracts.to(List) )
-
-  private def tool(compound: Tel.Compound): Tool raises BuildError =
-    val fields = children(compound)
-
-    val edges = named(fields, t"edge").map: edge =>
-      val sub = children(edge)
-
-      val components = named(sub, t"component").map: component =>
-        Component(first(component, t"a component"), atom(component, 1))
-
-      Edge(first(edge, t"an edge"), components.to(List), settings(sub))
-
-    Tool
-      ( name     = first(compound, t"a tool"),
-        module   = atom(compound, 1),
-        selector = atom(compound, 2),
-        version  = field(fields, t"version"),
-        flags    = repeated(fields, t"flag").to(List),
-        settings = settings(fields),
-        edges    = edges.to(List) )
-
-  private def toolchain(compound: Tel.Compound): Toolchain raises BuildError =
-    val fields = children(compound)
-
-    Toolchain
-      ( first(compound, t"a toolchain"),
-        named(fields, t"tool").map(tool).to(List),
-        named(fields, t"toolchain").map(toolchain).to(List) )
-
-  private def repository(compound: Tel.Compound): Repository raises BuildError =
-    val fields = children(compound)
-
-    Repository
-      ( first(compound, t"a repository"),
-        required(fields, t"origin"),
-        field(fields, t"scope"),
-        field(fields, t"track") )
-
-  private def host(compound: Tel.Compound): Host raises BuildError = texts(compound) match
-    case sci.Vector(tag)         => Host(Unset, tag)
-    case sci.Vector(domain, tag) => Host(domain, tag)
-    case _                       => abort(bad(BuildError.Reason.Host))
-
-  private def presumption(compound: Tel.Compound): Presumption raises BuildError =
-    texts(compound) match
-      case sci.Vector(kind, name)            => Presumption(kind, name, Unset)
-      case sci.Vector(kind, name, predicate) => Presumption(kind, name, predicate)
-      case _                                 => abort(bad(BuildError.Reason.Presumption))
-
-  private def axis(compound: Tel.Compound): Axis raises BuildError =
-    val fields = children(compound)
-
-    Axis
-      ( first(compound, t"an axis"),
-        named(fields, t"case").map(first(_, t"a case")).to(List),
-        flag(fields, t"ephemeral") )
-
-  private def module(compound: Tel.Compound): Module raises BuildError =
-    val fields = children(compound)
-
-    val sources = named(fields, t"source").map: source =>
-      Source(first(source, t"a source"), field(children(source), t"form"))
-
-    val includes = named(fields, t"include").map: include =>
-      Include(first(include, t"an include"), atom(include, 1))
-
-    val artifacts = named(fields, t"artifact").map: artifact =>
-      val appType = atom(artifact, 1).or:
-        abort(bad(BuildError.Reason.Artifact))
-
-      Product
-        ( first(artifact, t"an artifact"),
-          appType,
-          atom(artifact, 2),
-          repeated(children(artifact), t"platform").to(List) )
-
-    val universes = named(fields, t"universe").map: universe =>
-      Universe(first(universe, t"a universe"), flag(children(universe), t"ephemeral"))
-
-    val assemble = optionally(named(fields, t"assemble")): assembly =>
-      val path: Optional[Text] = atom(assembly, 1).or(field(children(assembly), t"path"))
-      Assembly(first(assembly, t"an assembly"), path)
-
-    Module
-      ( name         = first(compound, t"a module"),
-        apply        = field(fields, t"apply"),
-        sources      = sources.to(List),
-        requires     = repeated(fields, t"require").to(List),
-        presumes     = named(fields, t"presume").map(presumption).to(List),
-        guarantees   = named(fields, t"guarantee").map(presumption).to(List),
-        includes     = includes.to(List),
-        assemble     = assemble,
-        artifacts    = artifacts.to(List),
-        generates    = repeated(fields, t"generate").to(List),
-        integrations = named(fields, t"integration").map(axis).to(List),
-        options      = named(fields, t"option").map(axis).to(List),
-        universes    = universes.to(List),
-        host         = optionally(named(fields, t"host"))(host) )
-
-  private def project(compound: Tel.Compound): Project raises BuildError =
-    val fields = children(compound)
-
-    Project
-      ( id          = first(compound, t"a project"),
-        name        = field(fields, t"name"),
-        description = field(fields, t"description"),
-        apply       = field(fields, t"apply"),
-        host        = optionally(named(fields, t"host"))(host),
-        modules     = named(fields, t"module").map(module).to(List) )
+  case class Environment
+    ( id:          Text,
+      name:        Optional[Text]    = Unset,
+      description: Optional[Text]    = Unset,
+      address:     List[Override]    = Nil,
+      guarantee:   List[Presumption] = Nil,
+      service:     List[Service]     = Nil )

@@ -1,10 +1,10 @@
-tel 1.0 ώẅẃЊμḁẍDβĮδ3ΎƏƒŀӁῡϏTӛ8ӛẍḠvęЖί1ȑuΪ
+tel 1.0 Ĝ0ӜӫǼñΎțÔ4ΦϗƥӟùӁḠsOǼyẆ3ỷϕЬWĝΊĥ9ỵḢ
 
 # Checked in to the repository; per-user settings live in local.tel beside this file
 # (gitignored): transport overrides for repositories, default option selections, the
 # signing key location, and a list of downstream projects to test changes against.
 
-command build  # this is a commandline command
+command image  # this is a commandline command
   build example/image
 
 command dev    # continuous compilation, watching all changes
@@ -13,13 +13,14 @@ command dev    # continuous compilation, watching all changes
     set optimization debug   # option selection; overridable at the command line
 
 command test   # run the tests
-  # A declared argument (fury.md §12): `fury test only=Foo`; undeclared arguments are
-  # errors, and there is no passthrough tail. Occasion-class: it enters no identity.
-  arg only *
+  # A declared argument (fury.md §12): `fury test --only Foo`, or `--only=Foo`; undeclared
+  # arguments are errors, and there is no passthrough tail. Occasion-class: it enters no
+  # identity. The `run` line has its value as `$only`.
+  argument --only *
   run example/test $only
 
 # Extraction is the one way content leaves the hidden store: entries are named by
-# build-file vocabulary (an artifact's application type, or a container format for
+# build-file vocabulary (an artifact's path, or a container format for
 # a §13.6 derivative), destinations are authored in full, and a destination matched
 # by any source glob is an error (feedback loop). Also available ad hoc at the CLI.
 command jar
@@ -52,8 +53,8 @@ command jar
 # type `lira-tool`; the edges a tool implements are its served surface, atomized so
 # that edge changes are graded changes. Loadability is then deployability, decidable
 # from manifests before invocation. A toolchain must map each edge to at most one
-# tool, so alternatives live in nested child toolchains — deltas over the parent,
-# shadowing edges and inheriting the rest — selected per module with `apply`.
+# tool, so alternatives live in toolchains which extend it — deltas over what they
+# extend, shadowing edges and inheriting the rest — selected per module with `use`.
 toolchain tools
   # One tool, three edges (builds.md §14.2): a tool is the implementation unit, an
   # edge an invocation kind (jvm, sjsir and nir are separate compilation runs), and
@@ -64,7 +65,7 @@ toolchain tools
   # per-edge settings to theirs.
   tool scalac    # The Scala compiler, which is a built-in name.
     version 3.9            # a selector; build.lock pins the exact release
-    flag experimental      # maps to Tool.flag
+    set experimental       # a flag: a name with no value
 
     # OPEN: a key-value setting has no home in the Tool record (§14);
     # it affects output bytes, so §17 wants it recorded — spec gap
@@ -78,18 +79,27 @@ toolchain tools
       component scala-native 0.5
 
   tool javac
-    flag verbose          # side-effect only: never enters a manifest
+    set verbose           # side-effect only: never enters a manifest
 
   tool docker
-    flag verbose
+    set verbose
 
-  # A child toolchain: tools/forked. Shadowing is per-edge: the fork declares only
-  # a jvm edge, so it shadows scalac/jvm exactly; scalac's sjsir and nir edges,
-  # javac and docker are all inherited. Anything compiled by a development-release
-  # tool carries its build pin in the toolchain record — the toolchain analogue of
-  # L118 — so publication waits until the fork is published.
-  toolchain forked
-    tool myscalac example/scalac-fork
+# A toolchain which extends another: `forked` has what `tools` has, and what it says
+# itself stands over that. Shadowing is per-edge: the fork declares only a jvm edge, so
+# it shadows scalac/jvm exactly; scalac's sjsir and nir edges, javac and docker are all
+# inherited. A toolchain may extend several, and must then say itself whatever two of
+# them say differently. Anything compiled by a development-release tool carries its
+# build pin in the toolchain record — the toolchain analogue of L118 — so publication
+# waits until the fork is published.
+toolchain forked
+  extend tools
+  tool myscalac example/scalac-fork
+    # A constituent may also be built by this build, and is then named by its module in
+    # place of a selector: a compiler plugin the project provides. Its settings are its own.
+    edge jvm
+      component style
+        module example/style
+        set columns 100
 
 # A repository provides transport and scope for source dependencies — never identity
 # or version authority. Version→commit association comes from published manifests'
@@ -114,15 +124,20 @@ project example # a project with the id "example"
 
   # the default toolchain for all modules in this project
   # N.B. the toolchain can be overridden at the command line
-  apply tools
+  use tools
 
-  # The target host contracts: steward domain + tag-set (hosts.md §3). A bare
-  # `require java.base` below resolves to adoptium.net/java.base at the release
-  # tagged jdk-19. The domain may be omitted when the toolchain registry carries a
-  # default steward for the contract family; either way the resolution is pinned in
-  # build.lock. Adoptium has not claimed its namespace, so these coordinates are
-  # published under an index stewardship arrangement — see memo.
-  host adoptium.net jdk-19
+  # The target host contracts: `<domain>/<name>` of the steward, and a release
+  # (hosts.md §3). What the code uses of a host is an `interface` of it, and is no
+  # requirement as a module's is (hosts.md §8): a module of the Java platform is of
+  # openjdk.org/jdk, at release 19, and `java.base`, which every such release has, is
+  # not written.
+  # The steward is whoever publishes the contract, which is the platform's surface
+  # and not any one distribution of it: every JDK 19, whoever built it, has the same
+  # `java.rmi` to compile against. The resolution is pinned in build.lock. OpenJDK
+  # has not claimed its namespace, so these coordinates are published under an index
+  # stewardship arrangement — see memo.
+  host openjdk.org/jdk 19
+    interface java.rmi
 
   module api
     source src/api/*.java
@@ -146,8 +161,11 @@ project example # a project with the id "example"
     source src/generated/*.scala.txt
       form scala
 
-    require java.base    # host-provided (hosts.md); snapshot via the jdk-19 tag above
-    require java.rmi
+
+    # A requirement from beyond the build is selected as an inclusion is. It is compiled
+    # against, and is no dependency of what is published: whatever runs the code supplies it,
+    # as the compiler does for a macro.
+    require soundness.dev/compiler-api 3.9
 
     # Presumptions: guarantees this code assumes about its runtime. The grammar is
     # `presume <kind> <name> [<predicate>]`, where the kind word resolves through the
@@ -196,6 +214,7 @@ project example # a project with the id "example"
     # (signed, immutable) rather than a version prefix. Same lockfile treatment.
     include soundness.dev/probably jupiter
 
+
     # An integration axis (§9.5): alternative dependency vectors, selected by
     # dependency resolution (canonical assignment, §13.3). Cases are ranked by
     # declaration order. Peer axes below form a product, flattened at compile time
@@ -212,7 +231,7 @@ project example # a project with the id "example"
     # (hosts.md §7, §13.4) — see memo.
     integration jdk
       case jdk19
-        host adoptium.net jdk-19   # scoped host target; project-level host is the default
+        host openjdk.org/jdk 19   # scoped host target; project-level host is the default
         include soundness.dev/jdk-backports 1.0
 
         # A cell-level refinement: this nested block names an already-declared axis,
@@ -222,7 +241,7 @@ project example # a project with the id "example"
           case rudiments0
             include soundness.dev/jdk-backports-compat 1.0
       case jdk26
-        host adoptium.net jdk-26
+        host openjdk.org/jdk 26
 
     # A third axis: Scala compiler lines. The axis is an integration, but the
     # compatibility semantics are not: TASTy readability (patch-stable within a
@@ -259,9 +278,9 @@ project example # a project with the id "example"
           # OPEN: per-case settings are what distinguish patch-sibling
           # releases, but Tool records can't yet record them — same spec
           # gap as `encoding` above
-          flag optimise
+          set optimise
 
-    # A boolean option: there is no `flag` keyword — two cases, default first.
+    # A boolean option: there is no keyword for one — two cases, default first.
     # The `on` case is ephemeral: instrumented builds are never distributed, only
     # built on demand.
     option instrumented
@@ -271,7 +290,7 @@ project example # a project with the id "example"
         tool scalac
           set instrument coverage
 
-    universe jvm   # pure opt-in: the root section already is the jvm view
+    universe jvm   # named as each universe the module is for is: none is the default of the others
 
     universe sjsir
       source src/core/js/*.scala   # additive, like every list keyword; `omit` removes
@@ -301,18 +320,22 @@ project example # a project with the id "example"
   # Executables are applications, not libraries: a library never chooses its egress.
   # `assemble` names the buildpath the egress closes over; it compiles to no
   # dependency record (L143). `artifact` names a registry application type
-  # (universes.md §1) — the triple is part of the type, so there is no elf/pe/macho.
+  # (universes.md §1) — the platform is part of the type, so there is no elf/pe/macho.
   module app
     assemble core
 
-    # Every artifact is named, and selection is by name only — `fury build app
-    # --artifact linux-x86`, or `artifact linux-x86` under a command's `build`; with
-    # several artifacts and no selection the build is an error, never a build of all
-    # (fury.md §12). The name is also the entry `extract` takes.
-    artifact linux-x86 native-exe/x86_64-linux-gnu example
-    artifact linux-arm native-exe/aarch64-linux-gnu example
-    artifact windows-x86 native-exe/x86_64-windows-msvc example.exe
-    artifact macos-arm native-exe/aarch64-apple-darwin example
+    # An artifact is named by the path it is written to, and selection is by path only —
+    # `artifact linux/amd64/example` under a command's `build`; with several artifacts and
+    # no selection the build is an error, never a build of all (fury.md §12). The path is
+    # also the entry `extract` takes. Each platform is an artifact of its own: nothing
+    # is decided by the machine which builds.
+    #
+    # A platform is an operating system and a processor, as OCI names them, and then the
+    # C library where it is not the system's usual one (`exe/linux/amd64/musl`).
+    artifact linux/amd64/example exe/linux/amd64
+    artifact linux/arm64/example exe/linux/arm64
+    artifact windows/amd64/example.exe exe/windows/amd64
+    artifact darwin/arm64/example exe/darwin/arm64
 
   # A docker image: a packaging module, and a frozen environment-of-one
   # (builds.md §15) — it supplies givens to the application packaged inside it,
@@ -343,17 +366,17 @@ project example # a project with the id "example"
 
     # A multi-arch index over per-platform images: oci-image/<platform> is a
     # parameterized application-type family, and each platform instantiates the
-    # chain backward — oci-image/<platform> needs native-exe/<matching triple>,
+    # chain backward — oci-image/<platform> needs exe/<the same platform>,
     # binding the earlier-phase egress (platform↔triple mapping is registry
     # data). nir cells are architecture-agnostic: one cell, N links.
-    artifact index oci-index
+    artifact index.json oci-index
       platform linux/amd64
       platform linux/arm64
 
   module test
     assemble core
     source src/test/*.scala
-    artifact bundle xek-bundle    # the registry's name for the format
+    artifact test.xek xek           # the registry's name for the format
 
       # an egress setting: build-tool config only — closed
       # artifacts are identified by digest, so this never
@@ -365,19 +388,32 @@ project example # a project with the id "example"
   # contract. Its requires are seeded by aggregation; the edges it implements
   # (scala->jvm) are served as a descriptor in its tree, atomized under the tool
   # discipline, so they are part of its API. Built with the stock `tools`
-  # toolchain: a toolchain may not be applied to the build of a module it
+  # toolchain: a toolchain may not be used by the build of a module it
   # references (lint), the self-hosting case resolving via stage0-from-prebuilt —
   # the §1 cache decision is the bootstrap.
   module scalac-fork
     source src/compiler/*.scala
     include soundness.dev/compiler-core 2.1
-    artifact plugin lira-tool
+    artifact scalac-fork.jar lira-tool
 
-  # A module electing the forked compiler: per-module toolchain selection.
+  # A compiler plugin, compiled as any module is, and a constituent of the forked
+  # toolchain's jvm edge. It is built with the stock `tools`, as `scalac-fork` is: a
+  # toolchain may not be used by the build of a module it references (lint).
+  module style
+    description  The checker of this project's own style
+    source src/style/*.scala
+
+  # A module electing the forked compiler: per-module toolchain selection. Its `tool` block
+  # is a delta over the toolchain it uses, for this module alone: flags and settings add,
+  # a setting replaces the one of its key, and `unset` takes a flag away, as `omit` does a
+  # source.
   module fork-test
-    apply tools/forked
+    use forked
     source src/fork-test/*.scala
     include core
+    tool scalac
+      unset experimental
+      set encoding ISO-8859-1
 
 
 # A topology is the common architecture that every environment instantiates: which

@@ -38,14 +38,17 @@ import codepages.utf8Codepage
 import errorDiagnostics.emptyDiagnostics
 import parsing.trackPositions
 import proscenium.List
+import sortingAlgorithms.timsort
 import pyrocosm.Resources
 import strategies.throwUnsafely
 
 // Tests for what `fury check` decides from files alone (fury.md §15, step 1): that every schema
 // the tool ships reconstructs and passes stratiform's validity battery, that the repository's
-// specimens validate against them, that the specimen build file decodes to the model, and that
-// the milestone lint accepts a build in scope and refuses the specimen, which deliberately
-// exercises what the milestone leaves out. The repository's `.tel` files are read from the
+// specimens validate against them, that the schema of a build file can still read what was
+// written against each schema published before it, that the model and that schema have the same
+// fields, that a build file is read to the model or to its problems (`Buildfile`), and that
+// the lint finds what the registry does not have and what a build file names without declaring,
+// each at its line, and nothing else. The repository's `.tel` files are read from the
 // `specimens/` resources the build copies them into, through the thread-context classloader as
 // `Schemas` reads its own, so the suite does not depend on its working directory — stratiform is
 // the validator here because the `tel` command's own `validate` predates the schema headers these
@@ -54,6 +57,163 @@ import strategies.throwUnsafely
 object Tests extends Suite(m"Fury tests"):
   private def declared(arg: Model.Argument): (Text, Optional[Text]) = (arg.name, arg.default)
 
+  private def decoded(tel: Tel): Model.Build = Model.decode(tel)
+
+  private def specimen(name: Text): Text =
+    Resources.text(t"specimens/$name").or(abort(SchemaError(SchemaError.Reason.Absent(name))))
+
+  private def codes(problems: List[pyrocosm.Block.Diagnostic]): Text =
+    problems.map(_.code.let(_.text).or(t"")).join(t" ")
+
+  private def places(problems: List[pyrocosm.Block.Diagnostic]): Text =
+    problems.map(_.location.let(_.text).or(t"")).join(t" ")
+
+  private def message(diagnostic: pyrocosm.Block.Diagnostic): Text =
+    diagnostic.message.map:
+      case pyrocosm.Block.Paragraph(content) => pyrocosm.Inline.plain(content)
+      case _                                 => t""
+
+    . join
+
+  // The build schema with a `licence` in each project: one a later Fury might read.
+  private def richer: Tel =
+    revised
+      ( t"  field id Identifier\n",
+        t"  field id Identifier\n  field licence String optional\n" )
+
+  // The build schema with one passage of its text replaced: a schema some other Fury might read.
+  private def revised(passage: Text, replacement: Text): Tel =
+    val source: Text = Schemas.source(t"build.schema.tel").or(t"")
+    if !source.contains(passage) then abort(SchemaError(SchemaError.Reason.Absent(passage)))
+    source.sub(passage, replacement).read[Tel]
+
+  // Where the schema derived from the model's types and the written one differ in what a
+  // document may say: each record's keywords and their order, which of them repeat, and which
+  // hold a record of their own. What a scalar must look like, which fields are required and
+  // which are flags are the written schema's alone to say, and are not compared.
+  private def differences(derived: Tels, written: Tels): List[Text] =
+    var seen: List[(Text, Text)] = Nil
+
+    def struct(schema: Tels, fieldType: Tels.Type): Optional[(Text, Tels.Struct)] =
+      fieldType match
+        case struct: Tels.Struct =>
+          (t"", struct)
+
+        case Tels.Reference(name) =>
+          schema.records.to[List].seek(_.name == name).let: record =>
+            (name, Tels.Struct(record.members, record.validators))
+
+        case _ =>
+          Unset
+
+    def fields(struct: Tels.Struct): List[Tels.Field] =
+      struct.members.to[List].sweep { case field: Tels.Field => field }
+
+    def compare(path: Text, left: Tels.Struct, right: Tels.Struct): List[Text] =
+      val model = fields(left)
+      val schema = fields(right)
+      val modelKeywords: Text = model.map(_.keyword).join(t" ")
+      val schemaKeywords: Text = schema.map(_.keyword).join(t" ")
+
+      if modelKeywords != schemaKeywords
+      then List(t"$path: the model has $modelKeywords, the schema $schemaKeywords")
+      else model.zip(schema).bind: (model, schema) =>
+        val here = t"$path/${model.keyword}"
+
+        val repeats: List[Text] =
+          if (model.repeatable == Tels.Polarity.Loose) == (schema.repeatable == Tels.Polarity.Loose)
+          then Nil
+          else List(t"$here: repeatable in one alone")
+
+        val modelStruct = struct(derived, model.fieldType)
+        val schemaStruct = struct(written, schema.fieldType)
+
+        val alone: List[Text] = List(t"$here: a record in one alone")
+
+        val nested: List[Text] =
+          modelStruct.lay(if schemaStruct.absent then Nil else alone):
+            (left, modelStruct) =>
+              schemaStruct.lay(alone): (right, schemaStruct) =>
+                if left != t"" && seen.exists(_ == (left, right)) then Nil else
+                  seen = (left, right) :: seen
+                  compare(here, modelStruct, schemaStruct)
+
+        repeats + nested
+
+    compare(t"", derived.document, written.document)
+
+  // A build with dependencies its modules have anyway: `scene` includes `words`, which `verse`
+  // passes on, and requires it too; and `act` includes `verse` for JavaScript, which `scene`
+  // passes on. `act` keeps `words`, which it has otherwise only through a requirement.
+  private def plays: Text =
+    t"""tel 1.0 ${Schemas.signature}
+
+# The plays, and what each is made of
+project plays
+  # Every play is written in words
+  module words
+    source src/words
+    universe jvm
+    universe sjsir
+
+  module verse
+    include words  # verse is made of words
+    universe jvm
+    universe sjsir
+
+  module scene
+    # A scene is spoken in verse
+    include verse
+    include words   # which verse has already
+
+    require words
+    universe jvm
+    universe sjsir
+
+  # An act is last
+  module act
+    require scene
+    include words
+    universe jvm
+    universe sjsir
+      # as it is played
+      include verse
+      include scene
+"""
+
+  private def reduced: Text =
+    t"""tel 1.0 ${Schemas.signature}
+
+# The plays, and what each is made of
+project plays
+  # Every play is written in words
+  module words
+    source src/words
+    universe jvm
+    universe sjsir
+
+  module verse
+    include words  # verse is made of words
+    universe jvm
+    universe sjsir
+
+  module scene
+    # A scene is spoken in verse
+    include verse
+
+    universe jvm
+    universe sjsir
+
+  # An act is last
+  module act
+    require scene
+    include words
+    universe jvm
+    universe sjsir
+      # as it is played
+      include scene
+"""
+
   private def document(name: Text): Tel =
     Resources.text(t"specimens/$name").or(abort(SchemaError(SchemaError.Reason.Absent(name))))
     . read[Tel]
@@ -61,7 +221,7 @@ object Tests extends Suite(m"Fury tests"):
   private val milestone: Text = List(
     t"tel 1.0",
     t"",
-    t"command build",
+    t"command image",
     t"  build lira/lira",
     t"",
     t"toolchain tools",
@@ -71,7 +231,7 @@ object Tests extends Suite(m"Fury tests"):
     t"  tool javac",
     t"",
     t"project lira",
-    t"  apply tools",
+    t"  use tools",
     t"",
     t"  module lira",
     t"    source src/core/*.scala",
@@ -90,12 +250,171 @@ object Tests extends Suite(m"Fury tests"):
     t"    source dist/*.jar",
     t"").join(t"\n")
 
+  // A build which uses what the lint looks at, and in which it finds nothing: three universes,
+  // a distributed compiler, a toolchain which extends another, a constituent the build builds, a
+  // generator, artifacts, an option, and commands which build, select and run.
+  private val broad: Text = List(
+    t"tel 1.0",
+    t"",
+    t"command link",
+    t"  build example/app",
+    t"    artifact fast.js",
+    t"    set speed quick",
+    t"",
+    t"command test",
+    t"  argument --only *",
+    t"  run example/test $$only",
+    t"",
+    t"toolchain tools",
+    t"  tool scalac example.com/compiler 1.7",
+    t"    version 3.11",
+    t"    set explicit-nulls",
+    t"    set experimental",
+    t"    set max-inlines 32",
+    t"    set language experimental.modularity",
+    t"    edge sjsir",
+    t"      component scala-js 1.22",
+    t"",
+    t"  tool entities example.com/entities",
+    t"  tool docker",
+    t"",
+    t"toolchain strict",
+    t"  extend tools",
+    t"  tool scalac",
+    t"    unset experimental",
+    t"    edge jvm",
+    t"      component style",
+    t"        module example/plugin",
+    t"",
+    t"project example",
+    t"  use strict",
+    t"  host openjdk.org/jdk 25",
+    t"",
+    t"  module core",
+    t"    source src/core/*.scala",
+    t"    generate entities",
+    t"    presume command git",
+    t"    universe jvm",
+    t"    universe sjsir nir",
+    t"",
+    t"  module app",
+    t"    source src/app/*.scala",
+    t"    include core",
+    t"    artifact fast.js js-app",
+    t"      set main-class example.Main",
+    t"    artifact linux/amd64/app exe/linux/amd64",
+    t"    option speed",
+    t"      case quick",
+    t"      case thorough",
+    t"        tool scalac",
+    t"          unset explicit-nulls",
+    t"",
+    t"  module plugin",
+    t"    source src/plugin/*.scala",
+    t"    use tools",
+    t"",
+    t"  module image",
+    t"    assemble app",
+    t"      path app.js",
+    t"    artifact image.tar wasi-oci",
+    t"",
+    t"  module test",
+    t"    source src/test/*.scala",
+    t"    include core",
+    t"    tool scalac",
+    t"      set cc-new",
+    t"").join(t"\n")
+
+  // `broad` with one passage replaced, which must be there to replace.
+  private def changed(passage: Text, replacement: Text): Text =
+    if !broad.contains(passage) then abort(SchemaError(SchemaError.Reason.Absent(passage)))
+    broad.sub(passage, replacement)
+
+  // What the lint finds in a build file, as each finding's code and place.
+  private def found(source: Text): List[(Text, Text)] =
+    Buildfile.examine(source, t"build.tel").findings.map: finding =>
+      (finding.code.let(_.text).or(t""), finding.location.let(_.text).or(t""))
+
+  private def tones(source: Text): List[pyrocosm.Tone] =
+    Buildfile.examine(source, t"build.tel").findings.map(_.tone)
+
+  // Toolchains which extend one another, and are used together: two which take a flag away
+  // from, and add one to, the toolchain both extend, and two which give one setting
+  // different values.
+  private val flat: Text = List(
+    t"tel 1.0",
+    t"",
+    t"toolchain base",
+    t"  tool scalac",
+    t"    set experimental",
+    t"    set explicit-nulls",
+    t"    set max-inlines 32",
+    t"",
+    t"toolchain lax",
+    t"  extend base",
+    t"  tool scalac",
+    t"    unset explicit-nulls",
+    t"",
+    t"toolchain checked",
+    t"  extend base",
+    t"  tool scalac",
+    t"    set cc-new",
+    t"    set language experimental.captureChecking",
+    t"",
+    t"toolchain deep",
+    t"  extend base",
+    t"  tool scalac",
+    t"    set max-inlines 64",
+    t"",
+    t"toolchain shallow",
+    t"  extend base",
+    t"  tool scalac",
+    t"    set max-inlines 16",
+    t"",
+    t"project plays",
+    t"  use lax checked",
+    t"",
+    t"  module hamlet",
+    t"    source src/hamlet/*.scala",
+    t"",
+    t"  module macbeth",
+    t"    use deep checked",
+    t"    source src/macbeth/*.scala",
+    t"").join(t"\n")
+
+  // `flat` with one passage replaced, which must be there to replace.
+  private def flattened(passage: Text, replacement: Text): Text =
+    if !flat.contains(passage) then abort(SchemaError(SchemaError.Reason.Absent(passage)))
+    flat.sub(passage, replacement)
+
+  // Modules which are for different universes: one which names none, one which names two and
+  // has more for the JVM, and one which is for the JVM alone.
+  private val platforms: Text = List(
+    t"tel 1.0",
+    t"",
+    t"project plays",
+    t"  module hamlet",
+    t"    source src/hamlet/*.scala",
+    t"",
+    t"  module macbeth",
+    t"    source src/macbeth/*.scala",
+    t"    include hamlet",
+    t"    universe jvm",
+    t"      source src/macbeth-jvm/*.scala",
+    t"      include othello",
+    t"    universe sjsir",
+    t"",
+    t"  module othello",
+    t"    source src/othello/*.scala",
+    t"    universe jvm",
+    t"").join(t"\n")
+
   // A toolchain reference may not be capitalized.
   private val misapplied: Text = List(
     t"tel 1.0",
     t"",
     t"project lira",
-    t"  apply Tools",
+    t"  use Tools",
     t"",
     t"  module lira",
     t"    source src/core/*.scala",
@@ -111,80 +430,1015 @@ object Tests extends Suite(m"Fury tests"):
 
     suite(m"Specimens against their schemas"):
       test(m"build.tel validates against build.schema.tel"):
-        Check.violations(document(t"build.tel"), Schemas.build)
+        Buildfile.invalidities(document(t"build.tel"), Schemas.build)
 
-      . assert(_.isEmpty)
+      . assert(_.nil)
 
       test(m"local.tel validates against local.schema.tel"):
-        Check.violations(document(t"local.tel"), Schemas.load(t"local.schema.tel"))
+        Buildfile.invalidities(document(t"local.tel"), Schemas.load(t"local.schema.tel"))
 
-      . assert(_.isEmpty)
+      . assert(_.nil)
 
       test(m"scalac.tool.tel validates against tool.schema.tel"):
-        Check.violations(document(t"scalac.tool.tel"), Schemas.load(t"tool.schema.tel"))
+        Buildfile.invalidities(document(t"scalac.tool.tel"), Schemas.load(t"tool.schema.tel"))
 
-      . assert(_.isEmpty)
+      . assert(_.nil)
 
-    suite(m"The model"):
-      test(m"the specimen build file decodes to its nine modules"):
-        Model.decode(document(t"build.tel")).projects.stdlib.map(_.modules.stdlib.length)
+    suite(m"The build schema's lineage"):
+      test(m"the specimen build file names the schema fury reads"):
+        specimen(t"build.tel").cut(t"\n").head
 
-      . assert(_ == scala.List(9))
+      . assert(_ == t"tel 1.0 ${Schemas.signature}")
 
-      test(m"artifact names, types and filenames are read positionally"):
-        val build = Model.decode(document(t"build.tel"))
-        val app = build.projects.stdlib.flatMap(_.modules.stdlib).find(_.name == t"app")
+      test(m"at least one schema has been published"):
+        Schemas.published.count(_ => true)
 
-        app.map: module =>
-          module.artifacts.stdlib.map: artifact =>
-            (artifact.name, artifact.appType, artifact.filename)
+      . assert(_ >= 1)
+
+      test(m"the schema fury reads can read what was written against each published one"):
+        Schemas.lineage.map: document =>
+          val published = Tels.Validation.validate(document.as[Tels])
+          Tels.Subtyping.check(published, Schemas.build).let(_.communicate.text).or(t"")
+
+        . filter(_ != t"")
+
+      . assert(_ == Nil)
+
+      test(m"the model has the schema's fields, in its order"):
+        differences(Tels.tels[Model.Build](t"build"), Schemas.build)
+
+      . assert(_ == Nil)
+
+    suite(m"Reading a build file"):
+      test(m"the specimen is read, with no problems"):
+        val (build, problems) = Buildfile.parse(specimen(t"build.tel"), t"build.tel")
+        (build.let(_.project.map(_.id).join(t" ")), codes(problems))
+
+      . assert(_ == (t"example", t""))
+
+      test(m"a file whose first line names no schema is read as the schema fury reads"):
+        val (build, problems) = Buildfile.parse(milestone, t"build.tel")
+        (build.let(_.toolchain.map(_.name).join(t" ")), codes(problems))
+
+      . assert(_ == (t"tools", t""))
+
+      test(m"a file which is not TEL has one problem, where the parser found it"):
+        val source = t"tel 1.0\n\nproject lira\n   module lira\n"
+        val (build, problems) = Buildfile.parse(source, t"build.tel")
+        (build.present, places(problems))
+
+      . assert(_ == (false, t"build.tel:4:1"))
+
+      test(m"every violation of the schema is a problem, at its place"):
+        val source = t"tel 1.0\n\nproject lira\n  use Tools\n\n  module lira\n    sauce src\n"
+        val (build, problems) = Buildfile.parse(source, t"build.tel")
+        (build.present, places(problems), codes(problems))
 
       . assert:
-          _ == Some(scala.List(
-            (t"linux-x86", t"native-exe/x86_64-linux-gnu", t"example"),
-            (t"linux-arm", t"native-exe/aarch64-linux-gnu", t"example"),
-            (t"windows-x86", t"native-exe/x86_64-windows-msvc", t"example.exe"),
-            (t"macos-arm", t"native-exe/aarch64-apple-darwin", t"example")))
+          _ == ( false,
+                 t"build.tel:4:7 build.tel:7:11",
+                 t"↯/s.118.1/t.3.10/f.33.13.8 ↯/s.118.1/t.3.6" )
 
-      test(m"a declared argument is read with its default"):
-        val build = Model.decode(document(t"build.tel"))
-        val command = build.commands.stdlib.find(_.name == t"test")
-        command.map(_.args.stdlib.map(declared))
+      test(m"a file written against a schema fury does not ship is refused"):
+        val source = t"tel 1.0 ώẅẃЊμḁẍDβĮδ3ΎƏƒŀӁῡϏTӛ8ӛẍḠvęЖί1ȑuΪ\n\nproject lira\n"
+        val (build, problems) = Buildfile.parse(source, t"build.tel")
+        (build.present, places(problems), codes(problems))
 
-      . assert(_ == Some(scala.List((t"only", t"*"))))
+      . assert(_ == (false, t"build.tel:1", t"↯/f.33.14.2"))
 
-    suite(m"The milestone lint"):
-      test(m"a build within the milestone's scope validates and lints clean"):
-        val tel = milestone.read[Tel]
-        val violations = Check.violations(tel, Schemas.build)
-        val findings = Lint(Model.decode(tel)).stdlib
-        (violations.isEmpty, findings.filter(_.error).map(_.message))
+      test(m"a file written against a schema which extends fury's is read without the extension"):
+        val body = t"project lira\n  licence MIT\n  module core\n"
+        val source = t"tel 1.0 ${Schemas.signature(richer)}\n\n$body"
+        val (build, problems) = Buildfile.parse(source, t"build.tel", Schemas.build, List(richer))
+        (build.let(_.project.bind(_.module).map(_.name).join(t" ")), codes(problems))
 
-      . assert(_ == (true, scala.Nil))
+      . assert(_ == (t"core", t""))
 
-      test(m"the specimen build file exceeds the milestone"):
-        Lint(Model.decode(document(t"build.tel"))).stdlib.exists(_.error)
+      test(m"what such a file says is still held to the schema it names"):
+        val source = t"tel 1.0 ${Schemas.signature(richer)}\n\nproject lira\n  license MIT\n"
+        Buildfile.parse(source, t"build.tel", Schemas.build, List(richer))(1).count(_ => true)
+
+      . assert(_ == 1)
+
+      test(m"a file written against a schema fury cannot read is refused, with the reason"):
+        val looser = revised(t"  field origin String\n", t"  field origin String optional\n")
+        val source = t"tel 1.0 ${Schemas.signature(looser)}\n\nproject lira\n"
+        val (build, problems) = Buildfile.parse(source, t"build.tel", Schemas.build, List(looser))
+        (build.present, codes(problems), problems.map(message).join)
+
+      . assert:
+          _ == ( false,
+                 t"↯/f.33.14.3",
+                 t"the build file is not usable: it is written against a schema this fury " +
+                   t"cannot read: repository does not require the member origin" )
+
+    suite(m"The model"):
+      test(m"the specimen build file decodes to its ten modules"):
+        decoded(document(t"build.tel")).project.map(_.module.count(_ => true))
+
+      . assert(_ == List(10))
+
+      test(m"a module's own tool block is a delta, with what it adds and what it takes away"):
+        val build = decoded(document(t"build.tel"))
+        val module = build.project.bind(_.module).seek(_.name == t"fork-test")
+
+        module.lay(List[Model.Tool]())(_.tool).map: tool =>
+          (tool.name, tool.unset.map(_.key), tool.set.map(_.key))
+
+      . assert(_ == List((t"scalac", List(t"experimental"), List(t"encoding"))))
+
+      test(m"a requirement is selected as an inclusion is, or is not selected"):
+        val build = decoded(document(t"build.tel"))
+        val core = build.project.bind(_.module).seek(_.name == t"core")
+
+        core.lay(List[Model.Dependency]())(_.require).map: require =>
+          (require.module, require.selector.or(t"none"))
+
+      . assert:
+          _ == List
+                 ( (t"soundness.dev/compiler-api", t"3.9") )
+
+      test(m"a host has each thing of it which the code uses"):
+        decoded(document(t"build.tel")).project.bind(_.host).map: host =>
+          (host.name, host.release.or(t""), host.interface.map(_.name))
+
+      . assert(_ == List((t"openjdk.org/jdk", t"19", List(t"java.rmi"))))
+
+      test(m"a dependency a module has anyway is found, and no other"):
+        val (build, problems) = Buildfile.parse(plays, t"build.tel")
+
+        build.lay(List[Text]()): build =>
+          Reduction.excesses(build).map: excess =>
+            val universe: Text = excess.universe.lay(t"")(_ => t" (universe)")
+            t"${excess.owner.module}: ${excess.keyword} ${excess.reference}$universe"
+
+      . assert:
+          _ == List
+                 ( t"scene: include words", t"scene: require words",
+                   t"act: include verse (universe)" )
+
+      test(m"a reduced build file keeps its comments, blank lines and remarks"):
+        val (build, problems) = Buildfile.parse(plays, t"build.tel")
+
+        build.let { build => Reduction.rewritten(plays, Reduction.excesses(build)) }.or(t"")
+
+      . assert(_ == reduced)
+
+      test(m"a reduced build compiles each module against what it did, and has no more to lose"):
+        val before = Buildfile.parse(plays, t"build.tel")(0)
+        val after = Buildfile.parse(reduced, t"build.tel")(0)
+
+        before.lay(false): before =>
+          after.lay(false): after =>
+            Reduction.equivalent(before, after) && Reduction.excesses(after).nil
 
       . assert(_ == true)
 
-      test(m"an extraction into a source glob is a feedback loop"):
-        Lint(Model.decode(feedback.read[Tel])).stdlib.filter(_.error).map(_.message)
+      test(m"a build which has lost a dependency it needed is not equivalent"):
+        val before = Buildfile.parse(plays, t"build.tel")(0)
+        val after = Buildfile.parse(plays.sub(t"    require scene\n", t""), t"build.tel")(0)
+
+        before.lay(true): before =>
+          after.lay(true) { after => Reduction.equivalent(before, after) }
+
+      . assert(_ == false)
+
+      test(m"a constituent built by the build names its module, and has its own settings"):
+        val build = decoded(document(t"build.tel"))
+
+        build.toolchain.filter(_.name == t"forked").bind(_.tool).bind(_.edge).bind(_.component).map:
+          component => (component.name, component.module.or(t""), component.set.map(_.value))
+
+      . assert(_ == List((t"style", t"example/style", List(t"100"))))
+
+      test(m"an artifact's path and its type are read positionally"):
+        val build = decoded(document(t"build.tel"))
+        val app = build.project.bind(_.module).seek(_.name == t"app")
+
+        app.lay(List[(Text, Text)]()): module =>
+          module.artifact.map: artifact =>
+            (artifact.path, artifact.`type`)
 
       . assert:
-          _ == scala.List:
+          _ == List[(Text, Text)](
+            (t"linux/amd64/example", t"exe/linux/amd64"),
+            (t"linux/arm64/example", t"exe/linux/arm64"),
+            (t"windows/amd64/example.exe", t"exe/windows/amd64"),
+            (t"darwin/arm64/example", t"exe/darwin/arm64"))
+
+      test(m"a declared argument is read with its default"):
+        val build = decoded(document(t"build.tel"))
+        val command = build.command.seek(_.name == t"test")
+        command.lay(List[(Text, Optional[Text])]())(_.argument.map(declared))
+
+      . assert(_ == List[(Text, Optional[Text])]((t"--only", t"*")))
+
+    suite(m"The lint"):
+      test(m"a small build validates and lints clean"):
+        val tel = milestone.read[Tel]
+        val violations = Buildfile.invalidities(tel, Schemas.build)
+        (violations.nil, Lint(decoded(tel)).map(_.message))
+
+      . assert(_ == (true, Nil))
+
+      test(m"a build of many universes, toolchains and artifacts lints clean"):
+        found(broad)
+
+      . assert(_ == Nil)
+
+      test(m"the specimen build file invents a flag and two settings, and nothing else is found"):
+        found(specimen(t"build.tel")).map(_(0))
+
+      . assert(_ == List(t"↯/f.35.6.6", t"↯/f.35.6.4", t"↯/f.35.6.6"))
+
+      test(m"a finding is a diagnostic at its line, from the keyword to the end of its atoms"):
+        val source = changed(t"      set cc-new", t"      set cc-newer")
+        val examined = Buildfile.examine(source, t"build.tel")
+
+        examined.findings.map: finding =>
+          val notes = finding.excerpt.bind:
+            case code: pyrocosm.Block.Code => code.notes.map { note => (note.start, note.end) }
+            case _                         => Nil
+
+          (finding.tone, finding.location.let(_.text).or(t""), message(finding), notes)
+
+      . assert:
+          _ == List:
+            ( pyrocosm.Tone.Failure,
+              t"build.tel:69:7",
+              t"project example: module test: tool scalac: set cc-newer: scalac has no such flag",
+              List((6, 18)) )
+
+      test(m"a flag, a setting or an edge which a built-in tool does not have is an error"):
+        val flag = found(changed(t"      set cc-new", t"      set hasty"))
+        val setting = found(changed(t"    set max-inlines 32", t"    set inlines 32"))
+        val edge = found(changed(t"    edge sjsir", t"    edge llvm"))
+        (flag, setting, edge)
+
+      . assert:
+          _ == ( List((t"↯/f.35.6.4", t"build.tel:69:7")),
+                 List((t"↯/f.35.6.6", t"build.tel:17:5")),
+                 List((t"↯/f.35.6.8", t"build.tel:19:5")) )
+
+      test(m"a tool which is neither built in nor given by a module is an error"):
+        found(changed(t"  tool entities example.com/entities", t"  tool entities"))
+
+      . assert(_ == List((t"↯/f.35.6.1", t"build.tel:22:3")))
+
+      test(m"an unset of a flag which is not set is a warning, and where none is extended too"):
+        val unset = changed(t"    unset experimental", t"    unset cc-new")
+        // Lines of one keyword are together, so the `unset` goes after the `set` lines.
+        val settings = t"    set max-inlines 32\n    set language experimental.modularity"
+        val flagged = t"    set experimental\n$settings"
+        val root = changed(flagged, t"$settings\n    unset experimental")
+        (tones(unset), found(unset), found(root).map(_(0)))
+
+      . assert:
+          _ == ( List(pyrocosm.Tone.Warning),
+                 List((t"↯/f.35.6.10", t"build.tel:28:5")),
+                 List(t"↯/f.35.6.9", t"↯/f.35.6.10") )
+
+      test(m"a setting with no value, and a flag with one, are errors"):
+        val bare = found(changed(t"    set max-inlines 32", t"    set max-inlines"))
+        val valued = found(changed(t"      set cc-new", t"      set cc-new always"))
+        (bare, valued)
+
+      . assert:
+          _ == ( List((t"↯/f.35.6.12", t"build.tel:17:5")),
+                 List((t"↯/f.35.6.13", t"build.tel:69:7")) )
+
+      test(m"a size which is not a number and a unit within bounds is an error"):
+        def stack(size: Text): Text =
+          changed(t"    set max-inlines 32", t"    set max-inlines 32\n    set stack $size")
+
+        List(t"64M", t"1G", t"64K", t"lots", t"64", t"64m", t"1.5G", t"8K", t"8G").map: size =>
+          found(stack(size)).map(_(0))
+
+      . assert:
+          _ == List[List[Text]]
+                ( Nil, Nil, Nil, List(t"↯/f.35.6.14"), List(t"↯/f.35.6.14"), List(t"↯/f.35.6.14"),
+                  List(t"↯/f.35.6.14"), List(t"↯/f.35.6.14"), List(t"↯/f.35.6.14") )
+
+      test(m"a constituent built from a module the build does not have is an error"):
+        found(changed(t"        module example/plugin", t"        module example/plugins"))
+
+      . assert(_ == List((t"↯/f.35.6.11", t"build.tel:31:9")))
+
+      test(m"a toolchain which is not declared cannot be used"):
+        val project = found(changed(t"  use strict", t"  use lax"))
+        val module = found(changed(t"    use tools", t"    use tool"))
+        (project.map(_(0)), module)
+
+      . assert:
+          _ == ( List(t"↯/f.35.7.2", t"↯/f.35.8.18", t"↯/f.35.6.10"),
+                 List((t"↯/f.35.8.14", t"build.tel:58:5")) )
+
+      test(m"toolchains which change different things of one they extend lint clean"):
+        found(flat)
+
+      . assert(_ == Nil)
+
+      test(m"a toolchain which extends one which is not declared, or itself, is an error"):
+        val absent = found(flattened(t"toolchain lax\n  extend base", t"toolchain lax\n  extend bass"))
+        val circle = flattened(t"toolchain base\n", t"toolchain base\n  extend lax\n")
+        (absent.filter(_(0) == t"↯/f.35.5.2"), found(circle).filter(_(0) == t"↯/f.35.5.3"))
+
+      . assert:
+          _ == ( List((t"↯/f.35.5.2", t"build.tel:10:3")),
+                 List((t"↯/f.35.5.3", t"build.tel:4:3"), (t"↯/f.35.5.3", t"build.tel:11:3")) )
+
+      test(m"toolchains which differ may be extended together only by one which decides"):
+        val both = t"toolchain both\n  extend deep shallow\n"
+        val undecided = flattened(t"project plays", t"${both}\nproject plays")
+        val decided = t"$both  tool scalac\n    set max-inlines 48\n"
+        (found(undecided), found(flattened(t"project plays", t"$decided\nproject plays")))
+
+      . assert(_ == (List((t"↯/f.35.5.4", t"build.tel:31:3")), Nil))
+
+      test(m"toolchains which differ may be used together only by a module which decides"):
+        val project = found(flattened(t"  use lax checked", t"  use deep shallow"))
+        val module = found(flattened(t"    use deep checked", t"    use deep shallow"))
+        val own = t"    use deep shallow\n    source src/macbeth/*.scala"
+        val decided = found(flattened(t"    use deep checked\n    source src/macbeth/*.scala",
+            t"$own\n    tool scalac\n      set max-inlines 48"))
+        (project, module, decided)
+
+      . assert:
+          _ == ( List((t"↯/f.35.7.3", t"build.tel:31:3")),
+                 List((t"↯/f.35.8.23", t"build.tel:37:5")),
+                 Nil )
+
+      test(m"a conflict is said once, where it arises, and names both toolchains"):
+        val both = t"toolchain both\n  extend deep shallow\n\nproject plays\n  use both checked"
+        val source = flattened(t"project plays\n  use lax checked", both)
+        Buildfile.examine(source, t"build.tel").findings.map(message(_))
+
+      . assert:
+          _ == List:
+            t"toolchain both: tool scalac: setting max-inlines is 64 in deep and 16 in " +
+              t"shallow, and nothing here says which it is to be"
+
+      test(m"what a host provides is not required, and a host is written once, by a domain and a name"):
+        val required = t"    include core\n    require java.base\n    tool scalac"
+        val twice = t"  host openjdk.org/jdk 25\n  host openjdk.org/jdk 21\n"
+
+        ( found(changed(t"    include core\n    tool scalac", required)).map(_(0)),
+          found(changed(t"  host openjdk.org/jdk 25\n", twice)).map(_(0)),
+          found(changed(t"  host openjdk.org/jdk 25\n", t"  host openjdk.org 25\n")).map(_(0)) )
+
+      . assert:
+          _ == (List(t"↯/f.35.8.24"), List(t"↯/f.35.8.29"), List(t"↯/f.35.8.30"))
+
+      test(m"a file had by its address wants a hash, and only such a file has one"):
+        val address = t"https://example.com/library/1.0/library-1.0.jar"
+        val hash = t"95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888"
+        val bare = platforms.sub(t"    include hamlet\n", t"    include hamlet\n    include $address\n")
+        val hashed = bare.sub(t"$address\n", t"$address\n      hash $hash\n")
+        val misplaced = platforms.sub(t"    include hamlet\n", t"    include hamlet\n      hash $hash\n")
+        val malformed = hashed.sub(hash, t"95c63c1a")
+        val refused: Text = codes(Buildfile.parse(malformed, t"build.tel")(1))
+        (found(bare), tones(bare), found(hashed), found(misplaced), refused.contains(t"f.33.13.14"))
+
+      . assert:
+          _ == ( List((t"↯/f.35.8.27", t"build.tel:10:5")), List(pyrocosm.Tone.Warning), Nil,
+                 List((t"↯/f.35.8.28", t"build.tel:9:5")), true )
+
+      test(m"a hash is written beneath each address which has none"):
+        val address = t"https://example.com/library/1.0/library-1.0.jar"
+        val hash = t"95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888"
+        val source = platforms.sub(t"    include hamlet\n", t"    include $address\n    include hamlet\n")
+        val named = Hashes.named(decoded(source.read[Tel]))
+
+        ( named.map(_.address), named.map(_.hash.or(t"none")),
+          Hashes.rewritten(source, named.map((_, hash))).or(t"") ==
+            source.sub(t"$address\n", t"$address\n      hash $hash\n") )
+
+      . assert(_ == (List(t"https://example.com/library/1.0/library-1.0.jar"), List(t"none"), true))
+
+      test(m"a module may not need, in a universe, a module which is not for that universe"):
+        val source = platforms.sub(t"    include hamlet\n", t"    include hamlet\n    include othello\n")
+        (found(platforms), found(source))
+
+      . assert(_ == (Nil, List((t"↯/f.35.8.25", t"build.tel:14:5"))))
+
+      test(m"a universe, an application type or a presumption kind the registry lacks is an error"):
+        val universe = found(changed(t"    universe sjsir nir", t"    universe sjsir llvm"))
+        val family = found(changed(t"artifact fast.js js-app", t"artifact fast.js js-bundle"))
+        val bare = found(changed(t"exe/linux/amd64", t"exe"))
+        val platform = found(changed(t"exe/linux/amd64", t"exe/linux/x86"))
+        val client = found(changed(t"exe/linux/amd64", t"xek/linux/riscv64"))
+        val kind = found(changed(t"    presume command git", t"    presume mood good"))
+        (universe, family, bare, platform, client, kind)
+
+      . assert:
+          _ == ( List((t"↯/f.35.8.1", t"build.tel:42:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:47:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:49:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:49:5")),
+                 List((t"↯/f.35.8.16", t"build.tel:49:5")),
+                 List((t"↯/f.35.8.19", t"build.tel:40:5")) )
+
+      test(m"a generator must be a tool of a toolchain its module uses"):
+        found(changed(t"    generate entities", t"    generate tables"))
+
+      . assert(_ == List((t"↯/f.35.8.18", t"build.tel:39:5")))
+
+      test(m"what a command builds, runs or selects must be declared"):
+        val module = found(changed(t"  build example/app", t"  build example/apps"))
+        val selected = t"  build example/app\n    artifact fast.js"
+        val artifact = found(changed(selected, t"  build example/app\n    artifact quick.js"))
+        val unselected = found(changed(selected, t"  build example/app"))
+        val argument = found(changed(t"  run example/test $$only", t"  run example/test $$some"))
+        val selection = found(changed(t"    set speed quick", t"    set speed slow"))
+        (module, artifact, unselected, argument, selection)
+
+      . assert:
+          _ == ( List((t"↯/f.35.4.11", t"build.tel:4:3")),
+                 List((t"↯/f.35.4.8", t"build.tel:5:5")),
+                 List((t"↯/f.35.4.9", t"build.tel:4:3")),
+                 List((t"↯/f.35.4.10", t"build.tel:10:3")),
+                 List((t"↯/f.35.4.7", t"build.tel:6:5")) )
+
+      test(m"a module, an artifact or a universe may be declared once"):
+        val module = found(changed(t"  module image", t"  module app"))
+        val artifact = found(changed(t"artifact linux/amd64/app", t"artifact fast.js"))
+        val astray = found(changed(t"artifact linux/amd64/app", t"artifact ../app"))
+        val universe = found(changed(t"    universe sjsir nir", t"    universe sjsir jvm"))
+        val twice = found(changed(t"    universe sjsir nir", t"    universe nir nir"))
+        (module.map(_(0)), artifact.map(_(0)), astray.map(_(0)), universe, twice)
+
+      . assert:
+          _ == ( List(t"↯/f.35.8.13"),
+                 List(t"↯/f.35.8.17"),
+                 List(t"↯/f.35.8.26"),
+                 List((t"↯/f.35.8.20", t"build.tel:42:5")),
+                 List((t"↯/f.35.8.20", t"build.tel:42:5")) )
+
+      test(m"a module which assembles one the build does not have is an error"):
+        found(changed(t"    assemble app", t"    assemble apps"))
+
+      . assert(_ == List((t"↯/f.35.8.15", t"build.tel:61:5")))
+
+      test(m"an extraction into a source glob is a feedback loop"):
+        Lint(decoded(feedback.read[Tel])).filter(_.error).map(_.message)
+
+      . assert:
+          _ == List:
             t"command jar: extract to dist/lira.jar matches source dist/*.jar (a feedback loop)"
 
       test(m"a feedback loop's finding has its code"):
-        Lint(Model.decode(feedback.read[Tel])).stdlib.filter(_.error).map(_.code.text)
+        Lint(decoded(feedback.read[Tel])).filter(_.error).map(_.code.text)
 
-      . assert(_ == scala.List(t"↯/f.35.9"))
+      . assert(_ == List(t"↯/f.35.9"))
+
+    suite(m"The plan"):
+      test(m"a module's steps are what it includes and what its toolchain is built from"):
+        Plan(decoded(broad.read[Tel]), t"example/app") match
+          case plan: Plan.Planned => plan.steps.linearized.map(_.reference)
+          case fault: Plan.Fault  => List(fault.message)
+
+      . assert(_ == List(t"example/plugin", t"example/core", t"example/app"))
+
+      test(m"a plan for several modules has what they need between them, each once"):
+        Plan.of(decoded(broad.read[Tel]), List(t"example/app", t"example/test")) match
+          case plan: Plan.Planned => (plan.label, plan.steps.linearized.map(_.reference).to[Set])
+          case fault: Plan.Fault  => (fault.message, Set[Text]())
+
+      . assert:
+          _ == ( t"example/app, example/test",
+                 Set(t"example/app", t"example/core", t"example/plugin", t"example/test") )
+
+      test(m"each step points at each step it needs"):
+        Plan(decoded(broad.read[Tel]), t"example/image") match
+          case fault: Plan.Fault  => Nil
+          case plan: Plan.Planned =>
+            plan.steps.edges.to[List].map { (step, needed) => t"${step.module} ${needed.module}" }
+            . order(_.s)
+
+      . assert:
+          _ == List
+                 ( t"app core", t"app plugin", t"core plugin", t"image app", t"image plugin" )
+
+      test(m"a module which is not in the build has no plan"):
+        Plan(decoded(broad.read[Tel]), t"example/apps") match
+          case fault: Plan.Fault => (fault.bolt.text, fault.message)
+          case plan              => (t"", t"")
+
+      . assert(_ == (t"↯/f.33.15", t"there is no module example/apps in this build"))
+
+      test(m"a step which needs a module the build does not have has no plan"):
+        val included = t"    include core\n    artifact fast.js"
+        val source = changed(included, t"    include kernel\n    artifact fast.js")
+
+        Plan(decoded(source.read[Tel]), t"example/app") match
+          case fault: Plan.Fault => (fault.bolt.text, fault.message)
+          case plan              => (t"", t"")
+
+      . assert:
+          _ == ( t"↯/f.33.16",
+                 t"example/app needs example/kernel, which is not a module of this build" )
+
+      test(m"modules which need each other have no plan, and the circle is given"):
+        val source = changed(t"    generate entities", t"    include test")
+
+        Plan(decoded(source.read[Tel]), t"example/test") match
+          case fault: Plan.Fault => (fault.bolt.text, fault.message)
+          case plan              => (t"", t"")
+
+      . assert:
+          _ == ( t"↯/f.33.17",
+                 t"these modules need each other: example/test → example/core → example/test" )
+
+      test(m"the plan is drawn as a DAG without the needs which others imply, its target marked"):
+        Plan(decoded(broad.read[Tel]), t"example/app") match
+          case fault: Plan.Fault  => (List[Text](), 0, false)
+          case plan: Plan.Planned =>
+            val graph = Building.graph(plan)
+            val marked = graph.vertices.filter(_.tone.present).map(_.id)
+            (marked, graph.edges.count(_ => true), safely(graph.dag).present)
+
+      . assert(_ == (List(t"example/app"), 2, true))
+
+      def planned(module: Text, universe: Text): List[Text] =
+        Plan(decoded(platforms.read[Tel]), t"plays/$module", universe) match
+          case plan: Plan.Planned => plan.steps.linearized.map(_.module)
+          case fault: Plan.Fault  => List(fault.bolt.text)
+
+      test(m"a module's steps are those of the universe the build is for"):
+        (planned(t"macbeth", t"jvm").to[Set], planned(t"macbeth", t"sjsir"))
+
+      . assert(_ == (Set(t"hamlet", t"othello", t"macbeth"), List(t"hamlet", t"macbeth")))
+
+      test(m"a block which names several universes is what each of them would say"):
+        val source = platforms.sub(t"    universe sjsir\n", t"    universe sjsir nir\n      include othello\n")
+        val build = decoded(source.read[Tel])
+        val macbeth = build.project.bind(_.module).filter(_.name == t"macbeth")
+
+        ( macbeth.map(_.builds(t"nir")),
+          macbeth.map(_.within(t"nir").lay(List[Text]())(_.include.map(_.module))),
+          macbeth.map(_.within(t"sjsir").lay(List[Text]())(_.include.map(_.module))),
+          found(source).map(_(0)) )
+
+      . assert:
+          _ == ( List(true), List(List(t"othello")), List(List(t"othello")),
+                 List(t"↯/f.35.8.25", t"↯/f.35.8.25") )
+
+      test(m"a module which names no universe is planned for any, and one which names some is not"):
+        (planned(t"hamlet", t"nir"), planned(t"othello", t"sjsir"), planned(t"macbeth", t"nir"))
+
+      . assert(_ == (List(t"hamlet"), List(t"↯/f.33.21"), List(t"↯/f.33.21")))
+
+      test(m"the universe a command line asks for is read with or without an equals sign"):
+        ( Building.asked(List(t"plays/hamlet", t"--universe=sjsir")),
+          Building.asked(List(t"--universe", t"nir", t"plays/hamlet")),
+          Building.asked(List(t"plays/hamlet")) )
+
+      . assert:
+          _ == ( Building.Asked(List(t"plays/hamlet"), t"sjsir", Nil),
+                 Building.Asked(List(t"plays/hamlet"), t"nir", Nil),
+                 Building.Asked(List(t"plays/hamlet"), Unset, Nil) )
+
+      test(m"each artifact a command line asks for is read, with or without an equals sign"):
+        Building.asked(List(t"--artifact", t"fast.js", t"plays/hamlet", t"--artifact=full.js"))
+
+      . assert(_ == Building.Asked(List(t"plays/hamlet"), Unset, List(t"fast.js", t"full.js")))
+
+    suite(m"Scala.js"):
+      test(m"each library of Scala.js this Fury is built with has its hash"):
+        (Scalajs.library.count { _ => true }, Scalajs.library.filter(!Scalajs.hashes.defines(_)))
+
+      . assert(_ == (5, Nil))
+
+      test(m"each library of Scala Native, and its plugin, has its hash"):
+        ( Scalanative.addresses.count { _ => true },
+          Scalanative.addresses.filter(!Scalanative.hashes.defines(_)) )
+
+      . assert(_ == (8, Nil))
+
+      test(m"a module which names one universe, and not the JVM, is built for it"):
+        val source: Text =
+          platforms.sub(t"othello/*.scala\n    universe jvm", t"othello/*.scala\n    universe sjsir")
+
+        val build = decoded(source.read[Tel])
+
+        ( Building.universe(build, t"plays/hamlet"), Building.universe(build, t"plays/macbeth"),
+          Building.universe(build, t"plays/othello") )
+
+      . assert(_ == (t"jvm", t"jvm", t"sjsir"))
+
+      def recipe(module: Text): Optional[Recipe] =
+        Recipe(decoded(broad.read[Tel])).at(Plan.Step(t"example", module))
+
+      test(m"a step's options are those of all its toolchain extends, then its own"):
+        recipe(t"test").lay(List[Text]())(_.options)
+
+      . assert:
+          _ == List
+                 ( t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"32",
+                   t"-language:experimental.modularity" )
+
+      test(m"a flag a toolchain unsets is set for a step which uses the one it extends"):
+        recipe(t"plugin").lay(List[Text]())(_.options)
+
+      . assert:
+          _ == List
+                 ( t"-Yexplicit-nulls", t"-experimental", t"-Xmax-inlines", t"32",
+                   t"-language:experimental.modularity" )
+
+      test(m"an unset of a setting takes its values away, or the one which is named"):
+        def options(unset: Text): List[Text] =
+          val source = changed(t"      set cc-new", t"      set cc-new\n      unset $unset")
+
+          Recipe(decoded(source.read[Tel])).at(Plan.Step(t"example", t"test"))
+          . lay(List[Text]())(_.options)
+
+        (options(t"max-inlines"), options(t"language experimental.modularity"))
+
+      . assert:
+          _ == ( List(t"-Yexplicit-nulls", t"-Ycc-new", t"-language:experimental.modularity"),
+                 List(t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"32") )
+
+      test(m"a step which uses several toolchains has what each adds and lacks what each takes"):
+        def options(module: Text): List[Text] =
+          Recipe(decoded(flat.read[Tel])).at(Plan.Step(t"plays", module))
+          . lay(List[Text]())(_.options)
+
+        (options(t"hamlet"), options(t"macbeth"))
+
+      . assert:
+          _ == ( List
+                  ( t"-experimental", t"-Ycc-new", t"-Xmax-inlines", t"32",
+                    t"-language:experimental.captureChecking" ),
+                 List
+                  ( t"-experimental", t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"64",
+                    t"-language:experimental.captureChecking" ) )
+
+      test(m"a key is of its parts, in their order, and of nothing else"):
+        val parts: List[Text] = List(t"compiler 3.9", t"source a.scala 01", t"step x/core interface 02")
+
+        ( Caching.key(parts) == Caching.key(parts),
+          Caching.key(parts) == Caching.key(parts.reverse),
+          Caching.key(parts) == Caching.key(parts + List(t"option -Ycc-new")) )
+
+      . assert(_ == (true, false, false))
+
+      test(m"an entry is found once it is moved to its key, and not before"):
+        import pyrocosm.Filing
+        import environments.javaBaseEnvironment
+        val key: Text = Caching.key(List(t"test ${java.util.UUID.randomUUID.toString.tt}"))
+
+        Caching.pending().lay((false, false, false, t"")): pending =>
+          unsafely(Filing.replace(t"$pending/classes/a.class".as[Path on Linux], t"first"))
+          val before: Boolean = Caching.lookup(key).present
+          val made = Caching.Entry(key, pending, t"i", Caching.content(t"$pending/classes"), false, 1, 0, 5L)
+          val kept = Caching.commit(pending, made, t"x/core", t"jvm", false)
+          val found = Caching.lookup(key)
+
+          // The same key again, made by another: the first stands, and the second is gone.
+          val second: Boolean = Caching.pending().lay(false): again =>
+            unsafely(Filing.replace(t"$again/classes/a.class".as[Path on Linux], t"second"))
+            val other = Caching.commit(again, made.copy(directory = again), t"x/core", t"jvm", false)
+            val gone: Boolean = !unsafely(Filing.exists(again.as[Path on Linux]))
+            other.directory == kept.directory && gone
+
+          val text: Text =
+            unsafely(Filing.text(t"${kept.classes}/a.class".as[Path on Linux])).or(t"")
+
+          Caching.discard(kept.directory)
+          (before, found.lay(false)(_.content == made.content), second, text)
+
+      . assert(_ == (false, true, true, t"first"))
+
+      test(m"a universe for a platform is covered by each less specific one"):
+        ( Universes.lineage(t"nir/linux/arm64"),
+          Universes.covers(t"nir/linux", t"nir/linux/arm64"),
+          Universes.covers(t"nir/linux", t"nir/linuxish"),
+          Universes.covers(t"nir/linux/arm64", t"nir/linux"),
+          Universes.settled(t"nir/linux/arm64", Set(t"nir", t"nir/linux", t"nir/darwin")),
+          Universes.settled(t"nir/linux/arm64", Set(t"jvm")),
+          List(t"nir", t"nir/linux", t"nir/linux/arm64/musl", t"nir/plan9", t"elf/linux")
+          . map(Universes.known(_)) )
+
+      . assert:
+          _ == ( List(t"nir", t"nir/linux", t"nir/linux/arm64"), true, false, false,
+                 t"nir/linux", t"nir", List(true, true, true, false, false) )
+
+      test(m"what a module says for a platform is added to what it says for every one"):
+        val blocks: Text =
+          t"    include core\n    universe jvm\n    universe nir\n"+
+            t"      source src/native/*.scala\n      host freedesktop.org/pkg-config\n"+
+            t"        interface openssl 3\n    universe nir/linux\n"+
+            t"      source src/linux/*.scala\n      host freedesktop.org/pkg-config\n"+
+            t"        interface libsystemd 250\n    tool scalac"
+
+        val build = decoded(changed(t"    include core\n    tool scalac", blocks).read[Tel])
+
+        def said(universe: Text): List[Text] =
+          build.project.bind: project =>
+            project.module.filter(_.name == t"test").map: module =>
+              val sources: Text = module.within(universe).lay(t"")(_.source.map(_.glob).join(t","))
+
+              val libraries: Text =
+                Hosts.linked(module.hosts(project, universe)).map(_.name).join(t",")
+
+              t"${if module.builds(universe) then t"true" else t"false"} $sources $libraries"
+
+        (said(t"nir"), said(t"nir/linux/arm64"), said(t"nir/darwin/arm64"), said(t"sjsir"))
+
+      . assert:
+          _ == ( List(t"true src/native/*.scala openssl"),
+                 List(t"true src/native/*.scala,src/linux/*.scala libsystemd"),
+                 List(t"true src/native/*.scala openssl"),
+                 List(t"false  ") )
+
+      test(m"an executable is made from the universe for its platform"):
+        ( Linking.universe(t"exe/linux/arm64/musl"), Linking.universe(t"jvm-app"),
+          Linking.universe(t"js-app") )
+
+      . assert(_ == (t"nir/linux/arm64/musl", t"jvm", t"sjsir"))
+
+      test(m"an executable of xek's is made from the JVM's universe, of a client xek has"):
+        ( Linking.universe(t"xek/windows/amd64"), Linking.universe(t"xek"),
+          Linking.clients(t"xek/darwin/arm64").map(_.starts(t"client macos-arm64 ")),
+          Linking.clients(t"xek/linux/riscv64"), Linking.clients(t"xek").count { _ => true },
+          Linking.clients(t"jvm-app") )
+
+      . assert(_ == (t"jvm", t"jvm", List(true), Nil, 5, Nil))
+
+      test(m"a module's hosts are its own over its project's, and those its universe can run on"):
+        val hosts: Text =
+          t"    include core\n    host openjdk.org/jdk 21\n      interface java.desktop\n"+
+            t"    host freedesktop.org/pkg-config\n      interface openssl 3\n    tool scalac"
+
+        val build = decoded(changed(t"    include core\n    tool scalac", hosts).read[Tel])
+
+        def named(universe: Text): List[Text] =
+          build.project.bind: project =>
+            project.module.filter(_.name == t"test").bind(_.hosts(project, universe)).map: host =>
+              t"${host.written} ${host.interface.map(_.name).join(t",")}"
+
+        (named(t"jvm"), named(t"nir"), named(t"sjsir"))
+
+      . assert:
+          _ == ( List(t"openjdk.org/jdk 21 java.desktop", t"freedesktop.org/pkg-config openssl"),
+                 List(t"freedesktop.org/pkg-config openssl"),
+                 Nil )
+
+      test(m"a tool runs on the stack its toolchain sets, and its edge's stands over that"):
+        def source(edge: Text): Text =
+          t"tel 1.0\n\ntoolchain deep\n  tool scalac\n    set stack 256M\n$edge"+
+            t"  tool javac\n    set stack 1G\n\ntoolchain plain\n  tool scalac\n\n"+
+            t"project plays\n  use deep\n  module hamlet\n    source src/hamlet/*.scala\n"+
+            t"  module lear\n    use plain\n    source src/lear/*.scala\n"
+
+        def stacks(source: Text, module: Text): List[Optional[Long]] =
+          Recipe(decoded(source.read[Tel])).at(Plan.Step(t"plays", module))
+          . lay(List[Optional[Long]]()): recipe =>
+              List(recipe.stack.let(_.long), recipe.javaStack.let(_.long))
+
+        val megabyte: Long = 1024L*1024
+        val edge = t"    edge jvm\n      set stack 512M\n"
+
+        ( stacks(source(t""), t"hamlet") == List[Optional[Long]](256*megabyte, 1024*megabyte),
+          stacks(source(edge), t"hamlet") == List[Optional[Long]](512*megabyte, 1024*megabyte),
+          stacks(source(t""), t"lear") == List[Optional[Long]](Unset, Unset) )
+
+      . assert(_ == (true, true, true))
+
+      test(m"a band of gauges grows at once, and loses a row each half second at most"):
+        val band = Band(500L)
+        def rows(now: Long): List[Text] = band.shown(now).map(_.step.module)
+        val hamlet = band.begin(Plan.Step(t"plays", t"hamlet"))
+        val lear = band.begin(Plan.Step(t"plays", t"lear"))
+        val macbeth = band.begin(Plan.Step(t"plays", t"macbeth"))
+        val started = rows(1000L)
+        band.end(lear, 1000L)
+        band.end(hamlet, 1100L)
+        band.end(macbeth, 1200L)
+
+        ( started, rows(1499L), rows(1500L), rows(1999L), rows(2000L), rows(2400L), rows(2500L) )
+
+      . assert:
+          _ == ( List(t"hamlet", t"lear", t"macbeth"), List(t"hamlet", t"lear", t"macbeth"),
+                 List(t"hamlet", t"macbeth"), List(t"hamlet", t"macbeth"), List(t"macbeth"),
+                 List(t"macbeth"), List[Text]() )
+
+      test(m"a step which starts takes the row of one which has ended, where it is"):
+        val band = Band(500L)
+        def rows(now: Long): List[Text] = band.shown(now).map(_.step.module)
+        val hamlet = band.begin(Plan.Step(t"plays", t"hamlet"))
+        val lear = band.begin(Plan.Step(t"plays", t"lear"))
+        band.end(hamlet, 1000L)
+        band.begin(Plan.Step(t"plays", t"othello"))
+        band.begin(Plan.Step(t"plays", t"macbeth"))
+        (rows(1100L), rows(5000L), band.shown(5000L).map(_.over))
+
+      . assert:
+          _ == ( List(t"othello", t"lear", t"macbeth"), List(t"othello", t"lear", t"macbeth"),
+                 List(false, false, false) )
+
+      test(m"a module's Java sources are compiled, and are no obstacle to it"):
+        val source: Text =
+          t"tel 1.0\n\nproject plays\n  module hamlet\n    source src/hamlet/*.scala\n"+
+            t"    source src/hamlet/**/*.java\n"
+
+        Recipe(decoded(source.read[Tel])).at(Plan.Step(t"plays", t"hamlet"))
+        . lay(List(t"absent")) { recipe => recipe.sources + recipe.java + recipe.obstacles }
+
+      . assert(_ == List(t"src/hamlet/*.scala", t"src/hamlet/**/*.java"))
+
+      test(m"a step has what its module says, and what the universe it is built for adds"):
+        def recipe(universe: Text): List[Text] =
+          Recipe(decoded(platforms.read[Tel]), universe).at(Plan.Step(t"plays", t"macbeth"))
+          . lay(List(t"absent")) { recipe => recipe.sources + recipe.includes.map(_.module) }
+
+        (recipe(t"jvm"), recipe(t"sjsir"))
+
+      . assert:
+          _ == ( List(t"src/macbeth/*.scala", t"src/macbeth-jvm/*.scala", t"hamlet", t"othello"),
+                 List(t"src/macbeth/*.scala", t"hamlet") )
+
+      test(m"a constituent which is a module of the build is a plugin of the step"):
+        recipe(t"app").lay(List[Text]()): recipe =>
+          recipe.plugins.map(_.reference) + recipe.includes.map(_.reference) + recipe.sources
+
+      . assert(_ == List(t"example/plugin", t"example/core", t"src/app/*.scala"))
+
+      test(m"a step which uses a toolchain has no plugins of one which extends it"):
+        recipe(t"plugin").lay(List[Text](t"absent"))(_.plugins.map(_.reference))
+
+      . assert(_ == Nil)
+
+      test(m"a file is required as the resource of a module which is required"):
+        val source =
+          changed
+            ( t"  module test\n    source src/test/*.scala",
+              t"  module fixtures\n    source req/test/**\n      form resource\n\n"+
+                t"  module test\n    source src/test/*.scala\n    require fixtures" )
+
+        val recipes = Recipe(decoded(source.read[Tel]))
+
+        val fixtures: List[Text] =
+          recipes.at(Plan.Step(t"example", t"fixtures")).lay(List(t"absent")): recipe =>
+            recipe.resources + recipe.sources
+
+        val test: List[Text] =
+          recipes.at(Plan.Step(t"example", t"test")).lay(List(t"absent")): recipe =>
+            recipe.requires.map(_.reference) + recipe.includes.map(_.reference) + recipe.resources
+
+        (fixtures, test)
+
+      . assert(_ == (List(t"req/test/**"), List(t"example/fixtures", t"example/core")))
+
+      test(m"a step whose sources are generated cannot yet be built, and says why"):
+        recipe(t"core").lay(List[Text]())(_.obstacles)
+
+      . assert(_ == List(t"its sources are generated by entities, which nothing runs yet"))
+
+    suite(m"Commands"):
+      val tested: Optional[Model.Command] =
+        decoded(broad.read[Tel]).command.seek(_.name == t"test")
+
+      def read(words: List[Text]): (List[(Text, Text)], List[Text]) =
+        tested.lay((List[(Text, Text)](), List(t"absent"))): command =>
+          val (values, faults) = Commanding.read(command, words)
+          (values.to[List], faults)
+
+      test(m"an argument is given after its name, or with it after an equals sign"):
+        (read(List(t"--only", t"Foo")), read(List(t"--only=Foo")), read(List(t"--only=a=b")))
+
+      . assert:
+          _ == ( (List((t"only", t"Foo")), Nil),
+                 (List((t"only", t"Foo")), Nil),
+                 (List((t"only", t"a=b")), Nil) )
+
+      test(m"an argument which is not given has its default"):
+        read(Nil)
+
+      . assert(_ == (List((t"only", t"*")), Nil))
+
+      test(m"an undeclared argument, an operand and a name with no value are each refused"):
+        ( read(List(t"--all"))(1), read(List(t"Foo"))(1), read(List(t"--only"))(1),
+          read(List(t"--only", t"--only=x"))(1) )
+
+      . assert:
+          _ == ( List(t"--all is not an argument of command test"),
+                 List(t"Foo: command test takes no operands"),
+                 List(t"--only needs a value, as --only <value> or --only=<value>"),
+                 List(t"--only needs a value, as --only <value> or --only=<value>") )
+
+      test(m"a command is described by what it builds and runs"):
+        decoded(broad.read[Tel]).command.map { command => Commanding.description(command) }
+
+      . assert(_ == List(t"build example/app", t"run example/test"))
+
+      test(m"a command may not have the name of one of fury's own"):
+        List(t"check", t"build").map: name =>
+          val source = changed(t"command test", t"command $name")
+          (tones(source), found(source).map(_(0)))
+
+      . assert(_ == List.fill(2)((List(pyrocosm.Tone.Failure), List(t"↯/f.35.4.12"))))
+
+      test(m"an argument's name is written as it is given, with its dashes"):
+        val source = changed(t"  argument --only *", t"  argument only *")
+        Buildfile.examine(source, t"build.tel").problems.map(_.code.let(_.text).or(t""))
+
+      . assert(_ == List(t"↯/s.118.1/t.3.10/f.33.13.13"))
+
+    suite(m"Handing a step to another machine"):
+      test(m"files as one are the same bytes in any order, and come apart as they were"):
+        import environments.javaBaseEnvironment
+        val first = Bundles.pack(List((t"b/two.txt", t"two".sysData), (t"one.txt", t"one".sysData)))
+        val second = Bundles.pack(List((t"one.txt", t"one".sysData), (t"b/two.txt", t"two".sysData)))
+        val escaping = Bundles.pack(List((t"../outside.txt", t"no".sysData)))
+
+        Caching.pending().lay((false, false, t"", false)): pending =>
+          val sound: Boolean = Bundles.unpack(first, t"$pending/classes")
+          val text: Text = String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(t"$pending/classes/b/two.txt".s)), "UTF-8").tt
+          val again: Optional[Data] = Bundles.tree(t"$pending/classes")
+          val refused: Boolean = !Bundles.unpack(escaping, t"$pending/classes")
+          Caching.discard(pending)
+
+          ( pyrocosm.Blobs.digest(first) == pyrocosm.Blobs.digest(second), sound, text,
+            refused && again.lay(false) { data => pyrocosm.Blobs.digest(data) == pyrocosm.Blobs.digest(first) } )
+
+      . assert(_ == (true, true, t"two", true))
+
+      test(m"a step is compiled over a link, kept by the worker, and its errors come back"):
+        import environments.javaBaseEnvironment
+        import probates.cancelProbate
+        import threads.platformThreads
+        import pyrocosm.{Machine, Peer}
+
+        def write(file: Text, text: Text): Unit =
+          val path = java.nio.file.Paths.get(file.s).nn
+          java.nio.file.Files.createDirectories(path.getParent)
+          java.nio.file.Files.write(path, text.s.getBytes("UTF-8"))
+
+        supervise:
+          val port: Int = 18093
+          val identity: Peer.Identity = Peer.identity
+          val token: Text = Peer.token.or(t"")
+          val listener = Farm.listener(identity, token)
+          val serving = async(listener.serve(port))
+          snooze(0.5*Second)
+          val machine = Machine(t"loopback", List(t"127.0.0.1"), port, identity.fingerprint, token, Nil)
+          val calling = async(Farm.call(machine))
+
+          def seated(tries: Int): Optional[Farm.Line] =
+            Farm.seat(false).or:
+              if tries == 0 then Unset else
+                snooze(0.1*Second)
+                seated(tries - 1)
+
+          val unique: Text = java.util.UUID.randomUUID.toString.tt.keep(8)
+          val root: Text = Caching.pending().or(t"/tmp/fury-handoff-$unique")
+          write(t"$root/src/hamlet.scala", t"package elsinore$unique\n\nobject Hamlet:\n  def line: String = \"To be\"\n")
+          write(t"$root/src/yorick.scala", t"package elsinore$unique\n\nobject Yorick:\n  def line: Int = \"alas\"\n")
+          write(t"$root/res/skull.txt", t"poor Yorick")
+
+          def job(file: Text, pending: Text): Farm.Job =
+            Farm.Job
+              ( Caching.key(List(t"handoff $unique $file")), t"elsinore/core", t"jvm", root, Nil, Nil,
+                Dotty.jars(Dotty.library), List(t"$root/src/$file"), Nil,
+                List((t"$root/res/skull.txt", t"skull.txt")), Dotty.stack, Dotty.stack, pending )
+
+          def once(file: Text): (Optional[Farm.Result], Boolean, Text) =
+            seated(50).lay((Unset, false, t"")): line =>
+              Caching.pending().lay((Unset, false, t"")): pending =>
+                val result = Farm.compile(line, job(file, pending))(_ => ())
+                val made = java.nio.file.Files.exists(java.nio.file.Paths.get(t"$pending/classes/elsinore$unique/Hamlet.class".s))
+                val resource = java.nio.file.Files.exists(java.nio.file.Paths.get(t"$pending/classes/skull.txt".s))
+                Caching.discard(pending)
+                (result, made && resource, t"")
+
+          val (good, made, _) = once(t"hamlet.scala")
+          val kept: Optional[Caching.Entry] = Caching.lookup(job(t"hamlet.scala", t"").key)
+          val (again, remade, _) = once(t"hamlet.scala")
+          val (bad, _, _) = once(t"yorick.scala")
+
+          // A link which is lost gives the step back, to be compiled where it was asked for.
+          val lost: Boolean = seated(50).lay(false): line =>
+            line.close()
+
+            Caching.pending().lay(false): pending =>
+              val result = Farm.compile(line, job(t"hamlet.scala", pending))(_ => ())
+              Caching.discard(pending)
+              result.absent
+          kept.let { entry => Caching.discard(entry.directory) }
+          Caching.discard(root)
+          listener.stop()
+          Farm.hangup()
+
+          ( good.lay(false)(_.run.result == Compiler.Result.Success), made,
+            good.lay(false) { result => kept.lay(false)(_.content == result.content) },
+            again.lay(false)(_.run.result == Compiler.Result.Success) && remade,
+            bad.lay(false)(_.run.result == Compiler.Result.Failure), lost,
+            bad.lay(List[Text]())(_.run.notices.map(_.file.ends(t"/src/yorick.scala")).map(_.toString.tt)) )
+
+      . assert(_ == (true, true, true, true, true, true, List(t"true")))
 
     suite(m"Bolt codes"):
-      test(m"a missing field of the build file is a variant of the build file's error"):
-        BuildError(BuildError.Reason.Missing(t"version")).bolt.text
-
-      . assert(_ == t"↯/f.33.11.4")
-
       test(m"an absent schema is the first variant of the schema error"):
         SchemaError(SchemaError.Reason.Absent(t"none.schema.tel")).bolt.text
 
@@ -196,27 +1450,16 @@ object Tests extends Suite(m"Fury tests"):
 
       . assert(_ == t"↯/f.33.12/s.118.1/t.1.7")
 
-      test(m"an error is printed with its label"):
-        BuildError(BuildError.Reason.Extract).labelled.text
-
-      . assert(_ == t"↯/f.33.11.8 build file: an extract needs three values")
-
       test(m"a rejected value's diagnostic carries the code of Fury's validator"):
         val tel = misapplied.read[Tel]
 
-        Check.violations(tel, Schemas.build).map: (_, error) =>
-          val diagnostic = Check.diagnostic(error)
+        Buildfile.invalidities(tel, Schemas.build).map: (_, error) =>
+          val diagnostic = Buildfile.diagnostic(error)
 
-          val message: Text = diagnostic.message.map:
-            case pyrocosm.Block.Paragraph(content) => pyrocosm.Inline.plain(content)
-            case _                                 => t""
-
-          . join
-
-          (diagnostic.code.let(_.text).or(t""), message)
+          (diagnostic.code.let(_.text).or(t""), message(diagnostic))
 
       . assert:
-          _ == scala.List:
+          _ == List:
             ( t"↯/s.118.1/t.3.10/f.33.13.8",
-              t"the TEL document is invalid because a scalar value or struct failed a named "+
-                t"validator: a toolchain reference is a /-separated path of kebab-case names" )
+              t"the TEL document is invalid because a scalar value or struct failed a named " +
+                t"validator: a toolchain is referred to by its name, which is in kebab-case" )

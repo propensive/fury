@@ -81,4 +81,64 @@ object Schemas:
     . protect:
         Tels.Validation.validate(text.read[Tel].as[Tels])
 
-  def build: Tels raises SchemaError = load(t"build.schema.tel")
+  // The schema of a build file, as this Fury reads it. Reconstructed once: it is the same for
+  // every build file the daemon reads.
+  private lazy val current: Tels | SchemaError =
+    recover:
+      case error: SchemaError => error
+
+    . protect(load(t"build.schema.tel"))
+
+  def build: Tels raises SchemaError = current match
+    case schema: Tels       => schema
+    case error: SchemaError => abort(error)
+
+  // The signature of the schema Fury reads (TEL §8.1): what the first line of a build file
+  // written against it says after `tel 1.0`.
+  def signature: Text raises SchemaError =
+    lineage match
+      case current :: _ => signature(current)
+      case _            => abort(SchemaError(SchemaError.Reason.Absent(t"build.schema.tel")))
+
+  def signature(schema: Tel): Text raises SchemaError =
+    val name: Text = t"build.schema.tel"
+
+    mitigate:
+      case error: Tel.Error    => SchemaError(SchemaError.Reason.Malformed(name, error))
+      case error: Bintel.Error => SchemaError(SchemaError.Reason.Absent(name))
+
+    . protect(Base256.encode(SchemaSignature.fromDocument(schema, Tels.Axiom.tels)))
+
+  // The build schema's lineage: the schema as Fury reads it now, then each schema an earlier
+  // Fury was published with, newest first — `schemas/build/<n>.tel` in the repository, numbered
+  // from 1 without a gap, which the build copies into the jar. They are the schemas a build
+  // file's first line may name by signature (`Buildfile.compatible`), as the documents
+  // `SchemaResolver` looks through. A published schema is never edited or removed: the suite
+  // requires that the schema Fury reads can read whatever was written against any of them.
+  private case class Lineage(documents: List[Tel])
+
+  def published: List[Text] =
+    def recur(number: Int, done: List[Text]): List[Text] =
+      val name: Text = t"build/$number.tel"
+      if resource(t"schemas/$name").present then recur(number + 1, name :: done) else done
+
+    recur(1, Nil)
+
+  private lazy val documents: Lineage | SchemaError =
+    recover:
+      case error: SchemaError => error
+
+    . protect:
+        Lineage:
+          (t"build.schema.tel" :: published).map: name =>
+            val text: Text =
+              resource(t"schemas/$name").or(abort(SchemaError(SchemaError.Reason.Absent(name))))
+
+            mitigate:
+              case error: Tel.Error => SchemaError(SchemaError.Reason.Malformed(name, error))
+
+            . protect(text.read[Tel])
+
+  def lineage: List[Tel] raises SchemaError = documents match
+    case error: SchemaError => abort(error)
+    case lineage: Lineage   => lineage.documents

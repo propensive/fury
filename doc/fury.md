@@ -186,6 +186,23 @@ Tools reach Fury by one path, whether built in, LIRA-distributed, or Fever itsel
 7. **Bootstrap** — a tool built in the same build adds tool-provider steps to the DAG; the
    self-hosting case resolves by stage0 from the prebuilt release (builds.md §11).
 
+No universe is privileged. A module names the universes it is built for, `jvm` among them
+where it is one; its body is what is so in all of them, and each `universe` block what is so
+in that one alone. A block may name several (`universe sjsir nir`), and is then what would be
+written for each; a universe is named by one block of a module. A module which names none is built for whichever universe a build is
+for, which is `jvm` unless `fury build --universe` names another, so that a build file
+whose author does not care about backends need not mention them.
+
+Toolchains are a flat set, each with a name of its own, so that they may be declared in
+any order and, in time, in more than one file. A toolchain may `extend` others, and is then
+a delta over them: it has what they have, and what it says itself stands over what they
+say. A project or a module names the toolchains it is built with by `use`, one or several,
+which is to use a toolchain which extends them all and says nothing itself; a module's
+`use` replaces its project's. Nothing is decided by the order toolchains are named in:
+where two say different things of one flag, setting or constituent, and neither extends
+the other, the toolchain which extends them both, or the module which uses them, must say
+which it is to be, and the lint refuses the build file until it does.
+
 The contract itself is the `lira-tool` module of the lira repository, built on anthology's
 `Edge`, `Toolchain`, `Universe` and `Component` types rather than duplicating them —
 accepting, for now, a dependency on a Scala-oriented library; anthology may later gain
@@ -345,8 +362,8 @@ milestone's build file is the `lira` module's own.
 
 What v1 **refuses** (an error, because it would affect identity or cannot be implemented):
 any universe other than `jvm`; any axis, and any `set` selecting a case; `assemble` and
-`artifact`; tools other than `scalac`/`javac`, tools with a `module` or `edge` blocks; child
-toolchains; unknown `set` keys or `flag`s (a setting that cannot be classified cannot be
+`artifact`; tools other than `scalac`/`javac`, tools with a `module` or `edge` blocks;
+toolchains which extend others; unknown `set` keys or `flag`s (a setting that cannot be classified cannot be
 hashed — the hashability law, builds.md §3.1); an `include` no source satisfies; `run`,
 `watch` and `generate` in an invoked command or module; an `extract` destination matched
 by a source glob (builds.md §14.5's feedback-loop lint); a registry layer. What it
@@ -397,11 +414,24 @@ specimen: at the self-hosting step it moves beside the specimen `build.tel` unde
 
 ## 12. Build-file surface settled here
 
-- **Every `artifact` line is named**: `artifact <name> <app-type> [<filename>]`, names
-  unique per module. Selection is by name only — `fury build app --artifact linux-x86`, or
-  `artifact linux-x86` under `build` in a command — and a module with several artifacts
-  and no selection is an error, not a build of all; there is no host-triple guessing.
-  `extract` takes the artifact name as its entry beside the container-format names.
+- **Every `artifact` line is named by its path**: `artifact <path> <app-type>`, where the
+  path is the file the artifact is written as, relative and unique per module. Selection is
+  by path only — `artifact linux/amd64/app` under `build` in a command — and a module with
+  several artifacts and no selection is an error, not a build of all; there is no
+  host-triple guessing, and an executable for each platform is an artifact of its own.
+  Where an application type is of several files, the path names the one a user would run
+  or load, and the others are named from it by the registry's rule for that type; none is
+  written in the build file. An executable's type is `exe/<os>/<arch>`, by the names OCI
+  images have for a platform (`exe/linux/amd64`, `exe/darwin/arm64`), and then the C library
+  where it is not the system's usual one (`exe/linux/amd64/musl`); the registry has the
+  triple a linker is given for each, and whatever else tells two executables apart is a
+  `set` line of the artifact. `extract` takes the path as its entry beside the
+  container-format names.
+- **A file may be had by its address**, as a stopgap until `fury resolve`: `include
+  https://…/library.jar`, with `hash` beneath it, the SHA-256 of the file. It is one file,
+  fetched once and kept, and nothing is known of what it needs. A build refuses a file whose
+  hash is not the one written; an address with no hash is a warning, and `fury edit hash`
+  writes the hash of each.
 - **`build.lock`** holds, for every (coordinate, selector) resolution touched across the
   declared space — dependencies, tools and their components, host contracts — a `Release`
   record with its inclusion proof and the STH it was proved against, written

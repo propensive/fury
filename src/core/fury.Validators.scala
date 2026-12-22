@@ -50,16 +50,19 @@ object Validators:
         case Request.Scalar(method, value) => method.s match
           case "module-ref"    => moduleRef(value)
           case "selector"      => selector(value)
+          case "realm"         => realm(value)
           case "glob"          => nonEmpty(value, 3, t"a glob")
           case "form"          => form(value, 4, t"a form")
           case "path"          => nonEmpty(value, 5, t"a path")
+          case "digest"        => digest(value)
           case "address"       => address(value)
           case "kind"          => kebab(value, 7, t"a presumption kind")
           case "toolchain-ref" => toolchainRef(value)
           case "app-type"      => form(value, 9, t"an application type")
-          case "entry"         => form(value, 10, t"an entry")
+          case "entry"         => nonEmpty(value, 10, t"an entry")
           case "discipline-id" => disciplineId(value)
           case "effect"        => effect(value)
+          case "parameter"     => parameter(value)
           case _               => unknown(method)
 
         case Request.Struct(method, _) => unknown(method)
@@ -97,8 +100,22 @@ object Validators:
   // A module name (kebab, or vendor-dotted for a host contract), a project-qualified
   // `<project>/<module>`, or an index coordinate `<domain>/<name>`.
   private def moduleRef(value: Text): Response =
-    if matches(value, dotted) || matches(value, dotted + "/" + segment) then Response.Valid
-    else fail(value, 1, t"a module reference is a name, <project>/<module> or <domain>/<name>")
+    if matches(value, dotted) || matches(value, dotted + "/" + segment) ||
+        matches(value, "https://[^/\\s]+/\\S+")
+    then Response.Valid
+    else
+      val rule: Text = t"a name, <project>/<module>, <domain>/<name> or an https address"
+      fail(value, 1, t"a module reference is $rule")
+
+  // A universe, and then as much of a platform as it is for: `nir`, `nir/linux/arm64/musl`.
+  private def realm(value: Text): Response =
+    if matches(value, segment + "(/" + segment + "){0,3}") then Response.Valid
+    else fail(value, 15, t"a universe is a name, and then the platform it is for: nir/linux/arm64")
+
+  // The SHA-256 hash of a file, as `shasum -a 256` prints it.
+  private def digest(value: Text): Response =
+    if matches(value, "[0-9a-f]{64}") then Response.Valid
+    else fail(value, 14, t"a hash is the SHA-256 of a file, as 64 hexadecimal digits")
 
   // A version prefix `x[.y[.z]]`, or a tag name where the token is not version-shaped (§12.6): a
   // letter, then letters, digits, `-` and `.`.
@@ -107,10 +124,10 @@ object Validators:
     then Response.Valid
     else fail(value, 2, t"a selector is a version prefix x[.y[.z]] or a tag name")
 
-  // A form name, possibly `<family>/<parameter>` with a bound value (`native-exe/x86_64-linux-gnu`)
-  // or an angle-bracket placeholder (`oci-image/<platform>`).
+  // A form name, possibly `<family>/<parameter>` with a bound value (`exe/linux/amd64`), which
+  // may itself have parts, or an angle-bracket placeholder (`oci-image/<platform>`).
   private def form(value: Text, variant: Int, what: Text): Response =
-    if matches(value, segment + "(/([a-z0-9_-]+|<[a-z]+>))?") then Response.Valid
+    if matches(value, segment + "((/" + segment + "){1,3}|/<[a-z]+>)?") then Response.Valid
     else fail(value, variant, t"$what is a kebab-case form, optionally with a /<parameter>")
 
   private def address(value: Text): Response =
@@ -127,6 +144,11 @@ object Validators:
     if value == t"output" || value == t"nothing" then Response.Valid
     else fail(value, 12, t"a setting affects `output` or `nothing`")
 
+  // A command's argument, as it is written on the command line: `--`, then a kebab-case name.
+  private def parameter(value: Text): Response =
+    if matches(value, "--" + segment) then Response.Valid
+    else fail(value, 13, t"an argument is named as it is given, --<name>, in kebab-case")
+
   private def toolchainRef(value: Text): Response =
-    if matches(value, segment + "(/" + segment + ")*") then Response.Valid
-    else fail(value, 8, t"a toolchain reference is a /-separated path of kebab-case names")
+    if matches(value, segment) then Response.Valid
+    else fail(value, 8, t"a toolchain is referred to by its name, which is in kebab-case")

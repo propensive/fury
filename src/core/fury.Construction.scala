@@ -1,0 +1,1017 @@
+                                                                                                  /*
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                                                                                                  ┃
+┃                                 ╭───╮╭───╮                                                       ┃
+┃                                 │   ││   │                                                       ┃
+┃                                 │   │╰───╯                                                       ┃
+┃                                 │   │╭───╮╭───╮╌────╮╭─────────╮                                 ┃
+┃                                 │   ││   ││   ╭──╮  ││   ╭─╮   │                                 ┃
+┃                                 │   ││   ││   │  ╰──╯│   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   │ │   │                                 ┃
+┃                                 │   ││   ││   │      │   ╰─╯   │                                 ┃
+┃                                 ╰───╯╰───╯╰───╯      ╰─────╌╰──╯                                 ┃
+┃                                                                                                  ┃
+┃    LIRA, version 0.1.0.                                                                          ┃
+┃    © Copyright 2026 Jon Pretty, Propensive OÜ.                                                   ┃
+┃                                                                                                  ┃
+┃    The primary distribution site is:                                                             ┃
+┃                                                                                                  ┃
+┃        https://lira.nexus/                                                                       ┃
+┃                                                                                                  ┃
+┃    Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file     ┃
+┃    except in compliance with the License. You may obtain a copy of the License at                ┃
+┃                                                                                                  ┃
+┃        https://www.apache.org/licenses/LICENSE-2.0                                               ┃
+┃                                                                                                  ┃
+┃    Unless required by applicable law or agreed to in writing,  software distributed under the    ┃
+┃    License is distributed on an "AS IS" BASIS,  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,    ┃
+┃    either express or implied. See the License for the specific language governing permissions    ┃
+┃    and limitations under the License.                                                            ┃
+┃                                                                                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                                                                                  */
+package fury
+
+import java.util.concurrent.atomic as juca
+
+import soundness.*
+
+import filesystemBackends.javaBaseFilesystem
+import probates.cancelProbate
+import systems.javaBaseSystem
+import threads.platformThreads
+import pyrocosm.{Block, Board, Boards, Digests, Filing, Notices, TerminalRenderer}
+import pyrocosm.Boards.{show as showBoard}
+import pyrocosm.standardRendering.given
+
+object BuildFailed extends Status(5, t"the build failed")
+
+// The plan, carried out, for the JVM, Scala.js or Scala Native (`Backend`): each step's
+// sources compiled against the output of the steps it includes, a step as soon as those it
+// needs are done, and several at once; and then each artifact of the modules the build is of
+// which is made from that universe (`Linking`).
+//
+// This is Fever's work (fury.md §4), done here until Fever can `compile`: the compiler is the
+// one Fury itself was built with, which Anthology drives (`Dotty`), so a build file's own word about its compiler's
+// version is not yet heeded. What a step takes from beyond the build is had only where that
+// compiler's own distribution has it, which is most `scala-lang.org` coordinates; a step which
+// needs anything else, or a generator, or a Java compiler, is not built, and nor is a step
+// which needs it. A constituent of a toolchain which is from beyond the build, as a released
+// compiler plugin is, is left out, and said to be. What a step made is kept by what it was
+// made from (`Caching`), and a step whose like was made before is not compiled again.
+//
+// On a terminal the build runs behind a board (`pyrocosm.Board`), as Fuel's compile does: what
+// each step's compiler says, as it ends, above a gauge for each step being compiled, of how far
+// its compiler has got, and beneath those a gauge of the steps which are done. A step's gauge
+// is there from when its compiler starts until a moment after it ends, so the band of gauges
+// grows at once and shrinks slowly (`Band`). The same is printed once the board has closed,
+// so that it is there to scroll back to. Where the input or the output is not a terminal there is no board,
+// and each step is printed as it ends. Leaving the board (Escape, Ctrl+C) abandons the build:
+// no further step is started, and those being compiled are waited for.
+object Construction:
+  enum Verdict:
+    case Compiled(notices: List[Compiler.Notice], sources: Int, millis: Long)
+    case Failed(notices: List[Compiler.Notice], millis: Long)
+    case Crashed(trace: Optional[StackTrace])
+    case Vacant
+    case Reused(entry: Caching.Entry)
+    case Obstructed(reasons: List[Text])
+    case Unreached(need: Plan.Step)
+
+    def done: Boolean = this match
+      case Compiled(_, _, _) | Vacant | Reused(_) => true
+      case _                          => false
+
+  // How many steps are compiled at once: each is a compiler in this JVM, and they share its
+  // heap.
+  private val width: Int = 4
+
+  // What Fury asks of the compiler for its own sake, neither of which changes anything that is
+  // compiled: the code of each diagnostic, and its message with its markup.
+  private val reporting: List[Text] = List(t"-Zbolt-codes", t"-Zsemantic-diagnostics")
+
+  // What answers a coordinate from beyond the build, or nothing.
+  private def supplied(include: Model.Dependency): Optional[List[Text]] =
+    include.module.cut(t"/") match
+      case t"scala-lang.org" :: artifact :: Nil =>
+        Dotty.distribution.at(artifact).let(Dotty.jars(_)).let: found =>
+          if found.nil then Unset else found
+
+      case _ =>
+        Unset
+
+  // The notices as diagnostics, each with the lines of its source about it. Pyrocosm's
+  // highlighter recurses once for each token of a file, which is more than an ordinary
+  // thread's stack holds of a long one, so the work is given a thread with a deep stack; and
+  // should that not be enough, the notices are shown without their sources.
+  private def rendered(notices: List[Compiler.Notice], root: Text): List[Block] =
+    val result = java.util.concurrent.atomic.AtomicReference[List[Block]](Nil)
+
+    val work: Runnable = () =>
+      try result.set(Notices.diagnostics(notices, path(_).let(Filing.text(_)), root))
+      catch case _: (StackOverflowError | Exception) =>
+        result.set(Notices.diagnostics(notices, _ => Unset, root))
+
+    val thread = Thread(null, work, "fury-diagnostics", 1L << 29)
+    thread.start()
+    thread.join()
+    result.get.nn
+
+  private def distinct(entries: List[Text]): List[Text] =
+    List.build: distinct =>
+      val seen: Set[Text] = Set.build: seen =>
+        entries.each: entry =>
+          if !seen.has(entry) then
+            seen.add(entry)
+            distinct.add(entry)
+
+  private def path(text: Text): Optional[Path on Linux] = safely(text.as[Path on Linux])
+
+  // The files a glob names, beneath `root`: those of a directory with one ending
+  // (`dir/*.scala`), everything beneath a directory (`dir/**`), or one file.
+  private def files(root: Text, glob: Text): List[Text] =
+    val whole: Text = t"$root/$glob"
+
+    if whole.ends(t"/**") then
+      path(whole.skip(3, Rtl)).lay(List[Text]())(Filing.beneath(_).map(_.encode))
+    else if whole.contains(t"/**/*") then
+      // Every file beneath a directory which has one ending (`dir/**/*.java`).
+      whole.cut(t"/**/*") match
+        case directory :: ending :: Nil if !ending.contains(t"/") =>
+          path(directory).lay(List[Text]())(Filing.beneath(_).map(_.encode).filter(_.ends(ending)))
+
+        case _ =>
+          Nil
+    else whole.cut(t"/*") match
+      case directory :: ending :: Nil if !ending.contains(t"/") =>
+        path(directory).lay(List[Text]()): directory =>
+          val prefix: Text = t"${directory.encode}/"
+
+          Filing.beneath(directory).map(_.encode).filter: file =>
+            file.ends(ending) && !file.skip(prefix.length).contains(t"/")
+
+      case _ =>
+        if path(whole).let(Filing.exists(_)).or(false) then List(whole) else Nil
+
+  private def now(): Long = java.lang.System.currentTimeMillis
+
+  // What the build has to say, in order: a line, or blocks for the renderer. With no board each
+  // is printed as it comes; with one, each is shown on it, and kept to be printed after it.
+  private enum Entry:
+    case Line(text: Text)
+    case Blocks(blocks: List[Block])
+
+  private final class Journal(board: Optional[Board], columns: Int)(using Stdio):
+    private val kept: java.util.concurrent.ConcurrentLinkedQueue[Entry] =
+      java.util.concurrent.ConcurrentLinkedQueue()
+
+    private def print(entry: Entry): Unit = entry match
+      case Entry.Line(text)     => Out.println(text)
+      case Entry.Blocks(blocks) => TerminalRenderer().printOut(blocks, columns)
+
+    def line(text: Text): Unit = board.lay(print(Entry.Line(text))): board =>
+      kept.add(Entry.Line(text))
+      if text != t"" then board.append(Block.paragraph(text))
+
+    def blocks(blocks: List[Block]): Unit = board.lay(print(Entry.Blocks(blocks))): board =>
+      kept.add(Entry.Blocks(blocks))
+      blocks.each(board.append(_))
+
+    def replay(): Unit = kept.to[List].each(print(_))
+
+  // A step being compiled: where its compiler writes, which nothing reads until it is done.
+  private case class Running(step: Plan.Step, task: Task[Dotty.Run], sources: Int, pending: Text)
+
+  // A notice about more lines than a reader wants to be shown is about the first of them.
+  private val tall: Int = 12
+
+  private def brief(notice: Compiler.Notice): Compiler.Notice =
+    notice.span.let: span =>
+      if span.lineCount.or(1) <= tall then notice else
+        span.startLine.lay(notice): line =>
+          notice.copy(span = Span.line(line, span.startColumn.or(Prim), 1))
+    . or(notice)
+
+  def run
+    ( build:   Model.Build,
+      plan:    Plan.Planned,
+      root:    Text,
+      columns: Int,
+      chosen:  Map[Text, List[Text]] = Map(),
+      asked:   Optional[Text]        = Unset,
+      fresh:   Boolean               = false )
+    ( using Stdio, Console, Environment, Monitor, Resident )
+  :   Exit | BuildFailed.type =
+
+    val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe)
+    val order: List[Plan.Step] = plan.steps.linearized
+    val store: Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
+    val home: Text = t"$store/${Digests.of(root)}"
+    val backend: Optional[Backend] = Backend.of(plan.universe)
+
+    // The universe a step is built for: the plan's, as the step and those it is compiled
+    // against know it. A step of which nothing differs for a platform is the same step in a
+    // build for any, and is built once for them all.
+    val realms: Map[Plan.Step, Text] = Map.build: realms =>
+      order.each: step =>
+        val named: Set[Text] = Set.build: named =>
+          build.project.each: project =>
+            if project.id == step.project then project.module.each: module =>
+              if module.name == step.module then module.named.each(named.add(_))
+
+        val own: Text = Universes.settled(plan.universe, named)
+
+        val needed: List[Text] = recipes.at(step).lay(List[Text]()): recipe =>
+          (recipe.includes + recipe.requires + recipe.plugins).bind: need =>
+            realms.at(need).lay(List[Text]())(List(_))
+
+        var longest: Text = own
+        needed.each { next => if next.length > longest.length then longest = next }
+        realms(step) = longest
+
+    // What a step makes is kept by the universe it was made for, unless that is the JVM.
+    def kept(step: Plan.Step): Text =
+      val module: Text = t"$home/${step.project}/${step.module}"
+      val realm: Text = realms.at(step).or(plan.universe)
+      if realm == Plan.jvm then module else t"$module/$realm"
+
+    // What each step made is an entry of the cache (`Caching`), by the key of what it was
+    // made from; where that is, is known once the step is done. A step is given a name in
+    // the meantime, which stands for its output wherever a classpath is worked out before
+    // the build has begun.
+    val placed: java.util.concurrent.ConcurrentHashMap[Plan.Step, Caching.Entry] =
+      java.util.concurrent.ConcurrentHashMap()
+
+    def entry(step: Plan.Step): Optional[Caching.Entry] = placed.get(step) match
+      case entry: Caching.Entry => entry
+      case _                    => Unset
+
+    def out(step: Plan.Step): Text = entry(step).lay(t"${kept(step)}/classes")(_.classes)
+    def token(step: Plan.Step): Text = t"step:${step.reference}"
+
+    val made: Map[Text, Plan.Step] = Map.build: made =>
+      order.each { step => made(token(step)) = step }
+
+    def resolved(entries: List[Text]): List[Text] =
+      entries.map { entry => made.at(entry).lay(entry)(out(_)) }
+
+    def among(entries: List[Text]): List[Plan.Step] =
+      entries.bind { entry => made.at(entry).lay(List[Plan.Step]())(List(_)) }
+
+    def place(step: Plan.Step, entry: Caching.Entry): Unit =
+      placed.put(step, entry)
+      Caching.point(t"${kept(step)}/classes", entry.classes)
+    val fetched: Text = Fetching.store
+
+    // The libraries every step has: the compiler's own, and before them, for Scala.js, the
+    // builds of them which have its IR.
+    lazy val platform: List[Text] = backend.lay(List[Text]())(_.libraries(fetched))
+    lazy val standard: List[Text] = platform + Dotty.jars(Dotty.library)
+    lazy val faults: List[Text] = backend.lay(List[Text]())(_.faults(fetched))
+
+    // What an artifact is made with, beside what its step made: the libraries of its universe.
+    lazy val runtime: List[Text] = if backend.absent then standard else platform
+
+    val modules: Map[Plan.Step, (Model.Project, Model.Module)] = Map.build: modules =>
+      build.project.each: project =>
+        project.module.each: module =>
+          modules(Plan.Step(project.id, module.name)) = (project, module)
+
+    def hosts(step: Plan.Step): List[Model.Host] =
+      modules.at(step).lay(List[Model.Host]()): (project, module) =>
+        module.hosts(project, plan.universe)
+
+    // Android, where it is a step's host (`host android.com/platform 34`): the classes of that
+    // platform, which the step is compiled against and is not made of. They are those of the
+    // Android SDK the environment names.
+    def android(step: Plan.Step): Optional[Text] =
+      Hosts.platform(hosts(step)).let(_.release).let: release =>
+        summon[Environment].variable(t"ANDROID_HOME").let: home =>
+          val jar: Text = t"$home/platforms/android-$release/android.jar"
+          if path(jar).let(Filing.exists(_)).or(false) then jar else Unset
+
+    def hosting(step: Plan.Step): List[Text] =
+      Hosts.platform(hosts(step)).lay(List[Text]()): host =>
+        if android(step).present then Nil
+        else host.release.lay(List(t"its host is Android, and no release of it is said")): release =>
+          List(t"its host is Android $release, which ANDROID_HOME has no platform of")
+
+    // What answers a dependency from beyond the build: a file which was fetched from its
+    // address, or what the compiler's own distribution has.
+    def beyond(need: Model.Dependency): Optional[List[Text]] =
+      if !Fetching.remote(need.module) then supplied(need)
+      else Fetching.kept(fetched, need.module).let(List(_))
+
+    // What a step puts on the classpath of one which includes it: its own output, what its
+    // includes put there, and what it takes from beyond the build and does not keep to itself.
+    val exports: Map[Plan.Step, List[Text]] = Map.build: exports =>
+      order.each: step =>
+        recipes.at(step).let: recipe =>
+          val taken: List[Text] =
+            recipe.external.bind(beyond(_).or(Nil))
+
+          exports(step) =
+            distinct(token(step) :: recipe.includes.bind(exports.fetch(_, Nil)) + taken)
+
+    // The libraries of the machine which a step is linked with: its own, and those of each
+    // step it includes, since what binds a library is seldom what is linked (hosts.md §10).
+    // Each is a name and the release of it which is meant, or no release.
+    val bound: Map[Plan.Step, List[Text]] = Map.build: bound =>
+      order.each: step =>
+        recipes.at(step).let: recipe =>
+          val own: List[Text] = Hosts.linked(hosts(step)).map: library =>
+            library.release.lay(library.name) { release => t"${library.name} $release" }
+
+          bound(step) = distinct(own + recipe.includes.bind(bound.fetch(_, Nil)))
+
+    // Where each such library is, and what is to be said of each which is nowhere.
+    def libraries(step: Plan.Step): (List[Text], List[Text]) =
+      val found: List[(Text, Optional[Text])] = bound.at(step).or(Nil).map: library =>
+        library.cut(t" ") match
+          case name :: release :: Nil => (library, Linking.library(name, release))
+          case _                      => (library, Linking.library(library, Unset))
+
+      ( distinct(found.bind(_(1).lay(List[Text]())(List(_)))),
+        found.filter(_(1).absent).map { (library, _) => t"this machine has no library $library" } )
+
+    // What a step is compiled against: what its inclusions and its requirements put before it,
+    // and what it takes from beyond the build.
+    def classpath(recipe: Recipe): List[Text] =
+      distinct
+        ( resolved((recipe.includes + recipe.requires).bind(exports.at(_).or(Nil))) +
+            (recipe.external + recipe.supplied).bind(beyond(_).or(Nil)) +
+            android(recipe.step).lay(List[Text]())(List(_)) + standard )
+
+    // A compiler plugin is given to a compiler as one jar, of what the step made and all it
+    // needs to run: a plugin is known, to the compiler and to itself, by the one file it is.
+    // It is made once, when the first step to use the plugin starts, which is after the
+    // plugin was built.
+    val jars: java.util.concurrent.ConcurrentHashMap[Text, Text] =
+      java.util.concurrent.ConcurrentHashMap()
+
+    def packaged(plugin: Plan.Step): Text =
+      val entries: List[Text] = resolved(exports.at(plugin).or(Nil))
+
+      jars.computeIfAbsent
+        ( plugin.reference,
+          _ => Jars.assemble(entries, t"${kept(plugin)}/plugin.jar").or(entries.join(t":")) )
+      . nn
+
+    // The artifact another is made of: that of the module its module assembles, at the path
+    // it is assembled from.
+    def assembled(step: Plan.Step, product: Model.Product): Optional[(Plan.Step, Model.Product)] =
+      if Linking.family(product.`type`) != Linking.image then Unset else
+        modules.at(step).let(_(1).assemble).let: assembly =>
+          Plan.local(assembly.module, step.project).let: source =>
+            modules.at(source).let: (_, module) =>
+              module.artifact.seek { made => assembly.path.lay(true)(_ == made.path) }
+              . let((source, _))
+
+    def obstacles(recipe: Recipe): List[Text] =
+      faults + hosting(recipe.step) + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
+        if !Fetching.remote(need.module) then
+          if supplied(need).present then Nil
+          else List(t"it needs ${need.module} from beyond the build, which nothing resolves yet")
+        else if Fetching.kept(fetched, need.module).absent
+        then List(t"it needs ${need.module}, which could not be fetched")
+        else
+          val actual: Text = Fetching.hash(fetched, need.module).or(t"")
+
+          need.hash.lay(List[Text]()): hash =>
+            if hash == actual then Nil
+            else List(t"${need.module} has the hash $actual, and not $hash which the build file gives")
+
+    val board: Optional[Board] = Boards.board(t"fury: build ${plan.label}")
+    val journal: Journal = Journal(board, columns)
+
+    // The artifacts to make once their module is built: those of each module the build is of
+    // which are made from the universe it is for, or of them the ones which were chosen for
+    // it. An artifact which is made of another, as an image is of the component its module
+    // assembles, has that one made before it.
+    val products: List[(Plan.Step, Model.Product)] =
+      val wanted: List[(Plan.Step, Model.Product)] = plan.targets.bind: step =>
+        val paths: Optional[List[Text]] = chosen.at(step.reference)
+
+        modules.at(step).lay(List[Model.Product]())(_(1).artifact)
+        . filter { product => paths.lay(true)(_.exists(_ == product.path)) }
+        . filter { product => Linking.universe(product.`type`).lay(false)(plan.makes(_, asked.or(plan.universe))) }
+        . map((step, _))
+
+      List.build: products =>
+        val seen: Set[Text] = Set.build: seen =>
+          def add(step: Plan.Step, product: Model.Product): Unit =
+            val name: Text = t"${step.reference} ${product.path}"
+
+            if !seen.has(name) then
+              assembled(step, product).let(add(_, _))
+              seen.add(name)
+              products.add((step, product))
+
+          wanted.each(add(_, _))
+
+    val total: Int = order.count { _ => true } + products.count { _ => true }
+
+    // The artifact being linked, by its name, which is empty while none is: an absent value
+    // is no value at all, and a reference cannot tell it from its own emptiness.
+    val linking: juca.AtomicReference[Text] = juca.AtomicReference(t"")
+    val ended: java.util.concurrent.atomic.AtomicInteger = java.util.concurrent.atomic.AtomicInteger(0)
+
+    // The rows of the gauges: one for each step being compiled, and for each which ended a
+    // moment ago (`Band`).
+    // How many steps are being compiled on this machine, which is no more than `width` of
+    // those which are running where other machines are compiling some.
+    val locals: juca.AtomicInteger = juca.AtomicInteger(0)
+
+    val band: Band = Band()
+    def begun(step: Plan.Step): Advance = band.begin(step)
+
+    // The gauges: one for each step being compiled, of how far its compiler has got and at
+    // what, and beneath them the steps whose end is known over all of them. A step which has
+    // just ended has a full gauge, until its row goes. It is painted whenever a step starts or
+    // ends, whenever a compiler says it has got further, and several times a second besides,
+    // for the rows which go when nothing else happens.
+    def gauge(): Unit = board.let: board =>
+      val count: Int = ended.get
+
+      val compiling: List[pyrocosm.Activity] =
+        band.shown(now()).map: advance =>
+          val progress: Compiler.Progress =
+            if advance.over then Compiler.Progress(1.0, t"") else advance.state.get.nn
+
+          // Several phases which the compiler runs as one are named by the first of them.
+          val stage: Text =
+            if !progress.stage.starts(t"MegaPhase{") then progress.stage
+            else progress.stage.skip(10).cut(t",").head.cut(t"}").head
+
+          pyrocosm.Activity
+            ( advance.step.reference,
+              pyrocosm.Inline.text(advance.step.reference),
+              pyrocosm.Status.Fraction(progress.complete),
+              state = if stage == t"" then Nil else pyrocosm.Inline.text(stage) )
+
+      val whole: pyrocosm.Activity =
+        pyrocosm.Activity
+          ( t"progress",
+            pyrocosm.Inline.text(t"$count of $total steps done"),
+            pyrocosm.Status.Fraction(count.toDouble/total.max(1)) )
+
+      // An artifact being linked has a row too, though a linker does not say how far it is.
+      val linked: List[pyrocosm.Activity] =
+        List(linking.get.nn).filter(_ != t"").map: name =>
+          pyrocosm.Activity
+            ( name,
+              pyrocosm.Inline.text(name),
+              pyrocosm.Status.Fraction(0.0),
+              state = pyrocosm.Inline.text(t"linking") )
+
+      board.interface.activities() = (compiling + linked + List(whole)).to[Sequence]
+
+    Caching.sweep()
+    journal.line(t"fury: building ${plan.label} with Scala ${Dotty.version}")
+
+    val unapplied: List[Text] =
+      distinct(order.bind { step => recipes.at(step).lay(List[Text]())(_.unapplied) })
+      . filter { name => backend.lay(true)(_.component != name) }
+
+    if !unapplied.nil then
+journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(t", ")}")
+
+    // Each file a step needs by its address is fetched before anything is compiled, unless
+    // it is kept already.
+    distinct:
+      order.bind: step =>
+        recipes.at(step).lay(List[Text]()): recipe =>
+          (recipe.external + recipe.supplied).map(_.module).filter(Fetching.remote(_))
+
+    . each: address =>
+        if Fetching.kept(fetched, address).absent then
+          journal.line(t"fury: fetching $address")
+          Fetching.fetch(fetched, address)
+
+    // And so are the libraries of the universe, where the build is not for the JVM.
+    backend.let: backend =>
+      backend.version.let: version =>
+        journal.line(t"fury: for ${backend.component} $version")
+
+      backend.addresses.each: address =>
+        if Fetching.kept(fetched, address).absent then
+          journal.line(t"fury: fetching $address")
+          Fetching.fetch(fetched, address)
+
+        if Fetching.kept(fetched, address).present && !backend.hashes.defines(address) then
+          journal.line(t"fury: $address is used as it was fetched: Fury has no hash for it")
+
+    def sources(recipe: Recipe): List[Text] = recipe.sources.bind(files(root, _))
+
+    def copy(globs: List[Text], directory: Text): Unit =
+      globs.each: glob =>
+        val base: Text = if glob.ends(t"/**") then t"$root/${glob.skip(3, Rtl)}" else root
+
+        files(root, glob).each: file =>
+          path(file).let(Filing.data(_)).let: data =>
+            path(t"$directory/${Filing.relative(base, file)}").let(Filing.replace(_, data))
+
+    // What a step is made from, as its key: the compiler and what it is told, each source
+    // and resource, each file from beyond the build, and each step it is compiled against,
+    // by its interface; or by its content, where it has a macro or is what a step with a
+    // macro is itself compiled against, since a macro runs what no interface shows.
+    def keyed(recipe: Recipe, files: List[Text], javas: List[Text]): Text =
+      val against: List[Plan.Step] =
+        among(distinct((recipe.includes + recipe.requires).bind(exports.at(_).or(Nil))))
+
+      val deep: Set[Plan.Step] = Set.build: deep =>
+        against.each: need =>
+          if entry(need).lay(true)(_.macros) then
+            deep.add(need)
+            among(exports.at(need).or(Nil)).each(deep.add(_))
+
+      val needs: List[Text] = against.map: need =>
+        entry(need).lay(t"step ${need.reference} absent"): entry =>
+          if deep.has(need) then t"step ${need.reference} content ${entry.content}"
+          else t"step ${need.reference} interface ${entry.interface}"
+
+      val libraries: List[Text] =
+        ( (recipe.external + recipe.supplied).bind(beyond(_).or(Nil)) +
+            android(recipe.step).lay(List[Text]())(List(_)) + standard )
+        . map { file => t"library ${Caching.digest(file)}" }
+
+      val plugins: List[Text] = recipe.plugins.bind: plugin =>
+        val entries: List[Text] = exports.at(plugin).or(Nil)
+
+        among(entries).map { step => t"plugin ${step.reference} ${entry(step).lay(t"absent")(_.content)}" } +
+          entries.filter(!made.defines(_)).map { file => t"plugin ${Caching.digest(file)}" }
+
+      val universal: List[Text] =
+        backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_))
+
+      val told: List[Text] = (universal + recipe.options).map { option => t"option $option" }
+
+      val resources: List[Text] = recipe.resources.bind: glob =>
+        t"resources $glob" :: Construction.files(root, glob).map(Caching.line(t"resource", root, _))
+
+      val tools: List[Text] =
+        List
+          ( t"compiler ${Dotty.version}",
+            t"universe ${realms.at(recipe.step).or(plan.universe)}",
+            t"backend ${backend.lay(t"none") { backend => t"${backend.component} ${backend.version.or(t"")}" }}" )
+
+      Caching.key
+        ( tools + told + files.map(Caching.line(t"source", root, _)) +
+            javas.map(Caching.line(t"java", root, _)) + resources + libraries + plugins + needs )
+
+    // What was made is given its interface, and moved to its key (`Caching.commit`).
+    def seal(recipe: Recipe, pending: Text, key: Text, sources: Int, warnings: Int, millis: Long)
+    :   Caching.Entry =
+
+      val classes: Text = t"$pending/classes"
+      val interface: Text = Caching.interface(classes, classpath(recipe), !recipe.java.nil)(0)
+
+      val made: Caching.Entry =
+        Caching.Entry
+          ( key, pending, interface, Caching.content(classes), Caching.macros(classes), sources,
+            warnings, millis )
+
+      val universe: Text = realms.at(recipe.step).or(plan.universe)
+      val kept: Caching.Entry = Caching.commit(pending, made, recipe.step.reference, universe, fresh)
+      place(recipe.step, kept)
+      kept
+
+    // What another machine made, and recorded of what it made, is moved to its key as it is.
+    def take(recipe: Recipe, pending: Text, key: Text, sources: Int, result: Farm.Result)
+    :   Caching.Entry =
+
+      val made: Caching.Entry =
+        Caching.Entry
+          ( key, pending, result.interface, result.content, result.macros, sources,
+            result.run.notices.count { _ => true }, result.run.millis )
+
+      val universe: Text = realms.at(recipe.step).or(plan.universe)
+      val kept: Caching.Entry = Caching.commit(pending, made, recipe.step.reference, universe, fresh)
+      place(recipe.step, kept)
+      kept
+
+    // Each file of a step's resources, and where it is to be among the classes (`copy`).
+    def laid(globs: List[Text]): List[(Text, Text)] =
+      globs.bind: glob =>
+        val base: Text = if glob.ends(t"/**") then t"$root/${glob.skip(3, Rtl)}" else root
+        files(root, glob).map { file => (file, Filing.relative(base, file)) }
+
+    def start(recipe: Recipe): Running | Verdict =
+      val files: List[Text] = sources(recipe)
+      val javas: List[Text] = recipe.java.bind(Construction.files(root, _))
+      val key: Text = keyed(recipe, files, javas)
+      val found: Optional[Caching.Entry] = if fresh then Unset else Caching.lookup(key)
+      val unstarted: Running | Verdict = Verdict.Crashed(Unset)
+
+      def reused(entry: Caching.Entry): Running | Verdict =
+        place(recipe.step, entry)
+        if entry.sources == 0 then Verdict.Vacant else Verdict.Reused(entry)
+
+      if found.present then found.lay(unstarted)(reused(_))
+      else Caching.pending().lay(unstarted): pending =>
+       val directory: Text = t"$pending/classes"
+
+       path(directory).lay(unstarted): target =>
+        copy(recipe.resources, directory)
+
+        if files.nil && javas.nil then
+          seal(recipe, pending, key, 0, 0, 0L)
+          Verdict.Vacant
+        else
+          val jars: List[Text] = recipe.plugins.map(packaged(_))
+          val plugins: List[Text] = jars.map { jar => t"-Xplugin:$jar" }
+
+          val universal: List[Text] =
+            backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_))
+
+          val options: List[Text] =
+            universal + recipe.options + reporting + plugins + List(t"-sourceroot", root)
+
+          val entries: List[Text] = classpath(recipe)
+
+          // What the compiler was given, beside what it made, for whoever wonders.
+          Caching.ensure(kept(recipe.step))
+          path(t"${kept(recipe.step)}/options").let: file =>
+            val written: List[Text] =
+              options + List(t"-d", directory, t"-classpath", entries.join(t":"))
+
+            Filing.replace(file, written.join(t"", t"\n", t"\n"))
+
+          // The task holds the monitor it runs under, which outlives the build; it is vouched
+          // pure so that those running can be kept in a list. Each source is read in it, and
+          // is named by its path, which is how a diagnostic names it.
+          val advance: Advance = begun(recipe.step)
+
+          // Where the step is compiled: on another machine of the swarm, if one has its turn
+          // and room, and otherwise here. A plugin the compiler's own backend needs is one
+          // of its options, and travels as the others do.
+          val seat: Optional[Farm.Line] = Farm.seat(locals.get < width)
+          if seat.absent then locals.incrementAndGet()
+          val told: List[Text] = universal + recipe.options + reporting
+          val carried: List[Text] = told.filter(_.starts(t"-Xplugin:")).map(_.skip(9))
+
+          val job: Farm.Job =
+            Farm.Job
+              ( key, recipe.step.reference, realms.at(recipe.step).or(plan.universe), root,
+                told.filter(!_.starts(t"-Xplugin:")), carried + jars, entries, files, javas,
+                laid(recipe.resources), recipe.stack.or(Dotty.stack),
+                recipe.javaStack.or(Dotty.stack), pending )
+
+          val progress: Compiler.Progress -> Unit =
+            scala.caps.unsafe.unsafeAssumePure: (progress: Compiler.Progress) =>
+              advance.state.set(progress)
+              gauge()
+
+          val task: Task[Dotty.Run] =
+            scala.caps.unsafe.unsafeAssumePure:
+              async:
+                def read(files: List[Text]): Map[Text, Text] = Map.build: texts =>
+                  files.each: file =>
+                    texts(file) = path(file).let(Filing.text(_)).or(t"")
+
+                def both(): Dotty.Run =
+                  Dotty.both
+                    ( options, entries, read(files + javas), read(javas), !files.nil, target,
+                      directory, recipe.stack.or(Dotty.stack), recipe.javaStack.or(Dotty.stack) )
+                    ( progress )
+
+                val count: Int = (files + javas).count { _ => true }
+                val here: juca.AtomicBoolean = juca.AtomicBoolean(seat.absent)
+
+                // What was compiled is kept before the step is said to be done, so that
+                // whatever is compiled against it finds it where it is kept; and what was
+                // not is thrown away. A step which another machine was given, and did not
+                // compile or fail to, is compiled here as if it had never been given.
+                try
+                  seat.let(Farm.compile(_, job)(progress)) match
+                    case result: Farm.Result =>
+                      if result.run.result == Compiler.Result.Success
+                      then take(recipe, pending, key, count, result)
+                      else Caching.discard(pending)
+
+                      result.run
+
+                    case _ =>
+                      if !here.getAndSet(true) then locals.incrementAndGet()
+                      val run: Dotty.Run = both()
+
+                      if run.result == Compiler.Result.Success
+                      then seal(recipe, pending, key, count, run.notices.count { _ => true }, run.millis)
+                      else Caching.discard(pending)
+
+                      run
+
+                finally
+                  if here.get then locals.decrementAndGet()
+                  band.end(advance, now())
+                  gauge()
+
+          Running(recipe.step, task, (files + javas).count { _ => true }, pending)
+
+    def finish(running: Running): Verdict =
+      def crashed: Verdict =
+        Caching.discard(running.pending)
+        Verdict.Crashed(Unset)
+
+      safely(running.task.await()).lay[Verdict](crashed): run =>
+        run.result match
+          case Compiler.Result.Success =>
+            Verdict.Compiled(run.notices, running.sources, run.millis)
+
+          case Compiler.Result.Failure =>
+            Verdict.Failed(run.notices, run.millis)
+
+          case Compiler.Result.Crash(trace) =>
+            Verdict.Crashed(trace)
+
+    def seconds(millis: Long): Text =
+      val tenths: Long = millis/100
+      t"${tenths/10}.${tenths%10}s"
+
+    def notices(notices: List[Compiler.Notice]): Unit =
+      val diagnostics: List[Block] = rendered(notices.map(brief(_)), root)
+
+      if !diagnostics.nil then
+        journal.blocks(diagnostics)
+        journal.line(t"")
+
+    def report(step: Plan.Step, verdict: Verdict): Unit =
+      ended.incrementAndGet()
+      said(step, verdict)
+
+    def said(step: Plan.Step, verdict: Verdict): Unit = verdict match
+      case Verdict.Compiled(found, sources, millis) =>
+        val files: Text = if sources == 1 then t"1 file" else t"$sources files"
+        journal.line(t"  ✓ ${step.reference}: $files in ${seconds(millis)}")
+        notices(found)
+
+      case Verdict.Failed(found, millis) =>
+        journal.line(t"  ✗ ${step.reference}: failed in ${seconds(millis)}")
+        notices(found)
+
+      case Verdict.Crashed(trace) =>
+        journal.line(t"  ✗ ${step.reference}: the compiler crashed")
+        trace.let { trace => journal.blocks(List(Block.Trace.of(trace))) }
+
+      case Verdict.Vacant =>
+        journal.line(t"  · ${step.reference}: nothing to compile")
+
+      case Verdict.Reused(entry) =>
+        val files: Text = if entry.sources == 1 then t"1 file" else t"${entry.sources} files"
+
+        val noted: Text =
+          if entry.warnings == 0 then t""
+          else if entry.warnings == 1 then t"; its compiler had 1 thing to say of it"
+          else t"; its compiler had ${entry.warnings} things to say of it"
+
+        journal.line(t"  ✓ ${step.reference}: $files, as compiled before$noted")
+
+      case Verdict.Obstructed(reasons) =>
+        journal.line(t"  ✗ ${step.reference}: not built")
+        reasons.each { reason => journal.line(t"      $reason") }
+
+      case Verdict.Unreached(need) =>
+        journal.line(t"  - ${step.reference}: not built, since ${need.reference} was not")
+
+    // The steps in the plan's order, each started as soon as every step it needs is done and
+    // there is room for it, and the oldest of those running waited for whenever nothing can
+    // start. `verdicts` is every step whose end is known.
+    def proceed
+      ( waiting: List[Plan.Step], running: List[Running], verdicts: Map[Plan.Step, Verdict] )
+    :   Map[Plan.Step, Verdict] =
+
+      def settled(step: Plan.Step): Boolean =
+        plan.steps.successors(step).to[List].exists { need => !verdicts.defines(need) } == false
+
+      val abandoned: Boolean = board.let(_.aborted).or(false)
+
+      val ready: Optional[Plan.Step] =
+        if abandoned || (locals.get >= width && Farm.spare == 0) then Unset
+        else waiting.seek(settled(_))
+
+      gauge()
+
+      // Nothing can start: the oldest of those running is waited for, and when none is
+      // running, every step has its verdict.
+      def await(): Map[Plan.Step, Verdict] = running.absolve match
+        case Nil =>
+          verdicts
+
+        case oldest :: rest =>
+          val verdict: Verdict = finish(oldest)
+          report(oldest.step, verdict)
+          proceed(waiting, rest, verdicts + Map(oldest.step -> verdict))
+
+      def begin(step: Plan.Step): Map[Plan.Step, Verdict] =
+        val others: List[Plan.Step] = waiting.filter(_ != step)
+
+        val unmet: Optional[Plan.Step] =
+          plan.steps.successors(step).to[List].seek: need =>
+            !verdicts.at(need).let(_.done).or(false)
+
+        def attempt(): Running | Verdict =
+          recipes.at(step).lay[Running | Verdict](Verdict.Vacant): recipe =>
+            val reasons: List[Text] = obstacles(recipe)
+            if reasons.nil then start(recipe) else Verdict.Obstructed(reasons)
+
+        val begun: Running | Verdict =
+          if unmet.absent then attempt() else unmet.lay[Running | Verdict](Verdict.Vacant): need =>
+            Verdict.Unreached(need)
+
+        begun match
+          case verdict: Verdict =>
+            report(step, verdict)
+            proceed(others, running, verdicts + Map(step -> verdict))
+
+          case started: Running =>
+            proceed(others, running + List(started), verdicts)
+
+      if ready.absent then await() else ready.lay(verdicts)(begin(_))
+
+    // Each artifact of a module which was built is linked, one at a time: a linker has the
+    // whole machine to itself. What it says is shown, and whether it failed is counted.
+    val unlinked: juca.AtomicInteger = juca.AtomicInteger(0)
+
+    // The key of each artifact, by its name, for one which is made of another.
+    val keys: java.util.concurrent.ConcurrentHashMap[Text, Text] =
+      java.util.concurrent.ConcurrentHashMap()
+
+    def link(verdicts: Map[Plan.Step, Verdict]): Unit = products.each: (step, product) =>
+      val name: Text = t"${step.reference} ${product.path}"
+      val abandoned: Boolean = board.let(_.aborted).or(false)
+
+      // Where an artifact is, which is by the universe it is made from.
+      def place(step: Plan.Step, product: Model.Product): Text =
+        t"${kept(step)}/artifacts/${product.path}"
+
+      def wit(step: Plan.Step): Optional[Text] =
+        modules.at(step).let: (_, module) =>
+          module.source.seek(_.form == t"wit").let: source =>
+            val glob: Text = source.glob
+            t"$root/${if glob.ends(t"/**") then glob.skip(3, Rtl) else glob}"
+
+      if !verdicts.at(step).let(_.done).or(false) || abandoned then
+        unlinked.incrementAndGet()
+        journal.line(t"  - $name: not made, since ${step.reference} was not built")
+      else
+        linking.set(name)
+        gauge()
+
+        // An image is of a component, and is described by the WIT and the world of it.
+        val source: Optional[(Plan.Step, Model.Product)] = assembled(step, product)
+        val origin: Plan.Step = source.lay(step)(_(0))
+
+        val world: Optional[Text] =
+          source.lay(product)(_(1)).set.seek(_.key == Linking.world).let(_.value)
+
+        val native: (List[Text], List[Text]) =
+          if Linking.family(product.`type`) != Linking.executable then (List[Text](), List[Text]())
+          else libraries(step)
+
+        // An artifact is kept as a step is, by what it is made from: every byte of every
+        // step it is made of, since a linker is given bytes and not interfaces, with what
+        // the artifact is and is told, and whatever else its linker is given.
+        val entries: List[Text] = exports.at(step).or(Nil)
+
+        val key: Text =
+          Caching.key
+            ( List
+                ( t"artifact ${product.`type`} ${product.path}",
+                  t"linker ${Dotty.version} ${backend.lay(t"none")(_.version.or(t""))}",
+                  t"world ${world.or(t"")}" ) +
+                product.set.map { setting => t"set ${setting.key} ${setting.value}" } +
+                among(entries).map { part => t"step ${entry(part).lay(t"absent")(_.content)}" } +
+                (entries.filter(!made.defines(_)) + runtime).map { file => t"library ${Caching.digest(file)}" } +
+                bound.at(step).or(Nil).map { library => t"bound $library" } +
+                Linking.clients(product.`type`) +
+                native(0).map { directory => t"at $directory" } +
+                wit(origin).lay(List[Text]()) { wit => List(t"wit ${Caching.digest(wit)}") } +
+                android(step).lay(List[Text]()) { jar => List(t"platform ${Caching.digest(jar)}") } +
+                source.lay(List[Text]()) { (from, part) => List(t"of ${keys.getOrDefault(t"${from.reference} ${part.path}", t"").nn}") } )
+
+        keys.put(name, key)
+        val file: Text = place(step, product)
+        val had: Optional[Text] = if fresh || !native(1).nil then Unset else Caching.artifact(key)
+        val began: Long = now()
+
+        def linked(): Linking.Linked = Caching.pending().lay(Linking.Linked.Failed(Nil, 0L)): pending =>
+          val outcome: Linking.Linked =
+            Linking.link:
+              Linking.Job
+                ( kind      = product.`type`,
+                  classes   = out(step),
+                  classpath = distinct(resolved(entries).filter(_ != out(step)) + runtime),
+                  settings  = product.set,
+                  scratch   = t"${kept(step)}/link",
+                  file      = t"$pending/artifact/${product.path}",
+                  wit       = wit(origin),
+                  made      = source.let(place(_, _)),
+                  world     = world,
+                  platform  = android(step),
+                  keystore  = if Linking.family(product.`type`) != Linking.apk then Unset
+                              else Linking.keystore(t"$store/android"),
+                  libraries = native(0),
+                  lacking   = native(1) )
+
+          outcome match
+            case Linking.Linked.Done(_, bytes, millis, said) =>
+              val entry: Text = Caching.keep(pending, key, name, fresh).or(pending)
+
+              if Caching.deliver(entry, t"${kept(step)}/artifacts")
+              then Linking.Linked.Done(file, bytes, millis, said)
+              else Linking.Linked.Failed(List(t"it could not be written to $file"), millis)
+
+            case failed =>
+              Caching.discard(pending)
+              failed
+
+        // One which is kept is copied to where the build has its artifacts, and not linked.
+        val again: Boolean = had.lay(false)(Caching.deliver(_, t"${kept(step)}/artifacts"))
+
+        val result: Linking.Linked =
+          if again then Linking.Linked.Done(file, Caching.size(file), now() - began, List(t"as linked before"))
+          else linked()
+
+        linking.set(t"")
+
+        result match
+          case Linking.Linked.Done(file, bytes, millis, said) =>
+            journal.line(t"  ✓ $name: ${bytes/1024} KiB in ${seconds(millis)}, at $file")
+            said.each { message => journal.line(t"      $message") }
+
+          case Linking.Linked.Failed(said, millis) =>
+            unlinked.incrementAndGet()
+            journal.line(t"  ✗ $name: not made, in ${seconds(millis)}")
+            said.each { message => journal.line(t"      $message") }
+
+      ended.incrementAndGet()
+      gauge()
+
+    def carried(): Map[Plan.Step, Verdict] =
+      val verdicts: Map[Plan.Step, Verdict] = proceed(order, Nil, Map())
+      link(verdicts)
+      verdicts
+
+    val began: Long = now()
+    // The work is done once, however it is come by: behind the board, or without it if the
+    // terminal will not show one.
+    lazy val outcome: Map[Plan.Step, Verdict] =
+      if board.absent then carried() else
+        // The band's rows go by the clock, and not only when a step says something, so
+        // while there is a board its gauges are painted several times a second.
+        val ticking: juca.AtomicBoolean = juca.AtomicBoolean(true)
+
+        val tick: Runnable = () =>
+          while ticking.get do
+            try
+              Thread.sleep(100)
+              gauge()
+            catch case _: Exception => ()
+
+        val thread = Thread(tick, "fury-gauges")
+        thread.setDaemon(true)
+        thread.start()
+        try carried() finally ticking.set(false)
+
+    // The work holds the monitor the board's painter is also given, which the two do not
+    // contend for; it is vouched pure so that it can be handed to the board.
+    val work: () -> Map[Plan.Step, Verdict] =
+      scala.caps.unsafe.unsafeAssumePure(() => outcome)
+
+    val verdicts: Map[Plan.Step, Verdict] =
+      board.lay(outcome): (board: Board) =>
+        unsafely:
+          supervise:
+            recover:
+              case Terminal.Error() => work()
+
+            . protect(board.showBoard()(work()))
+
+    val steps: Int = order.count { _ => true }
+    val built: Int = order.count { step => verdicts.at(step).let(_.done).or(false) }
+    val links: Int = products.count { _ => true }
+
+    journal.replay()
+    Out.println(t"")
+    if board.let(_.aborted).or(false) then Out.println(t"fury: the build was abandoned")
+
+    val time: Text = seconds(now() - began)
+
+    val artifacts: Text =
+      if links == 0 then t"" else if links == 1 then t" and 1 artifact" else t" and $links artifacts"
+
+    if built < steps then
+      val target: Text = plan.label
+      Out.println(t"fury: $target was not built: $built of $steps steps were, in $time")
+      BuildFailed
+    else if unlinked.get > 0 then
+      val count: Int = unlinked.get
+      Out.println(t"fury: built ${plan.label}, and $count of its $links artifacts were not linked")
+      BuildFailed
+    else
+      val reused: Int =
+        order.count { step => verdicts.at(step).lay(false) { case Verdict.Reused(_) => true; case _ => false } }
+
+      val again: Text = if reused == 0 then t"" else t" ($reused as compiled before)"
+      Out.println(t"fury: built ${plan.label}: $steps steps$again$artifacts in $time, into $home")
+      Exit.Ok

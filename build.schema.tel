@@ -14,14 +14,18 @@ name build
 # Semantic rules that deliberately stay lints, not schema: subtractive keywords in a
 # root body; L107 minimality; one-tool-per-edge; option cases touching `include`;
 # one-cell-refined-from-one-direction; interface-invisible settings on integration
-# cases; a toolchain applied to a module it references.
+# cases; a toolchain used by a module it references.
 scalar ModuleRef
-  description  A project-local module name, or a <domain>/<name> index coordinate
+  description  A project-local module name, a <domain>/<name> index coordinate, or the https address of a file
   validate     module-ref
 
 scalar Selector
   description  A version prefix x[.y[.z]], or a tag-name where not version-shaped (§12.6)
   validate     selector
+
+scalar Realm
+  description  A universe, and the platform it is for where it is for one: nir, nir/linux, nir/linux/arm64
+  validate     realm
 
 scalar Glob
   description  A relative path glob
@@ -35,6 +39,10 @@ scalar Path
   description  A /-separated file path
   validate     path
 
+scalar Digest
+  description  The SHA-256 hash of a file, as 64 hexadecimal digits
+  validate     digest
+
 scalar Address
   description  A DNS name with an optional /-separated path prefix (lira Address)
   validate     address
@@ -44,16 +52,20 @@ scalar Kind
   validate     kind
 
 scalar ToolchainRef
-  description  A toolchain path, e.g. tools or tools/forked
+  description  The name of a toolchain, e.g. tools or checked
   validate     toolchain-ref
 
 scalar AppType
-  description  A registry application-type name: jvm-app, xek-bundle, native-exe/<triple>
+  description  A registry application-type name: jvm-app, xek, exe/<os>/<arch>
   validate     app-type
 
 scalar Entry
-  description  An extractable named entry: an artifact's name, or a container-format name for a §13.6 canonical derivative (jar)
+  description  An extractable entry: an artifact's path, or a container-format name for a §13.6 canonical derivative (jar)
   validate     entry
+
+scalar Parameter
+  description  A command's argument as it is written on the command line: --only
+  validate     parameter
 
 scalar Platform
   description  A value of a parameterized application-type family's parameter, e.g. linux/amd64 (builds.md §15.2)
@@ -67,11 +79,24 @@ record Setting
   field key Identifier
   field value String
 
+# What a tool is told with `set` or `unset`: the name of a flag alone, or the key of a
+# setting and a value for it. Which of the two a name is, the tool's descriptor says.
+record Assignment
+  description  A flag of a tool, or a setting of one and its value
+
+  field key Identifier
+  field value String optional
+
+# A constituent is named and selector-versioned like a tool; one built by this build is
+# given by its `module` instead, as a compiler plugin the project itself provides is. Its
+# settings are the constituent's own (a plugin's options), classified by its descriptor.
 record Component
   description  A separately-versioned constituent of an edge (builds.md §14.2)
 
   field name Identifier
   field selector Selector optional
+  field module ModuleRef optional
+  field set Setting optional repeatable
 
 # An edge is an invocation kind, named by its output form (scalac/sjsir). In the
 # build file it appears only to configure: components and per-edge settings; the
@@ -84,6 +109,14 @@ record Edge
 # A toolchain entry: built-in by name, or LIRA-distributed by module reference
 # (builds.md §11) — `tool <name> [<module> [<selector>]]`. The version is a
 # selector, not an exact pin (§9.1 gap 1); exact resolution lives in build.lock.
+#
+# Where a tool is declared again — in a toolchain which extends another, on a module, in a universe or a
+# case — the declaration is a delta over the one it inherits: flags, settings and edge
+# components add, and a setting replaces one of the same key where the key takes one value.
+# `set <flag>` turns a flag on and `set <key> <value>` gives a setting a value; `unset` is
+# the subtractive counterpart, as `omit` is of `source`: `unset <flag>` turns the flag off,
+# `unset <key>` takes away every value of the setting, and `unset <key> <value>` that one
+# value. Like every subtractive keyword, `unset` in a toolchain which extends none is a lint.
 record Tool
   description  One tool made usable by a toolchain
 
@@ -91,15 +124,26 @@ record Tool
   field module ModuleRef optional
   field selector Selector optional
   field version Selector optional
-  field flag Identifier optional repeatable
-  field set Setting optional repeatable
+  field set Assignment optional repeatable
   field edge Edge optional repeatable
+  field unset Assignment optional repeatable
 
-# Child toolchains are deltas: they shadow edges and inherit the rest (builds.md §11).
+# Some toolchains by name, on one line: those a toolchain extends, `extend prelude checked`,
+# or those a project or a module uses, `use test checked`.
+record Toolchains
+  description  Toolchains, each by its name
+
+  field toolchain ToolchainRef repeatable
+
+# Toolchains are a flat set, each with a name of its own. One which extends others is a delta
+# over them: it has what they have, and what it says itself stands over what they say. Where
+# two it extends disagree, and neither extends the other, the toolchain must say which it is
+# to be (a lint). To use several toolchains is to use one which extends them all and says
+# nothing itself.
 record Toolchain
   field name Identifier
+  field extend Toolchains optional
   field tool Tool optional repeatable
-  field toolchain Toolchain optional repeatable
 
 record Selection
   description  An option selection, `set <option> <case>`
@@ -107,11 +151,11 @@ record Selection
   field option Identifier
   field case Identifier
 
-# Artifact selection is by name only (fury.md §12): a module with several artifacts
-# and no selection is an error, not a build of all; there is no host-triple default.
+# Artifact selection is by path only (fury.md §12): a module with several artifacts
+# and no selection is an error, not a build of all; there is no default from the machine which builds.
 record Build
   field module ModuleRef
-  field artifact Identifier optional repeatable
+  field artifact Path optional repeatable
   field set Selection optional repeatable
 
 # Arguments reach a run as `$name` references to the command's declared `arg`s.
@@ -135,17 +179,19 @@ record Extract
 
 # A declared command argument (fury.md §12): occasion-class, entering no identity,
 # unless `option` names an axis — then supplying it is a selection with a CLI `set`'s
-# standing. Undeclared `key=value` arguments are errors; there is no passthrough tail.
+# standing. It is named as it is written on the command line, `--only`, and given there as
+# `--only <value>` or `--only=<value>`; a `run` line refers to its value as `$only`.
+# Undeclared arguments are errors; there is no passthrough tail.
 record Argument
-  description  One named argument, `arg <name> [<default>]`, optionally selecting an option axis
+  description  One named argument, `argument --<name> [<default>]`, optionally selecting an option axis
 
-  field name Identifier
+  field name Parameter
   field default String optional
   field option Identifier optional
 
 record Command
   field name Identifier
-  field arg Argument optional repeatable
+  field argument Argument optional repeatable
   field build Build optional repeatable
   field run Run optional repeatable
   field watch Watch optional repeatable
@@ -159,11 +205,21 @@ record Repository
   field scope String optional  # domain whose coordinates it sources
   field track String optional  # branch for development-mode resolution
 
+# What the code needs of where it runs is not a dependency (hosts.md §8), and is not written
+# as one: a `host` line names something the code runs on, as `<domain>/<name>` of its steward,
+# with the release of it which is meant where it has releases, and each `interface` beneath it one thing of that host which the code uses. What an
+# interface is depends on its host: a module of a Java platform, a library of the machine.
+# One which is released apart from its host says which release of it is meant.
 record Host
-  description  Target host contracts, `host [<domain>] <tag>` (hosts.md §3)
+  description  Target host contracts, `host <domain>/<name> [<release>]` (hosts.md §3)
 
-  field domain String optional
-  field tag Identifier
+  field name Address
+  field release Selector optional
+  field interface Interface optional repeatable
+
+record Interface
+  field name String
+  field release Selector optional
 
 # The predicate follows the discipline's convention: a colon-variant or a version
 # token (builds.md §12).
@@ -176,7 +232,7 @@ record Presumption
   field kind Kind
   field name String
   field predicate String optional
-  field schema Include optional
+  field schema Dependency optional
 
 # The context path is the consumer's declaration: where the assembled module's
 # (platform-matched) artifact lands in this module's input tree, full path
@@ -196,22 +252,34 @@ record Source
   field glob Glob
   field form Form optional
 
-record Include
+# What a module is compiled against from beyond itself, with the version or the tag which
+# selects it. It is the keyword which says what becomes of it: an `include` is part of the
+# module, and of whatever includes the module; a `require` is for the module's compiler
+# alone, as a macro's use of the compiler is, and whatever runs the code supplies it.
+#
+# Until a coordinate is resolved through an index, what is from beyond the build may be named
+# by its address instead (`include https://…/library.jar`): one file, fetched once and kept,
+# which says nothing of what it needs, so each file needed is named. Its `hash` is that of
+# what is at the address, and a build refuses a file which has another; an address with no
+# hash is a warning, and `fury edit hash` fetches each and writes its hash.
+record Dependency
   field module ModuleRef
   field selector Selector optional
+  field hash Digest optional
 
 # Egress settings under `set` are build-tool config only: closed artifacts are
 # identified by digest, so they never need a manifest home. Platforms instantiate
 # a parameterized application-type family, the parameter flowing backward through
 # the packaging chain (builds.md §15.2).
-# Every artifact is named (fury.md §12): the name is the whole selection mechanism,
-# unique per module (lint), and the entry `extract` takes.
+# An artifact is named by the path it is written to (fury.md §12), which is relative and may
+# have directories: the path is the whole selection mechanism, unique per module (lint), and
+# the entry `extract` takes. Where an application type is of more than one file, the others
+# are named from the path, as the registry says for that type, and are never written here.
 record Product
-  description  An egress to a registry application type, `artifact <name> <app-type> [<filename>]`
+  description  An egress to a registry application type, `artifact <path> <app-type>`
 
-  field name Identifier
+  field path Path
   field type AppType
-  field filename String optional
   field platform Platform optional repeatable
   field set Setting optional repeatable
 
@@ -229,12 +297,12 @@ record Case
   field ephemeral Flag optional
   field source Source optional repeatable
   field omit Glob optional repeatable
-  field include Include optional repeatable
+  field include Dependency optional repeatable
   field exclude ModuleRef optional repeatable
-  field require ModuleRef optional repeatable
+  field require Dependency optional repeatable
   field obviate ModuleRef optional repeatable
   field presume Presumption optional repeatable
-  field host Host optional
+  field host Host optional repeatable
   field tool Tool optional repeatable
   field integration Axis optional repeatable  # refinement of a declared axis
   field option Axis optional repeatable
@@ -248,45 +316,61 @@ record Axis
   field ephemeral Flag optional
   field case Case optional repeatable
 
+# A module is built for the universes it names, and no universe is the one the others are
+# measured against: what the module says itself is so in each of them, and what a `universe`
+# block says is so in that one alone, whether it adds (`source`, `include`, `require`) or
+# takes away (`omit`, `exclude`, `obviate`). A module which names no universe is built for
+# whichever it is asked for (`fury build --universe`), which is `jvm` where none is.
+#
+# A block may name several universes (`universe sjsir nir`), and is then what would be
+# written for each of them: a universe is still named by one block of a module, and no more.
+#
+# A universe may be for one platform, which is named after it as an executable's type names
+# one: `universe nir/linux`, `universe nir/linux/arm64`. What a block says is so for each
+# universe more specific than its own as well, so a build for `nir/linux/arm64` has what the
+# blocks of `nir`, `nir/linux` and `nir/linux/arm64` say, and one for `nir/darwin` only what
+# the first does. A module is built for a universe which one of its blocks is for.
 record Universe
-  description  A realm-section overlay (§9.3); the name is a universe realm
+  description  A realm-section overlay (§9.3); each name is a universe realm
 
-  field name Identifier
+  field name Realm repeatable
   field ephemeral Flag optional
   field source Source optional repeatable
   field omit Glob optional repeatable
-  field include Include optional repeatable
+  field include Dependency optional repeatable
   field exclude ModuleRef optional repeatable
-  field require ModuleRef optional repeatable
+  field require Dependency optional repeatable
   field obviate ModuleRef optional repeatable
   field presume Presumption optional repeatable
-  field host Host optional
+  field host Host optional repeatable
   field tool Tool optional repeatable
   field integration Axis optional repeatable
   field option Axis optional repeatable
 
 record Module
   field name Identifier
-  field apply ToolchainRef optional
+  field use Toolchains optional
   field source Source optional repeatable
-  field require ModuleRef optional repeatable
+  field require Dependency optional repeatable
   field presume Presumption optional repeatable
   field guarantee Presumption optional repeatable  # packaging modules: builds.md §15
-  field include Include optional repeatable
+  field include Dependency optional repeatable
   field assemble Assembly optional
   field artifact Product optional repeatable
   field generate Identifier optional repeatable  # codegen tools, verified against form-based resolution (fury.md §12)
   field integration Axis optional repeatable
   field option Axis optional repeatable
   field universe Universe optional repeatable
-  field host Host optional
+  field host Host optional repeatable
+  field description String optional
+  field tool Tool optional repeatable  # a delta over the tool of the toolchains it uses
 
 record Project
   field id Identifier
   field name String optional
   field description String optional
-  field apply ToolchainRef optional
-  field host Host optional
+  field use Toolchains optional
+  field host Host optional repeatable
   field module Module optional repeatable
 
 # The module reference compiles to a deploy record; `require` here names services

@@ -54,10 +54,17 @@ val Fury: Tool =
     ( t"fury",
       prose = t"Fury is the LIRA build tool: it reads a build file, plans a static DAG of steps " +
         t"and runs them through tools, memoized in the content-addressed store, on this " +
-        t"machine or across a swarm of them." )
+        t"machine or across a swarm of them.",
+      services = List(Farm.service) )
 
 object ui:
   val Check = Subcommand("check", "parse and validate the build file")
+  val Build = Subcommand("build", "build a module, and each module it needs")
+  val Edit = Subcommand("edit", "rewrite the build file, keeping what it says")
+  val Reduce = Subcommand("reduce", "delete each dependency a module has anyway")
+  val Hash = Subcommand("hash", "fetch each file named by its address, and write its hash")
+  val Cache = Subcommand("cache", "say what is kept of earlier builds, or clear it")
+  val Clear = Subcommand("clear", "delete everything which is kept of earlier builds")
 
 object Client uses parasite.threads, surveillance.Watcher:
   def run(): Unit =
@@ -66,9 +73,17 @@ object Client uses parasite.threads, surveillance.Watcher:
     given executive: exoskeleton.executives.CompletionsExecutive =
       scala.caps.unsafe.unsafeAssumePure(executives.completionsExecutive)
 
+    // Proscala 1.8.1 checks the block given to `standard` as an argument, though `standard` is
+    // inline and expands it in place: it holds the `Cli`, the `Resident` and the `Monitor`
+    // which `standard` is given too, and separation checking refuses that. It is vouched pure,
+    // since `standard` does no more with it than call it.
     cli:
-      Fury.standard:
-        dispatch()
+      val work: Configurator -> Execution =
+        scala.caps.unsafe.unsafeAssumePure: (configurator: Configurator) =>
+          given Configurator = configurator
+          dispatch()
+
+      Fury.standard(work(summon[Configurator]))
 
 // The dispatch is a method rather than the body of the `cli` block: that block runs on a
 // connection's task and may retain only what is durable, a rule the inline body's closures fail
@@ -83,5 +98,75 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
       ambient:
         Check.run(summon[WorkingDirectory].directory(), width)
 
+    // The suggestions are made here, and not in the command: they are asked for as a command
+    // line is completed, when no command runs.
+    case ui.Build() :: rest =>
+      val directory: Text = summon[Cli].workingDirectory.directory()
+      val words: List[Text] = rest.map { (argument: Argument) => argument() }
+      val asked: Building.Asked = Building.asked(words)
+
+      val targets: List[Text] =
+        asked.operands.filter { word => word != t"" && !word.starts(t"-") }
+
+      Building.suggest(rest, directory)
+
+      ambient:
+        Building.run
+          ( summon[WorkingDirectory].directory(), targets, asked.universe, width, asked.artifacts,
+            asked.fresh )
+
+    case ui.Cache() :: ui.Clear() :: _ =>
+      ambient:
+        val (entries, bytes) = Caching.measure()
+        Caching.clear()
+        Out.println(t"fury: cleared $entries entries, of ${bytes/(1024*1024)} MiB, from ${Caching.store}")
+        Exit.Ok
+
+    case ui.Cache() :: _ =>
+      ambient:
+        val (entries, bytes) = Caching.measure()
+        Out.println(t"fury: $entries entries, of ${bytes/(1024*1024)} MiB, are kept in ${Caching.store}")
+        Out.println(t"fury: `fury cache clear` deletes them")
+        Exit.Ok
+
+    case ui.Edit() :: ui.Reduce() :: _ =>
+      ambient:
+        Reduction.run(summon[WorkingDirectory].directory())
+
+    case ui.Edit() :: ui.Hash() :: _ =>
+      ambient:
+        Hashes.run(summon[WorkingDirectory].directory())
+
+    case ui.Edit() :: _ =>
+      ambient:
+        Out.println(t"Usage: fury edit <reduce|hash>")
+        Out.println(t"")
+        Out.println(t"  reduce  delete each dependency a module has anyway")
+        Out.println(t"  hash    fetch each file named by its address, and write its hash")
+        Tool.UsageError
+
+    // A command of the build file. Each is tried, so that each is offered as a command line
+    // is completed, when none is yet matched.
+    case head :: rest =>
+      val directory: Text = summon[Cli].workingDirectory.directory()
+      val commands: List[Model.Command] = Commanding.declared(directory)
+      val subcommands: List[Subcommand] = commands.map(Commanding.subcommand(_))
+
+      commands.seek { command => Commanding.subcommand(command).unapply(head) } match
+        case command: Model.Command =>
+          Commanding.suggest(command, rest)
+          val words: List[Text] = rest.map { (argument: Argument) => argument() }
+
+          ambient:
+            Commanding.run(summon[WorkingDirectory].directory(), command, words, width)
+
+        case _ =>
+          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Edit) + subcommands))
+
     case _ =>
-      ambient(Fury.usage(List(ui.Check)))
+      val directory: Text = summon[Cli].workingDirectory.directory()
+
+      val subcommands: List[Subcommand] =
+        Commanding.declared(directory).map(Commanding.subcommand(_))
+
+      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Edit) + subcommands))
