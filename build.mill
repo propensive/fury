@@ -141,6 +141,9 @@ object settings:
     mvn"dev.propensive:anthology-nir:$soundness",            // the Scala Native linker
     mvn"dev.propensive:anthology-dex:$soundness",            // Android's dexer
     mvn"dev.propensive:anthology-apk:$soundness",            // Android packages
+    // R8 as of the Kotlin it must read: the release anthology-dex names, 8.13.19, cannot read
+    // the metadata of Kotlin 2.4's classes, and says so with a stack trace for each one
+    mvn"com.android.tools:r8:9.6.3",
     mvn"dev.propensive:anthology-oci:$soundness",            // WebAssembly as an OCI artifact
     mvn"dev.propensive:aviation-core:$soundness",            // instants and durations
     mvn"dev.propensive:degustation-core:$soundness",         // a step's interface, from its
