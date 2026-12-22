@@ -304,7 +304,9 @@ object Construction:
 
     // What a step puts on the classpath of one which includes it: its own output, what its
     // includes put there, and what it takes from beyond the build and does not keep to itself.
-    val exports: Map[Plan.Step, List[Text]] = Map.build: exports =>
+    // It is worked out when it is first asked for, which is after the files from beyond the
+    // build were fetched: one which is not yet kept would otherwise be on no classpath.
+    lazy val exports: Map[Plan.Step, List[Text]] = Map.build: exports =>
       order.each: step =>
         recipes.at(step).let: recipe =>
           val taken: List[Text] =
