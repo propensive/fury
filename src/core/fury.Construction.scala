@@ -192,6 +192,16 @@ object Construction:
           notice.copy(span = Span.line(line, span.startColumn.or(Prim), 1))
     . or(notice)
 
+  // What each module a build was of made, for each universe it was built for, by the module's
+  // reference and that universe: a section of the module's LIRA file, which is assembled from
+  // them all when every universe has been built.
+  type Ledger = java.util.concurrent.ConcurrentHashMap[Text, Liras.Part]
+
+  def store(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
+
+  // Where what is built of the build file in a directory is kept.
+  def home(root: Text)(using Environment): Text = t"$store/${Digests.of(root)}"
+
   def run
     ( build:   Model.Build,
       plan:    Plan.Planned,
@@ -199,14 +209,15 @@ object Construction:
       columns: Int,
       chosen:  Map[Text, List[Text]] = Map(),
       asked:   Optional[Text]        = Unset,
-      fresh:   Boolean               = false )
+      fresh:   Boolean               = false,
+      ledger:  Optional[Ledger]      = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | BuildFailed.type =
 
     val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe)
     val order: List[Plan.Step] = plan.steps.linearized
-    val store: Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
-    val home: Text = t"$store/${Digests.of(root)}"
+    val store: Text = this.store
+    val home: Text = this.home(root)
     val backend: Optional[Backend] = Backend.of(plan.universe)
 
     // The universe a step is built for: the plan's, as the step and those it is compiled
@@ -1090,5 +1101,22 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         order.count { step => verdicts.at(step).lay(false) { case Verdict.Reused(_) => true; case _ => false } }
 
       val again: Text = if reused == 0 then t"" else t" ($reused as compiled before)"
+
+      // What a file of the modules built is made from: each as it is in the cache, with the
+      // atoms its file there has, once that is written; and where it has none, the atoms are
+      // to be made again, so that what stops them is said.
+      ledger.let: ledger =>
+        Caching.settled()
+
+        plan.targets.each: step =>
+          entry(step).let: entry =>
+            val atoms: Liras.Atoms =
+              Caching.atomization(entry.key).lay[Liras.Atoms]
+                ( recipes.at(step).lay[Liras.Atoms](Liras.Atoms.Opaque): recipe =>
+                    Liras.Atoms.Sought(classpath(recipe)) )
+                ( Liras.Atoms.Filed(_) )
+
+            ledger.put(t"${step.reference} ${plan.universe}", Liras.Part(plan.universe, entry.classes, atoms))
+
       Out.println(t"fury: built ${plan.label}: $steps steps$again$artifacts in $time, into $home")
       Exit.Ok

@@ -463,6 +463,10 @@ object Caching:
     discard(t"$worked/$key")
 
   // Whether an entry's file has been written.
+  // The atoms an entry's file has, where it has a file, and that has any.
+  def atomization(key: Text)(using Environment): Optional[_root_.lira.Atomization] =
+    if filed(key) then Liras.atoms(t"$store/$key/$filed") else Unset
+
   def filed(key: Text)(using Environment): Boolean =
     path(t"$store/$key/$filed").let(Filing.exists(_)).or(false)
 

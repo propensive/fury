@@ -56,6 +56,7 @@ object Liras:
   // What is known of a section's atoms when its file is assembled.
   enum Atoms:
     case Known(atoms: List[ScalaAtom])
+    case Filed(atomization: Atomization)
     case Sought(classpath: List[Text])
     case Opaque
 
@@ -65,6 +66,12 @@ object Liras:
   enum Made:
     case File(data: Data, opaque: Boolean)
     case Refused(reason: Text)
+
+  // The directories of what a step made which hold registries, of services and of givens: one
+  // line for each thing of a kind which the step has. What is registered may differ from one
+  // universe to another, where the sources do, and so these are no part of the one interface
+  // every section of a file has; LIRA calls them scanned.
+  val registries: List[Text] = List(t"META-INF/givens", t"META-INF/services")
 
   // The realm of a universe is its form: a universe for one platform is of the same form.
   def realm(universe: Text): Text = universe.cut(t"/").head
@@ -120,7 +127,7 @@ object Liras:
 
   // The `tasty/2` discipline, answering with atoms which were made before for what each realm
   // holds, and making them itself for a realm it was given none for.
-  private class Held(known: Map[Text, List[ScalaAtom]]) extends Discipline:
+  private class Held(known: Map[Text, Atoms]) extends Discipline:
     def id: Text = TastyDiscipline.id
     def claims(path: TreePath, data: Data): Boolean = TastyDiscipline.claims(path, data)
     def domain: Discipline.Domain = TastyDiscipline.domain
@@ -130,7 +137,10 @@ object Liras:
     def atomize(content: List[(TreePath, Data)], context: Discipline.Context)
     :   Atomization raises Discipline.Error =
 
-      known.at(context.realm).lay(TastyDiscipline.atomize(content, context))(atomization(_))
+      known.at(context.realm) match
+        case Atoms.Known(atoms)       => atomization(atoms)
+        case Atoms.Filed(atomization) => atomization
+        case _                        => TastyDiscipline.atomize(content, context)
 
   // A file of the sections given, the first of which is its root. Where the atoms of a section
   // cannot be made, the file is made again with none, if `lenient`; and otherwise it is
@@ -139,11 +149,8 @@ object Liras:
     val sections: List[LiraAssembler.SectionInput] =
       parts.map { part => LiraAssembler.SectionInput(realm(part.universe), content(part.classes)) }
 
-    val known: Map[Text, List[ScalaAtom]] = Map.build: known =>
-      parts.each: part =>
-        part.atoms match
-          case Atoms.Known(atoms) => known(realm(part.universe)) = atoms
-          case _                  => ()
+    val known: Map[Text, Atoms] = Map.build: known =>
+      parts.each { part => known(realm(part.universe)) = part.atoms }
 
     val around: Map[Text, List[Text]] = Map.build: around =>
       parts.each: part =>
@@ -159,6 +166,7 @@ object Liras:
         unsafely:
           LiraAssembler.assemble
             ( name(module), sections, registry, toolchain = tools,
+              resource  = registries.map { path => Lira.Manifest.Resource(Lira.Manifest.ResourceMode.Scan, TreePath(path)) },
               classpath = section => around.at(section.realm).or(Nil) )
       catch
         case error: Discipline.Error                 => error.message.text
@@ -174,6 +182,13 @@ object Liras:
       case data: Data   => Made.File(data, false)
       case reason: Text => if lenient then plain else Made.Refused(reason)
       case _            => Made.Refused(t"nothing was made")
+
+  // The atoms a file has of the `tasty/2` discipline, which are those of each of its sections.
+  def atoms(file: Text): Optional[Atomization] =
+    try
+      val data: Data = Array.unsafeFrozen(jnf.Files.readAllBytes(native(file)).nn)
+      unsafely(Verification.install(Lira.read(data)).atomizations.seek(_.discipline == TastyDiscipline.id))
+    catch case _: (Exception | StackOverflowError) => Unset
 
   // What a file's section for a universe holds, written beneath a directory.
   def unpack(file: Text, universe: Text, directory: Text): Boolean =
