@@ -1381,15 +1381,28 @@ project plays
           val token: Text = Peer.token.or(t"")
           val listener = Farm.listener(identity, token)
           val serving = async(listener.serve(port))
-          snooze(0.5*Second)
           val machine = Machine(t"loopback", List(t"127.0.0.1"), port, identity.fingerprint, token, Nil)
-          val calling = async(Farm.call(machine))
+          val linked = java.util.concurrent.atomic.AtomicBoolean(false)
+
+          // The listener may not yet be taking calls, on a machine which is slow to start
+          // it, and a call which is refused is not made again by itself: it is made until
+          // one becomes a link.
+          def dial(tries: Int): Unit =
+            Farm.call(machine)
+
+            if tries > 0 && !linked.get then
+              snooze(0.2*Second)
+              dial(tries - 1)
+
+          val calling = async(dial(150))
 
           def seated(tries: Int): Optional[Farm.Line] =
-            Farm.seat(false).or:
-              if tries == 0 then Unset else
-                snooze(0.1*Second)
-                seated(tries - 1)
+            Farm.seat(false).lay
+              ( if tries == 0 then Unset else
+                  snooze(0.1*Second)
+                  seated(tries - 1) ): line =>
+              linked.set(true)
+              line
 
           val unique: Text = java.util.UUID.randomUUID.toString.tt.keep(8)
           val root: Text = Caching.pending().or(t"/tmp/fury-handoff-$unique")
@@ -1404,7 +1417,7 @@ project plays
                 List((t"$root/res/skull.txt", t"skull.txt")), Dotty.stack, Dotty.stack, pending )
 
           def once(file: Text): (Optional[Farm.Result], Boolean, Text) =
-            seated(50).lay((Unset, false, t"")): line =>
+            seated(300).lay((Unset, false, t"")): line =>
               Caching.pending().lay((Unset, false, t"")): pending =>
                 val result = Farm.compile(line, job(file, pending))(_ => ())
                 val made = java.nio.file.Files.exists(java.nio.file.Paths.get(t"$pending/classes/elsinore$unique/Hamlet.class".s))
@@ -1418,7 +1431,7 @@ project plays
           val (bad, _, _) = once(t"yorick.scala")
 
           // A link which is lost gives the step back, to be compiled where it was asked for.
-          val lost: Boolean = seated(50).lay(false): line =>
+          val lost: Boolean = seated(300).lay(false): line =>
             line.close()
 
             Caching.pending().lay(false): pending =>
