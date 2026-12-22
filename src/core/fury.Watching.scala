@@ -54,8 +54,21 @@ object Watching:
   // A step with no sources has nothing to compile, and is a sliver beside those which have.
   private val least: Double = 0.2
 
+  private val hollow: Double = 0.12
+
+  // The chart is gold at its centre, where the steps which need nothing are, and passes
+  // through orange to crimson at its rim, where the steps which need the most are; and a
+  // little lighter at the top than at the bottom, so that a band is not one flat colour.
   given style: Chart.Standard =
-    Chart.Standard(width = 600.0, height = 600.0, hole = 0.12, sectorGap = 1.0, bandGap = 1.5)
+    new Chart.Standard(width = 600.0, height = 600.0, hole = hollow, sectorGap = 1.0, bandGap = 1.5):
+      override def shade(x: Double, y: Double, base: Color in Srgb): Color in Srgb =
+        val reach: Double = java.lang.Math.sqrt(x*x + y*y)
+        val along: Double = ((reach - hollow)/(1.0 - hollow)).max(0.0).min(1.0)
+        val light: Double = 1.0 + 0.08*y
+        def blend(gold: Double, crimson: Double): Double =
+          ((gold + (crimson - gold)*along)*light).max(0.0).min(1.0)
+
+        Srgb(blend(1.0, 0.76), blend(0.80, 0.05), blend(0.12, 0.20))
 
   type Drawn = Chart[Dag[Node], Annulus, Annulus.Fit[Node], Annulus.Style]
 
