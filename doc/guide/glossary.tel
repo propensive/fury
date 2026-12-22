@@ -1,0 +1,122 @@
+tel 1.0
+
+# The terms the guide names in brackets: each with a definition shown when the term is pointed
+# at, and a link to where it is explained in full.
+
+define  build file
+  link  /doc/guide/build-file.md
+  definition
+      The file `build.tel` at the root of a project, a TEL document which declares what is
+      built: its projects, their modules, and the toolchains they are built with.
+
+define project
+  link  /doc/guide/build-file.md#projects-and-modules
+  definition
+      A named group of modules in a build file, which share a description, toolchains and
+      hosts unless a module says otherwise.
+
+define module
+  link  /doc/guide/build-file.md#projects-and-modules
+  definition
+      The unit a build file declares and Fury builds: some sources, what they are compiled
+      against, and what is made of them. It is named `<project>/<module>`.
+
+define step
+  link  /doc/guide/start.md#the-plan
+  definition
+      One module built for one universe. A build is a graph of steps, each compiled once
+      those it needs are done.
+
+define plan
+  link  /doc/guide/start.md#the-plan
+  definition
+      The steps of a build and what each needs of the others, worked out from the build file
+      before anything is compiled.
+
+define include
+  link  /doc/guide/build-file.md#what-a-module-is-compiled-against
+  definition
+      A dependency which is part of a module: whatever includes the module is compiled
+      against it too.
+
+define require
+  link  /doc/guide/build-file.md#what-a-module-is-compiled-against
+  definition
+      A dependency which is for a module's compiler alone, as the library of a macro is. It
+      is not passed on to what includes the module.
+
+define toolchain
+  link  /doc/guide/toolchains.md
+  definition
+      A named set of tools and how each is told to work: a compiler's flags, settings and
+      plugins. A project or module says which toolchains it is built with.
+
+define universe
+  link  /doc/guide/universes.md
+  definition
+      The form of what a compiler makes: `jvm` for JVM classes, `sjsir` for Scala.js and
+      `nir` for Scala Native. A module is built once for each universe it is wanted in.
+
+define platform
+  link  /doc/guide/universes.md#platforms
+  definition
+      An operating system and a processor, such as `linux/arm64`, which a universe may be
+      narrowed to and an executable is linked for.
+
+define host
+  link  /doc/guide/universes.md#hosts-and-interfaces
+  definition
+      Something the code runs on and uses without building it: a Java platform, Android, or
+      the libraries of the machine.
+
+define interface
+  link  /doc/guide/cache.md#keys-and-interfaces
+  definition
+      What a step shows to the steps compiled against it: its signatures and the bodies of
+      its inline definitions, and nothing of how it does what it does.
+
+define artifact
+  link  /doc/guide/artifacts.md
+  definition
+      A file made from a module once it is built, such as a script, an executable or a jar,
+      of a type the build file names.
+
+define command
+  link  /doc/guide/commands.md
+  definition
+      A subcommand of `fury` which a build file declares, naming the modules it builds and
+      runs.
+
+define key
+  link  /doc/guide/cache.md#keys-and-interfaces
+  definition
+      A digest of everything a step's compiler was given. What a step made is kept under its
+      key, and a step whose key is already kept is not compiled again.
+
+define cache
+  link  /doc/guide/cache.md
+  definition
+      Where Fury keeps what each step made, by its key, for every project on the machine.
+
+define swarm
+  link  /doc/guide/swarm.md
+  definition
+      Machines running Fury which are linked, and compile steps for each other.
+
+define signature
+  link  /doc/guide/build-file.md#the-first-line
+  definition
+      A short text which identifies one version of the schema a build file is written
+      against, written on the file's first line.
+
+define TEL
+  link  https://github.com/propensive/tel
+  definition
+      The text format a build file is written in: a keyword and its values on each line,
+      with what belongs to a line indented beneath it.
+
+define LIRA
+  link  https://github.com/propensive/lira
+  definition
+      The file format Fury keeps what it builds in: every file a module made, for each
+      universe, with a description of its interface.
