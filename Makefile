@@ -34,7 +34,7 @@ fury.jar: assembly
 # Package the repackaged JAR as a native executable for this machine with the pinned `xek` builder
 # (fetched into dist/xek and verified against etc/xek.tsv), requiring Java 25 as releases do.
 fury: fury.jar xek-fetch
-	dist/xek build --java-min 25 --java 25 fury.jar fury
+	dist/xek build --java-min 25 --java 25 --java-option --add-modules=jdk.incubator.vector fury.jar fury
 
 # Fetch the pinned `xek` builder into dist/xek.
 xek-fetch:
