@@ -55,6 +55,7 @@ val Fury: Tool =
       prose = t"Fury is the LIRA build tool: it reads a build file, plans a static DAG of steps " +
         t"and runs them through tools, memoized in the content-addressed store, on this " +
         t"machine or across a swarm of them.",
+      web      = Watching.web,
       services = List(Farm.service) )
 
 object ui:

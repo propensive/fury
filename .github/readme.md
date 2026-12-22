@@ -611,6 +611,26 @@ in turn, four to a machine at most; how they are shared out is not yet clever.
 - The two machines' Furies must be the same build, and a step is only taken by a machine with
   the same compiler.
 
+### Watching a build
+
+`fury serve` serves a web front-end from the daemon, at `/fury/` on the machine's Pyrocosm
+hub, which is `http://localhost:8090/fury/` unless the hub is elsewhere; `fury serve stop`
+stops it, and a `serve` line in `~/.config/fury/config.tel` serves it whenever the daemon runs.
+
+Each build the daemon carries out is listed as it starts, the newest first, and the newest is
+shown until another is chosen. A build is shown as an annulus of its steps: a band for each
+rank of them, with the steps which need nothing at the centre and the module which was asked
+for at the rim, so that every step is outside all it needs. A step is a sector of its band, as
+wide as it has sources beside the others of its rank, and is filled clockwise as far as its
+compiler has got; one which was compiled before is full from the start. Beside the chart are
+the steps being compiled, those which failed, and those which were not attempted since a step
+they need was not built, and a build which is running has a gauge at the head of the page.
+
+The chart is drawn once. From then on only a band in which a step has moved is sent to the
+page, over the socket every Pyrocosm front-end keeps open, a few times a second at most.
+The builds are the daemon's memory of them and no more: the latest fifty, until it stops.
+What a compiler said of a step is not shown here yet, and nor is an artifact being linked.
+
 ## What is kept
 
 Each step's output is kept in a directory of its own, under `fury/store` in the user's cache,

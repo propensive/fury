@@ -1345,6 +1345,69 @@ project plays
 
       . assert(_ == List(t"↯/s.118.1/t.3.10/f.33.13.13"))
 
+    suite(m"Watching a build"):
+      // Elsinore needs Hamlet and Ophelia, each of which needs Yorick.
+      def elsinore(): Builds.Watch =
+        val needs: Map[Text, Set[Text]] =
+          Map
+            ( t"elsinore" -> Set(t"hamlet", t"ophelia"), t"hamlet" -> Set(t"yorick"),
+              t"ophelia" -> Set(t"yorick"), t"yorick" -> Set[Text]() )
+
+        val steps: Dag[Text] =
+          unsafely(Dag(Set(t"elsinore", t"hamlet", t"ophelia", t"yorick")) { step => needs.at(step).or(Set()) })
+
+        Builds.open
+          ( t"elsinore", steps,
+            Map(t"elsinore" -> 1.0, t"hamlet" -> 4.0, t"ophelia" -> 2.0, t"yorick" -> 1.0) )
+
+      test(m"a build is kept, the newest first, and says how far each step has got"):
+        val watch = elsinore()
+        val before: Long = watch.revision
+        watch.end(t"yorick", Builds.Standing.Done)
+        watch.advance(t"hamlet", 0.5)
+
+        ( Builds.all.head.let(_.id) == watch.id, watch.revision > before, watch.completion(t"yorick"),
+          watch.completion(t"hamlet"), watch.standing(Builds.Standing.Compiling), watch.ended,
+          (watch.fraction*8.0 + 0.5).toInt, watch.running )
+
+      . assert(_ == (true, true, 1.0, 0.5, List(t"hamlet"), 1, 3, true))
+
+      test(m"a build ends once, and a step which failed is not done"):
+        val watch = elsinore()
+        watch.end(t"yorick", Builds.Standing.Failed)
+        watch.end(t"hamlet", Builds.Standing.Skipped)
+        watch.close(Builds.failed)
+        watch.close(Builds.built)
+
+        ( watch.outcome, watch.running, watch.completion(t"yorick"),
+          watch.standing(Builds.Standing.Failed), watch.standing(Builds.Standing.Skipped) )
+
+      . assert(_ == (Builds.failed, false, 0.0, List(t"yorick"), List(t"hamlet")))
+
+      test(m"the chart has a band for each rank, and only the band which moved is sent"):
+        val watch = elsinore()
+        val charted = new Watching.Charted(watch)
+        val first: Text = charted.figure.svg
+        watch.advance(t"hamlet", 0.5)
+        charted.refresh()
+
+        val sent: Text = charted.figure.revision().lay(t"nothing"):
+          case pyrocosm.Figure.Revision.Replace(part, _) => t"replace $part"
+          case pyrocosm.Figure.Revision.Redraw(_)        => t"redraw"
+
+        ( first.contains(t"""id="rank-0""""), first.contains(t"""id="rank-2""""),
+          first.contains(t"""id="rank-3""""), sent, charted.figure.svg != first )
+
+      . assert(_ == (true, true, false, t"replace rank-1", true))
+
+      test(m"a chart which has not moved sends nothing"):
+        val watch = elsinore()
+        val charted = new Watching.Charted(watch)
+        charted.refresh()
+        charted.figure.revision().absent
+
+      . assert(_ == true)
+
     suite(m"Handing a step to another machine"):
       test(m"files as one are the same bytes in any order, and come apart as they were"):
         import environments.javaBaseEnvironment

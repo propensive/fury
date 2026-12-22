@@ -593,6 +593,24 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       kept
 
     // Each file of a step's resources, and where it is to be among the classes (`copy`).
+    // The build as whatever watches the daemon's builds sees it: its steps, each with the
+    // number of its sources for its weight, since that is all that is known of how long it
+    // will take before it has been compiled.
+    val watch: Builds.Watch =
+      val weights: Map[Text, Double] = Map.build: weights =>
+        order.each: step =>
+          weights(step.reference) =
+            recipes.at(step).lay(0.0) { recipe => sources(recipe).count { _ => true }.toDouble }
+
+      val needs: Text => Set[Text] = reference =>
+        order.filter(_.reference == reference).bind(plan.steps.successors(_).to[List]).map(_.reference).to[Set]
+
+      val steps: Dag[Text] =
+        // The plan's steps are a graph without a cycle already, so these are too.
+        unsafely(Dag(order.map(_.reference).to[Set])(needs))
+
+      Builds.open(plan.label, steps, weights)
+
     def laid(globs: List[Text]): List[(Text, Text)] =
       globs.bind: glob =>
         val base: Text = if glob.ends(t"/**") then t"$root/${glob.skip(3, Rtl)}" else root
@@ -662,6 +680,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           val progress: Compiler.Progress -> Unit =
             scala.caps.unsafe.unsafeAssumePure: (progress: Compiler.Progress) =>
               advance.state.set(progress)
+              watch.advance(recipe.step.reference, progress.complete)
               gauge()
 
           val task: Task[Dotty.Run] =
@@ -739,6 +758,13 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     def report(step: Plan.Step, verdict: Verdict): Unit =
       ended.incrementAndGet()
+
+      watch.end
+        ( step.reference,
+          verdict match
+            case Verdict.Unreached(_) => Builds.Standing.Skipped
+            case verdict              => if verdict.done then Builds.Standing.Done else Builds.Standing.Failed )
+
       said(step, verdict)
 
     def said(step: Plan.Step, verdict: Verdict): Unit = verdict match
@@ -991,6 +1017,11 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     val steps: Int = order.count { _ => true }
     val built: Int = order.count { step => verdicts.at(step).let(_.done).or(false) }
+
+    watch.close:
+      if board.let(_.aborted).or(false) then Builds.abandoned
+      else if built < steps || unlinked.get > 0 then Builds.failed
+      else Builds.built
     val links: Int = products.count { _ => true }
 
     journal.replay()
