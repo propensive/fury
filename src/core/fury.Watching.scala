@@ -62,8 +62,12 @@ object Watching:
   // The chart is gold at its top left and passes through orange to crimson at its bottom
   // right, whichever band a sector is in. Its grout is white, whatever page it is on: what
   // is behind the sectors is not a sheet of the palette's ground but a white ring which they
-  // cover, but for the grout.
-  given style: Chart.Standard =
+  // cover, but for the grout. A sector for which `active` holds, which are numbered in the
+  // order they are drawn in, is filled in the blue of a gauge in a terminal instead: it is a
+  // step which is being compiled.
+  private val gauge: Color in Srgb = Srgb(0.149, 0.545, 0.824)
+
+  def styled(active: Int -> Boolean): Chart.Standard =
     new Chart.Standard
       ( width = 600.0, height = 600.0, hole = hollow, sectorGap = grout, bandGap = grout ):
 
@@ -73,6 +77,11 @@ object Watching:
         val along: Double = (0.5 + (x - y)/(2.0*java.lang.Math.sqrt(2.0))).max(0.0).min(1.0)
         def blend(gold: Double, crimson: Double): Double = gold + (crimson - gold)*along
         Srgb(blend(1.0, 0.76), blend(0.80, 0.05), blend(0.12, 0.20))
+
+      override def sector(ops: List[Stroke], color: Color in Srgb, rank: Int, index: Int)
+      :   List[Svg.Figure] =
+
+        super.sector(ops, if active(index) then gauge else color, rank, index)
 
       // The ring is drawn as one stroke about the middle of the bands, a little narrower than
       // they are together, so that none of it shows within the hole or beyond the rim.
@@ -132,7 +141,14 @@ object Watching:
   final class Charted(watch: Builds.Watch):
     private given Node is Progressive = node => watch.completion(node.name)
 
+    // The steps in the order their sectors are drawn in, which is how a style knows them.
+    private val order: java.util.ArrayList[Text] = java.util.ArrayList()
+
+    private given style: Chart.Standard = styled: index =>
+      index < order.size && watch.standing(order.get(index).nn) == Builds.Standing.Compiling
+
     private val chart: Drawn = graph(watch).chart(Annulus())
+    chart.fit.bands.each { band => band.sectors.each { sector => order.add(sector.node.name) } }
 
     private val sent: java.util.HashMap[Text, Text] = java.util.HashMap()
 
