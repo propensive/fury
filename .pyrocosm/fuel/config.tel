@@ -1,0 +1,9 @@
+tel 1.0
+
+# The documentation Fuel compiles (`fuel compile`) and serves (`fuel serve`): the guide to
+# writing a build file and building it, in doc/guide, with its glossary.
+section guide doc/guide en
+  metadata section.tel
+  glossary glossary.tel
+
+output dist/doc

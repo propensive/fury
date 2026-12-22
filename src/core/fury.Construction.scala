@@ -1202,5 +1202,6 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
             ledger.paths.put(t"${step.reference} ${plan.universe}", before)
 
-      Out.println(t"fury: built ${plan.label}: $steps steps$again$artifacts in $time, into $home")
+      val count: Text = if steps == 1 then t"1 step" else t"$steps steps"
+      Out.println(t"fury: built ${plan.label}: $count$again$artifacts in $time, into $home")
       Exit.Ok
