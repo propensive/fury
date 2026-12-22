@@ -569,15 +569,19 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     :   Caching.Entry =
 
       val classes: Text = t"$pending/classes"
-      val interface: Text = Caching.interface(classes, classpath(recipe), !recipe.java.nil)(0)
+      val found = Caching.inspect(classes, classpath(recipe), !recipe.java.nil)
 
       val made: Caching.Entry =
         Caching.Entry
-          ( key, pending, interface, Caching.content(classes), Caching.macros(classes), sources,
+          ( key, pending, found(0), Caching.content(classes), Caching.macros(classes), sources,
             warnings, millis )
 
+      // The atoms the interface was made from are the file's, which are not made again.
+      val atoms: Liras.Atoms = found(2).lay(Liras.Atoms.Opaque)(Liras.Atoms.Known(_))
       val universe: Text = realms.at(recipe.step).or(plan.universe)
-      val kept: Caching.Entry = Caching.commit(pending, made, recipe.step.reference, universe, fresh)
+
+      val kept: Caching.Entry =
+        Caching.commit(pending, made, recipe.step.reference, universe, fresh, atoms)
       place(recipe.step, kept)
       kept
 
@@ -590,8 +594,14 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           ( key, pending, result.interface, result.content, result.macros, sources,
             result.run.notices.count { _ => true }, result.run.millis )
 
+      // Its atoms were made where it was compiled, and are made here again for its file, by
+      // the thread which writes it.
       val universe: Text = realms.at(recipe.step).or(plan.universe)
-      val kept: Caching.Entry = Caching.commit(pending, made, recipe.step.reference, universe, fresh)
+      val atoms: Liras.Atoms = if recipe.java.nil then Liras.Atoms.Sought(classpath(recipe)) else Liras.Atoms.Opaque
+
+      val kept: Caching.Entry =
+        Caching.commit(pending, made, recipe.step.reference, universe, fresh, atoms)
+
       place(recipe.step, kept)
       kept
 
@@ -652,6 +662,13 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
       def reused(entry: Caching.Entry): Running | Verdict =
         place(recipe.step, entry)
+
+        // What a build made and did not live to file is filed by the build which finds it.
+        if entry.unfiled then
+          val universe: Text = realms.at(recipe.step).or(plan.universe)
+          val atoms: Liras.Atoms = if recipe.java.nil then Liras.Atoms.Sought(classpath(recipe)) else Liras.Atoms.Opaque
+          Caching.file(entry, recipe.step.reference, universe, atoms)
+
         if entry.sources == 0 then Verdict.Vacant else Verdict.Reused(entry)
 
       if found.present then found.lay(unstarted)(reused(_))

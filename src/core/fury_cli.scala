@@ -118,15 +118,28 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
 
     case ui.Cache() :: ui.Clear() :: _ =>
       ambient:
-        val (entries, bytes) = Caching.measure()
+        val found = Caching.measure()
         Caching.clear()
-        Out.println(t"fury: cleared $entries entries, of ${bytes/(1024*1024)} MiB, from ${Caching.store}")
+        val bytes: Long = found.filed + found.unpacked
+        Out.println(t"fury: cleared ${found.entries} entries, of ${bytes/(1024*1024)} MiB, from ${Caching.store}")
         Exit.Ok
 
     case ui.Cache() :: _ =>
       ambient:
-        val (entries, bytes) = Caching.measure()
-        Out.println(t"fury: $entries entries, of ${bytes/(1024*1024)} MiB, are kept in ${Caching.store}")
+        Caching.settled(60000L)
+        val found = Caching.measure()
+        def mib(bytes: Long): Text = t"${bytes/(1024*1024)} MiB"
+        def seconds(millis: Long): Text = t"${millis/1000}.${(millis%1000)/100}s"
+        Out.println(t"fury: ${found.entries} entries, of ${mib(found.filed)}, are kept in ${Caching.store}")
+        Out.println(t"fury: unpacked, for the compiler, they are ${mib(found.unpacked)} in ${Caching.worked}")
+
+        Out.println
+          ( t"fury: their files took ${seconds(found.packing)} to make, and their steps " +
+              t"${seconds(found.compiling)} to compile" )
+
+        if found.opaque > 0
+        then Out.println(t"fury: ${found.opaque} of them have no atoms, as no discipline could make any")
+
         Out.println(t"fury: `fury cache clear` deletes them")
         Exit.Ok
 

@@ -1104,10 +1104,37 @@ project plays
           val text: Text =
             unsafely(Filing.text(t"${kept.classes}/a.class".as[Path on Linux])).or(t"")
 
-          Caching.discard(kept.directory)
+          Caching.settled()
+          Caching.forget(key)
           (before, found.lay(false)(_.content == made.content), second, text)
 
       . assert(_ == (false, true, true, t"first"))
+
+      test(m"an entry is filed as LIRA once it is made, and is unpacked from its file again"):
+        import pyrocosm.Filing
+        import environments.javaBaseEnvironment
+        val key: Text = Caching.key(List(t"test ${java.util.UUID.randomUUID.toString.tt}"))
+
+        Caching.pending().lay((false, false, false, false, t"")): pending =>
+          unsafely(Filing.replace(t"$pending/classes/play/hamlet.txt".as[Path on Linux], t"to be"))
+          val made = Caching.Entry(key, pending, t"i", Caching.content(t"$pending/classes"), false, 1, 0, 5L)
+          val kept = Caching.commit(pending, made, t"elsinore/core", t"jvm", false)
+          val unfiled: Boolean = Caching.lookup(key).lay(false)(_.unfiled) || Caching.filed(key)
+          val settled: Boolean = Caching.settled()
+          val filed: Boolean = Caching.filed(key)
+
+          // What was unpacked is gone, as if it had been made on another machine.
+          Caching.discard(kept.directory)
+          val found = Caching.lookup(key)
+
+          val text: Text =
+            found.let { entry => unsafely(Filing.text(t"${entry.classes}/play/hamlet.txt".as[Path on Linux])) }
+            . or(t"")
+
+          Caching.forget(key)
+          (unfiled, settled, filed, found.lay(false)(!_.unfiled), text)
+
+      . assert(_ == (true, true, true, true, t"to be"))
 
       test(m"a universe for a platform is covered by each less specific one"):
         ( Universes.lineage(t"nir/linux/arm64"),
