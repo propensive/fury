@@ -56,12 +56,13 @@ object Watching:
 
   // The grout between the chart's bands and between a band's sectors, in pixels; and how
   // much of the chart's radius its hole is.
-  private val grout: Double = 0.6
+  private val grout: Double = 0.5
   private val hollow: Double = 0.12
 
   // The chart is gold at its top left and passes through orange to crimson at its bottom
-  // right, whichever band a sector is in. Its grout is black: what is behind the sectors is
-  // not a sheet of the palette's ground but a black ring which they cover, but for the grout.
+  // right, whichever band a sector is in. Its grout is white, whatever page it is on: what
+  // is behind the sectors is not a sheet of the palette's ground but a white ring which they
+  // cover, but for the grout.
   given style: Chart.Standard =
     new Chart.Standard
       ( width = 600.0, height = 600.0, hole = hollow, sectorGap = grout, bandGap = grout ):
@@ -82,14 +83,14 @@ object Watching:
         val hole: Double = radius*hollow
         val middle: Float = ((radius + hole)/2.0).toFloat
 
-        val black: Css.Style =
+        val white: Css.Style =
           Css.Style.of
             ( List
-                ( t"fill" -> t"none", t"stroke" -> t"#000000",
+                ( t"fill" -> t"none", t"stroke" -> t"#ffffff",
                   t"stroke-width" -> t"${Text(radius - hole - 1.0)}px" ) )
 
         val centre = Point((width/2.0).toFloat, (height/2.0).toFloat)
-        List(Svg.Ellipse(centre, middle, middle, Angle(0.0), style = black))
+        List(Svg.Ellipse(centre, middle, middle, Angle(0.0), style = white))
 
   type Drawn = Chart[Dag[Node], Annulus, Annulus.Fit[Node], Annulus.Style]
 
