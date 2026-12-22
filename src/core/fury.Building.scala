@@ -159,6 +159,24 @@ object Building:
 
             def paths(target: Text): List[Text] = products(target).map(_.path)
 
+            // The LIRA files to make of a module, and the universes each has a section for:
+            // those the module names, as far as each is built, or the one universe the build
+            // is for where it names none.
+            def files(target: Text): List[Model.Product] =
+              products(target).filter: product =>
+                Linking.family(product.`type`) == Linking.lira &&
+                  (artifacts.nil || artifacts.has(product.path))
+
+            def forms(target: Text): List[Text] =
+              val named: List[Text] =
+                build.project.bind: project =>
+                  project.module.filter { module => t"${project.id}/${module.name}" == target }
+                  . bind(_.universe.bind(_.name))
+                  . map(Universes.base(_))
+                  . filter(built.has(_))
+
+              if named.nil then List(universe) else named
+
             val chosen: Map[Text, List[Text]] = Map.build: chosen =>
               if !artifacts.nil then targets.each: target =>
                 chosen(target) = artifacts.filter(paths(target).has(_))
@@ -175,7 +193,9 @@ object Building:
                     else if Universes.covers(from, universe) then List(universe)
                     else Nil
 
-              if made.nil then List(universe) else made
+              val filed: List[Text] = targets.bind { target => if files(target).nil then Nil else forms(target) }
+
+              if made.nil && filed.nil then List(universe) else made + filed
 
             val planned: List[Plan.Planned | Plan.Fault] = wanted.map(Plan.of(build, targets, _))
 
@@ -205,6 +225,8 @@ object Building:
                 else
                   val root: Text = reading.file.parent.let(_.encode).or(t"/")
 
+                  val ledger: Construction.Ledger = java.util.concurrent.ConcurrentHashMap()
+
                   val outcomes: List[Outcome] = plans.map: plan =>
                     if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
                     if plans.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
@@ -217,12 +239,63 @@ object Building:
                       val what: Text = t"this is the plan for ${plan.universe}"
                       Out.println(t"fury: $label $what, which nothing builds yet")
                       Unfinished
-                    else Construction.run(build, plan, root, width, chosen, universe, fresh)
+                    else Construction.run(build, plan, root, width, chosen, universe, fresh, ledger)
 
-                  outcomes.seek(_ != Exit.Ok).or(Exit.Ok) ):
+                  // A module's LIRA file is made when every universe it has a section for is
+                  // built: of what each made, the first of them its root.
+                  val unfiled: Int =
+                    if outcomes.exists(_ != Exit.Ok) then 0 else
+                      targets.map: target =>
+                        files(target).count: product =>
+                          val parts: List[Liras.Part] = plans.bind: plan =>
+                            if !forms(target).has(plan.universe) then Nil else
+                              ledger.get(t"$target ${plan.universe}") match
+                                case part: Liras.Part => List(part)
+                                case _                => Nil
+
+                          val file: Text = t"${Construction.home(root)}/$target/artifacts/${product.path}"
+                          !filed(target, product.path, parts, file)
+
+                      . total
+
+                  if unfiled > 0 then BuildFailed else outcomes.seek(_ != Exit.Ok).or(Exit.Ok) ):
               fault =>
                 Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
                 NoPlan
+
+  // A LIRA file of a module is assembled and written, and what became of it is said. One
+  // whose atoms cannot be made, or whose sections do not have one interface, is not made:
+  // a file which says nothing of its module's interface is not one to release.
+  private def filed(target: Text, path: Text, parts: List[Liras.Part], file: Text)(using Stdio): Boolean =
+    val began: Long = java.lang.System.nanoTime
+    val name: Text = t"$target $path"
+    def took: Text = t"${(java.lang.System.nanoTime - began)/1000000L}ms"
+
+    if parts.nil then
+      Out.println(t"  ✗ $name: not made, since nothing was built for it")
+      false
+    else Liras.assemble(target, parts, Dotty.version, false) match
+      case Liras.Made.File(data, _) =>
+        val written: Boolean =
+          try
+            val place = java.nio.file.Paths.get(file.s).nn
+            java.nio.file.Files.createDirectories(place.getParent.nn)
+            java.nio.file.Files.write(place, Array.unsafeJvm(data))
+            true
+          catch case _: Exception => false
+
+        val sections: Text = parts.map(_.universe).join(t", ")
+
+        if written
+        then Out.println(t"  ✓ $name: ${data.length/1024} KiB in $took, at $file, of $sections")
+        else Out.println(t"  ✗ $name: not made, since it could not be written to $file")
+
+        written
+
+      case Liras.Made.Refused(reason) =>
+        Out.println(t"  ✗ $name: not made, in $took")
+        Out.println(t"      $reason")
+        false
 
   // No module was named (↯/f.33.18): the commands of the build file say what its author means
   // to be built, so they are listed.

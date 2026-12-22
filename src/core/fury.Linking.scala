@@ -78,6 +78,11 @@ object Linking:
   val apk: Text = t"android-app"
   val packaged: Text = t"xek"
 
+  // A LIRA file of all a module made, with a section for every universe it is built for. It
+  // is made from them all, and so from no one of them (`universe`): the build is of each, and
+  // the file is assembled when they are all done (`Building`).
+  val lira: Text = t"lira"
+
   val main: Text = t"main-class"
   val optimizer: Text = t"optimizer"
   val world: Text = t"world"

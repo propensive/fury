@@ -155,7 +155,8 @@ object settings:
     mvn"dev.propensive:parasite-core:$soundness",            // threading.platformThreading
     mvn"dev.propensive:revolution-semver:$soundness",        // the versions instances declare
     mvn"dev.propensive:stratiform-core:$soundness",          // TEL rendering and BinTEL
-    mvn"dev.propensive:syndesis-core:$soundness")            // mDNS discovery of an inviting machine
+    mvn"dev.propensive:syndesis-core:$soundness",            // mDNS discovery of an inviting machine
+    mvn"dev.propensive:tasseomancy-core:$soundness")         // the chart of a build's steps
 
   // The Pyrocosm family's standard command line (`Tool.standard`: about, install, quit, config
   // cascade), and the web front-end fury's daemon serves.

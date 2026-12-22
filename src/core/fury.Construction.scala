@@ -192,6 +192,16 @@ object Construction:
           notice.copy(span = Span.line(line, span.startColumn.or(Prim), 1))
     . or(notice)
 
+  // What each module a build was of made, for each universe it was built for, by the module's
+  // reference and that universe: a section of the module's LIRA file, which is assembled from
+  // them all when every universe has been built.
+  type Ledger = java.util.concurrent.ConcurrentHashMap[Text, Liras.Part]
+
+  def store(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
+
+  // Where what is built of the build file in a directory is kept.
+  def home(root: Text)(using Environment): Text = t"$store/${Digests.of(root)}"
+
   def run
     ( build:   Model.Build,
       plan:    Plan.Planned,
@@ -199,14 +209,15 @@ object Construction:
       columns: Int,
       chosen:  Map[Text, List[Text]] = Map(),
       asked:   Optional[Text]        = Unset,
-      fresh:   Boolean               = false )
+      fresh:   Boolean               = false,
+      ledger:  Optional[Ledger]      = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | BuildFailed.type =
 
     val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe)
     val order: List[Plan.Step] = plan.steps.linearized
-    val store: Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
-    val home: Text = t"$store/${Digests.of(root)}"
+    val store: Text = this.store
+    val home: Text = this.home(root)
     val backend: Optional[Backend] = Backend.of(plan.universe)
 
     // The universe a step is built for: the plan's, as the step and those it is compiled
@@ -479,7 +490,9 @@ object Construction:
 journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(t", ")}")
 
     // Each file a step needs by its address is fetched before anything is compiled, unless
-    // it is kept already.
+    // it is kept already; `fetching` has those which this build had to fetch.
+    val fetching: java.util.HashSet[Text] = java.util.HashSet()
+
     distinct:
       order.bind: step =>
         recipes.at(step).lay(List[Text]()): recipe =>
@@ -488,6 +501,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     . each: address =>
         if Fetching.kept(fetched, address).absent then
           journal.line(t"fury: fetching $address")
+          fetching.add(address)
           Fetching.fetch(fetched, address)
 
     // And so are the libraries of the universe, where the build is not for the JVM.
@@ -566,15 +580,19 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     :   Caching.Entry =
 
       val classes: Text = t"$pending/classes"
-      val interface: Text = Caching.interface(classes, classpath(recipe), !recipe.java.nil)(0)
+      val found = Caching.inspect(classes, classpath(recipe), !recipe.java.nil)
 
       val made: Caching.Entry =
         Caching.Entry
-          ( key, pending, interface, Caching.content(classes), Caching.macros(classes), sources,
+          ( key, pending, found(0), Caching.content(classes), Caching.macros(classes), sources,
             warnings, millis )
 
+      // The atoms the interface was made from are the file's, which are not made again.
+      val atoms: Liras.Atoms = found(2).lay(Liras.Atoms.Opaque)(Liras.Atoms.Known(_))
       val universe: Text = realms.at(recipe.step).or(plan.universe)
-      val kept: Caching.Entry = Caching.commit(pending, made, recipe.step.reference, universe, fresh)
+
+      val kept: Caching.Entry =
+        Caching.commit(pending, made, recipe.step.reference, universe, fresh, atoms)
       place(recipe.step, kept)
       kept
 
@@ -587,12 +605,60 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           ( key, pending, result.interface, result.content, result.macros, sources,
             result.run.notices.count { _ => true }, result.run.millis )
 
+      // Its atoms were made where it was compiled, and are made here again for its file, by
+      // the thread which writes it.
       val universe: Text = realms.at(recipe.step).or(plan.universe)
-      val kept: Caching.Entry = Caching.commit(pending, made, recipe.step.reference, universe, fresh)
+      val atoms: Liras.Atoms = if recipe.java.nil then Liras.Atoms.Sought(classpath(recipe)) else Liras.Atoms.Opaque
+
+      val kept: Caching.Entry =
+        Caching.commit(pending, made, recipe.step.reference, universe, fresh, atoms)
+
       place(recipe.step, kept)
       kept
 
     // Each file of a step's resources, and where it is to be among the classes (`copy`).
+    // The build as whatever watches the daemon's builds sees it: its steps, each with the
+    // number of its sources for its weight, since that is all that is known of how long it
+    // will take before it has been compiled. A step which is only files from beyond the
+    // build, all of them kept before this build began, is no work of this build's and is left
+    // out: whatever needed it needs what it needed instead.
+    val watch: Builds.Watch =
+      val weights: Map[Text, Double] = Map.build: weights =>
+        order.each: step =>
+          weights(step.reference) =
+            recipes.at(step).lay(0.0) { recipe => sources(recipe).count { _ => true }.toDouble }
+
+      def held(step: Plan.Step): Boolean = recipes.at(step).lay(false): recipe =>
+        val addresses: List[Text] =
+          (recipe.external + recipe.supplied).map(_.module).filter(Fetching.remote(_))
+
+        weights.at(step.reference).or(0.0) <= 0.0 && !addresses.nil &&
+          addresses.all(!fetching.contains(_))
+
+      val found: java.util.HashMap[Plan.Step, Set[Text]] = java.util.HashMap()
+
+      // What a step needs of the steps which are shown, through those which are not.
+      def needs(step: Plan.Step): Set[Text] =
+        val known: Set[Text] | Null = found.get(step)
+
+        if known != null then known else
+          val direct: List[Text] = plan.steps.successors(step).to[List].bind: need =>
+            if held(need) then needs(need).to[List] else List(need.reference)
+
+          val all: Set[Text] = direct.to[Set]
+          found.put(step, all)
+          all
+
+      val shown: List[Plan.Step] = order.filter(!held(_))
+      val named: Map[Text, Plan.Step] = shown.map { step => step.reference -> step }.to[Map]
+
+      val steps: Dag[Text] =
+        // The plan's steps are a graph without a cycle already, so these are too.
+        unsafely:
+          Dag(shown.map(_.reference).to[Set]) { reference => named.at(reference).lay(Set[Text]())(needs(_)) }
+
+      Builds.open(plan.label, steps, weights)
+
     def laid(globs: List[Text]): List[(Text, Text)] =
       globs.bind: glob =>
         val base: Text = if glob.ends(t"/**") then t"$root/${glob.skip(3, Rtl)}" else root
@@ -607,6 +673,13 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
       def reused(entry: Caching.Entry): Running | Verdict =
         place(recipe.step, entry)
+
+        // What a build made and did not live to file is filed by the build which finds it.
+        if entry.unfiled then
+          val universe: Text = realms.at(recipe.step).or(plan.universe)
+          val atoms: Liras.Atoms = if recipe.java.nil then Liras.Atoms.Sought(classpath(recipe)) else Liras.Atoms.Opaque
+          Caching.file(entry, recipe.step.reference, universe, atoms)
+
         if entry.sources == 0 then Verdict.Vacant else Verdict.Reused(entry)
 
       if found.present then found.lay(unstarted)(reused(_))
@@ -662,6 +735,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           val progress: Compiler.Progress -> Unit =
             scala.caps.unsafe.unsafeAssumePure: (progress: Compiler.Progress) =>
               advance.state.set(progress)
+              watch.advance(recipe.step.reference, progress.complete)
               gauge()
 
           val task: Task[Dotty.Run] =
@@ -739,6 +813,13 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     def report(step: Plan.Step, verdict: Verdict): Unit =
       ended.incrementAndGet()
+
+      watch.end
+        ( step.reference,
+          verdict match
+            case Verdict.Unreached(_) => Builds.Standing.Skipped
+            case verdict              => if verdict.done then Builds.Standing.Done else Builds.Standing.Failed )
+
       said(step, verdict)
 
     def said(step: Plan.Step, verdict: Verdict): Unit = verdict match
@@ -991,6 +1072,11 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     val steps: Int = order.count { _ => true }
     val built: Int = order.count { step => verdicts.at(step).let(_.done).or(false) }
+
+    watch.close:
+      if board.let(_.aborted).or(false) then Builds.abandoned
+      else if built < steps || unlinked.get > 0 then Builds.failed
+      else Builds.built
     val links: Int = products.count { _ => true }
 
     journal.replay()
@@ -1015,5 +1101,22 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         order.count { step => verdicts.at(step).lay(false) { case Verdict.Reused(_) => true; case _ => false } }
 
       val again: Text = if reused == 0 then t"" else t" ($reused as compiled before)"
+
+      // What a file of the modules built is made from: each as it is in the cache, with the
+      // atoms its file there has, once that is written; and where it has none, the atoms are
+      // to be made again, so that what stops them is said.
+      ledger.let: ledger =>
+        Caching.settled()
+
+        plan.targets.each: step =>
+          entry(step).let: entry =>
+            val atoms: Liras.Atoms =
+              Caching.atomization(entry.key).lay[Liras.Atoms]
+                ( recipes.at(step).lay[Liras.Atoms](Liras.Atoms.Opaque): recipe =>
+                    Liras.Atoms.Sought(classpath(recipe)) )
+                ( Liras.Atoms.Filed(_) )
+
+            ledger.put(t"${step.reference} ${plan.universe}", Liras.Part(plan.universe, entry.classes, atoms))
+
       Out.println(t"fury: built ${plan.label}: $steps steps$again$artifacts in $time, into $home")
       Exit.Ok

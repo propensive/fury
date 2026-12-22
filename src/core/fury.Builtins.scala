@@ -95,7 +95,8 @@ object Builtins:
         t"wasi-oci"       -> Parameter.None,
         t"oci-image"      -> Parameter.Optional,
         t"oci-index"      -> Parameter.None,
-        t"lira-tool"      -> Parameter.None )
+        t"lira-tool"      -> Parameter.None,
+        t"lira"           -> Parameter.None )
 
   // The families whose parameter is a platform an executable is linked for.
   val native: Set[Text] = Set(t"exe", t"native-image")
