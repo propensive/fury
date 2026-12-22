@@ -1360,6 +1360,15 @@ project plays
           ( t"elsinore", steps,
             Map(t"elsinore" -> 1.0, t"hamlet" -> 4.0, t"ophelia" -> 2.0, t"yorick" -> 1.0) )
 
+      test(m"what a build says of a step it left out of its watch is not kept"):
+        val watch = elsinore()
+        val before: Long = watch.revision
+        watch.end(t"polonius", Builds.Standing.Done)
+        watch.advance(t"laertes", 0.5)
+        (watch.revision == before, watch.ended, watch.completion(t"polonius"))
+
+      . assert(_ == (true, 0, 0.0))
+
       test(m"a build is kept, the newest first, and says how far each step has got"):
         val watch = elsinore()
         val before: Long = watch.revision

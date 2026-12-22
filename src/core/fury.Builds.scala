@@ -74,18 +74,25 @@ object Builds:
 
     val count: Int = steps.nodes.size
 
+    // The steps which are watched: a build may have others, which it left out as no work of
+    // its own, and what it says of those is not kept.
+    private val watched: java.util.HashSet[Text] = java.util.HashSet()
+    steps.nodes.each(watched.add(_))
+
     // A step's compiler has got as far as `complete`, of one.
     def advance(step: Text, complete: Double): Unit =
-      standings.put(step, Standing.Compiling)
-      fractions.put(step, java.lang.Double.valueOf(complete.max(0.0).min(1.0)))
-      revisions.incrementAndGet()
+      if watched.contains(step) then
+        standings.put(step, Standing.Compiling)
+        fractions.put(step, java.lang.Double.valueOf(complete.max(0.0).min(1.0)))
+        revisions.incrementAndGet()
 
     // A step has ended, as `standing`.
     def end(step: Text, standing: Standing): Unit =
-      standings.put(step, standing)
-      if standing == Standing.Done then fractions.put(step, java.lang.Double.valueOf(1.0))
-      finished.incrementAndGet()
-      revisions.incrementAndGet()
+      if watched.contains(step) then
+        standings.put(step, standing)
+        if standing == Standing.Done then fractions.put(step, java.lang.Double.valueOf(1.0))
+        finished.incrementAndGet()
+        revisions.incrementAndGet()
 
     // The build is over, as `outcome`. It is over only once.
     def close(outcome: Text): Unit =

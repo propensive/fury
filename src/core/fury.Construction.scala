@@ -479,7 +479,9 @@ object Construction:
 journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(t", ")}")
 
     // Each file a step needs by its address is fetched before anything is compiled, unless
-    // it is kept already.
+    // it is kept already; `fetching` has those which this build had to fetch.
+    val fetching: java.util.HashSet[Text] = java.util.HashSet()
+
     distinct:
       order.bind: step =>
         recipes.at(step).lay(List[Text]()): recipe =>
@@ -488,6 +490,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     . each: address =>
         if Fetching.kept(fetched, address).absent then
           journal.line(t"fury: fetching $address")
+          fetching.add(address)
           Fetching.fetch(fetched, address)
 
     // And so are the libraries of the universe, where the build is not for the JVM.
@@ -595,19 +598,43 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     // Each file of a step's resources, and where it is to be among the classes (`copy`).
     // The build as whatever watches the daemon's builds sees it: its steps, each with the
     // number of its sources for its weight, since that is all that is known of how long it
-    // will take before it has been compiled.
+    // will take before it has been compiled. A step which is only files from beyond the
+    // build, all of them kept before this build began, is no work of this build's and is left
+    // out: whatever needed it needs what it needed instead.
     val watch: Builds.Watch =
       val weights: Map[Text, Double] = Map.build: weights =>
         order.each: step =>
           weights(step.reference) =
             recipes.at(step).lay(0.0) { recipe => sources(recipe).count { _ => true }.toDouble }
 
-      val needs: Text => Set[Text] = reference =>
-        order.filter(_.reference == reference).bind(plan.steps.successors(_).to[List]).map(_.reference).to[Set]
+      def held(step: Plan.Step): Boolean = recipes.at(step).lay(false): recipe =>
+        val addresses: List[Text] =
+          (recipe.external + recipe.supplied).map(_.module).filter(Fetching.remote(_))
+
+        weights.at(step.reference).or(0.0) <= 0.0 && !addresses.nil &&
+          addresses.all(!fetching.contains(_))
+
+      val found: java.util.HashMap[Plan.Step, Set[Text]] = java.util.HashMap()
+
+      // What a step needs of the steps which are shown, through those which are not.
+      def needs(step: Plan.Step): Set[Text] =
+        val known: Set[Text] | Null = found.get(step)
+
+        if known != null then known else
+          val direct: List[Text] = plan.steps.successors(step).to[List].bind: need =>
+            if held(need) then needs(need).to[List] else List(need.reference)
+
+          val all: Set[Text] = direct.to[Set]
+          found.put(step, all)
+          all
+
+      val shown: List[Plan.Step] = order.filter(!held(_))
+      val named: Map[Text, Plan.Step] = shown.map { step => step.reference -> step }.to[Map]
 
       val steps: Dag[Text] =
         // The plan's steps are a graph without a cycle already, so these are too.
-        unsafely(Dag(order.map(_.reference).to[Set])(needs))
+        unsafely:
+          Dag(shown.map(_.reference).to[Set]) { reference => named.at(reference).lay(Set[Text]())(needs(_)) }
 
       Builds.open(plan.label, steps, weights)
 
