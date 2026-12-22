@@ -601,7 +601,7 @@ it (it is busy, or its compiler is another release), if nothing is heard of it f
 seconds, or if the link is lost. Steps are given to this machine and to each linked machine
 in turn, four to a machine at most; how they are shared out is not yet clever.
 
-- Every daemon listens for the Fury of other machines on port 8093 (`work-port` in
+- Every daemon listens for the Fury of other machines on port 8094 (`work-port` in
   `~/.config/fury/config.tel`), and admits whoever its machine's swarm admits. A machine
   which compiles a step runs that step's macros and compiler plugins: joining a swarm is
   trusting its machines with that.
