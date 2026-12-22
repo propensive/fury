@@ -54,10 +54,18 @@ object Watching:
   // A step with no sources has nothing to compile, and is a sliver beside those which have.
   private val least: Double = 0.2
 
+  // The grout between the chart's bands and between a band's sectors, in pixels; and how
+  // much of the chart's radius its hole is.
+  private val grout: Double = 0.6
+  private val hollow: Double = 0.12
+
   // The chart is gold at its top left and passes through orange to crimson at its bottom
-  // right, whichever band a sector is in.
+  // right, whichever band a sector is in. Its grout is black: what is behind the sectors is
+  // not a sheet of the palette's ground but a black ring which they cover, but for the grout.
   given style: Chart.Standard =
-    new Chart.Standard(width = 600.0, height = 600.0, hole = 0.12, sectorGap = 1.0, bandGap = 1.5):
+    new Chart.Standard
+      ( width = 600.0, height = 600.0, hole = hollow, sectorGap = grout, bandGap = grout ):
+
       override def shade(x: Double, y: Double, base: Color in Srgb): Color in Srgb =
         // How far a point is along the diagonal, from nought at the rim's top left to one
         // at its bottom right.
@@ -65,13 +73,45 @@ object Watching:
         def blend(gold: Double, crimson: Double): Double = gold + (crimson - gold)*along
         Srgb(blend(1.0, 0.76), blend(0.80, 0.05), blend(0.12, 0.20))
 
+      // The ring is drawn as one stroke about the middle of the bands, a little narrower than
+      // they are together, so that none of it shows within the hole or beyond the rim.
+      override def backdrop(width: Double, height: Double, color: Color in Srgb)
+      :   List[Svg.Figure] =
+
+        val radius: Double = ((width.min(height) - inset*2.0)/2.0).max(1.0)
+        val hole: Double = radius*hollow
+        val middle: Float = ((radius + hole)/2.0).toFloat
+
+        val black: Css.Style =
+          Css.Style.of
+            ( List
+                ( t"fill" -> t"none", t"stroke" -> t"#000000",
+                  t"stroke-width" -> t"${Text(radius - hole - 1.0)}px" ) )
+
+        val centre = Point((width/2.0).toFloat, (height/2.0).toFloat)
+        List(Svg.Ellipse(centre, middle, middle, Angle(0.0), style = black))
+
   type Drawn = Chart[Dag[Node], Annulus, Annulus.Fit[Node], Annulus.Style]
 
   // A build's steps as the chart has them, without the needs which others imply: a step is
-  // placed by what it needs, and is in the same band with or without them.
+  // placed by what it needs, and is in the same band with or without them. Every band is as
+  // thick as every other: a band is as thick as its steps weigh together, so each step weighs
+  // its share of its band, which is its share of the band's turn too.
   def graph(watch: Builds.Watch): Dag[Node] =
     val steps: Dag[Text] = watch.steps.reduction
-    def node(step: Text): Node = Node(step, watch.weights.at(step).or(0.0).max(least))
+    val ranks: Map[Text, Int] = steps.layered.rank
+    def weight(step: Text): Double = watch.weights.at(step).or(0.0).max(least)
+    val totals: java.util.HashMap[Int, java.lang.Double] = java.util.HashMap()
+
+    steps.nodes.each: step =>
+      val rank: Int = ranks.at(step).or(0)
+      val before: java.lang.Double | Null = totals.get(rank)
+      val sum: Double = (if before == null then 0.0 else before.doubleValue) + weight(step)
+      totals.put(rank, java.lang.Double.valueOf(sum))
+
+    def node(step: Text): Node =
+      val total: java.lang.Double | Null = totals.get(ranks.at(step).or(0))
+      Node(step, if total == null then 1.0 else weight(step)/total.doubleValue)
 
     // The steps are a graph without a cycle already, so these are too.
     unsafely:
