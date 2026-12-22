@@ -195,7 +195,29 @@ object Construction:
   // What each module a build was of made, for each universe it was built for, by the module's
   // reference and that universe: a section of the module's LIRA file, which is assembled from
   // them all when every universe has been built.
-  type Ledger = java.util.concurrent.ConcurrentHashMap[Text, Liras.Part]
+  //
+  // And what each such module puts before a compiler there: its own output and all it is
+  // compiled against, each file or directory with a digest of what it holds, for a step of
+  // another universe which crosses to this one (`cross`).
+  class Ledger:
+    val parts: java.util.concurrent.ConcurrentHashMap[Text, Liras.Part] =
+      java.util.concurrent.ConcurrentHashMap()
+
+    val paths: java.util.concurrent.ConcurrentHashMap[Text, List[(Text, Text)]] =
+      java.util.concurrent.ConcurrentHashMap()
+
+    def part(module: Text, universe: Text): Optional[Liras.Part] =
+      parts.get(t"$module $universe") match
+        case part: Liras.Part => part
+        case _                => Unset
+
+    def path(module: Text, universe: Text): Optional[List[(Text, Text)]] =
+      paths.get(t"$module $universe") match
+        case path: List[(Text, Text)] @unchecked => path
+        case _                                   => Unset
+
+  // Where the scripts a macro links of a step's quotes are kept, between builds.
+  def scripts(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"scripts").encode
 
   def store(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
 
@@ -380,8 +402,50 @@ object Construction:
               module.artifact.seek { made => assembly.path.lay(true)(_ == made.path) }
               . let((source, _))
 
+    // What a step has of the modules it crosses to another universe for: what each puts
+    // before a compiler there, as the build for that universe left it.
+    def crossed(recipe: Recipe): List[(Text, List[(Text, Text)])] =
+      recipe.crossings.map(_.universe).to[Set].to[List].map: universe =>
+        val entries: List[(Text, Text)] =
+          recipe.crossings.filter(_.universe == universe).bind: crossing =>
+            ledger.let(_.path(crossing.step.reference, universe)).or(Nil)
+
+        ( universe,
+          List.build: once =>
+            val seen: Set[Text] = Set.build: seen =>
+              entries.each: entry =>
+                if !seen.has(entry(0)) then
+                  seen.add(entry(0))
+                  once.add(entry) )
+
+    def uncrossed(recipe: Recipe): List[Text] =
+      recipe.crossings.bind: crossing =>
+        val name: Text = crossing.step.reference
+
+        if ledger.let(_.path(name, crossing.universe)).present then Nil
+        else List(t"it needs $name for ${crossing.universe} as well, which was not built for it")
+
+    // What a step's macros may know of how it is built, as a file whose name is its key, so
+    // that it is another file whenever anything in it is otherwise: the module and its
+    // universe, each option its compiler is given, and each entry of the classpath it has
+    // for another universe, with somewhere to keep what is linked from it.
+    def manifest(recipe: Recipe, key: Text, told: List[Text]): Optional[Text] =
+      val file: Text = t"$home/manifests/$key.manifest"
+
+      val lines: List[Text] =
+        List
+          ( t"module\t${recipe.step.reference}",
+            t"universe\t${realms.at(recipe.step).or(plan.universe)}" ) +
+          told.map { option => t"option\t$option" } +
+          crossed(recipe).bind { (universe, entries) => entries.map { entry => t"classpath\t$universe\t${entry(0)}" } } +
+          List(t"cache\t${Construction.scripts}")
+
+      path(file).let: target =>
+        Filing.replace(target, lines.join(t"", t"\n", t"\n"))
+        file
+
     def obstacles(recipe: Recipe): List[Text] =
-      faults + hosting(recipe.step) + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
+      faults + hosting(recipe.step) + recipe.obstacles + uncrossed(recipe) + (recipe.external + recipe.supplied).bind: need =>
         if !Fetching.remote(need.module) then
           if supplied(need).present then Nil
           else List(t"it needs ${need.module} from beyond the build, which nothing resolves yet")
@@ -571,9 +635,15 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             t"universe ${realms.at(recipe.step).or(plan.universe)}",
             t"backend ${backend.lay(t"none") { backend => t"${backend.component} ${backend.version.or(t"")}" }}" )
 
+      // What a step crosses to another universe for is in its key by every byte: what a
+      // macro links from it is of what it does, and not of its interface.
+      val crossings: List[Text] = crossed(recipe).bind: (universe, entries) =>
+        entries.map { entry => t"cross $universe ${entry(1)}" }
+
       Caching.key
         ( tools + told + files.map(Caching.line(t"source", root, _)) +
-            javas.map(Caching.line(t"java", root, _)) + resources + libraries + plugins + needs )
+            javas.map(Caching.line(t"java", root, _)) + resources + libraries + plugins + needs +
+            crossings )
 
     // What was made is given its interface, and moved to its key (`Caching.commit`).
     def seal(recipe: Recipe, pending: Text, key: Text, sources: Int, warnings: Int, millis: Long)
@@ -699,8 +769,12 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           val universal: List[Text] =
             backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_))
 
+          val informed: List[Text] =
+            manifest(recipe, key, universal + recipe.options).lay(List[Text]()): file =>
+              List(t"-Xmacro-settings:build.manifest=$file")
+
           val options: List[Text] =
-            universal + recipe.options + reporting + plugins + List(t"-sourceroot", root)
+            universal + recipe.options + reporting + plugins + informed + List(t"-sourceroot", root)
 
           val entries: List[Text] = classpath(recipe)
 
@@ -720,7 +794,9 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           // Where the step is compiled: on another machine of the swarm, if one has its turn
           // and room, and otherwise here. A plugin the compiler's own backend needs is one
           // of its options, and travels as the others do.
-          val seat: Optional[Farm.Line] = Farm.seat(locals.get < width)
+          // A step which crosses to another universe is compiled here, where that is.
+          val seat: Optional[Farm.Line] =
+            if recipe.crossings.nil then Farm.seat(locals.get < width) else Unset
           if seat.absent then locals.incrementAndGet()
           val told: List[Text] = universal + recipe.options + reporting
           val carried: List[Text] = told.filter(_.starts(t"-Xplugin:")).map(_.skip(9))
@@ -1116,7 +1192,15 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                     Liras.Atoms.Sought(classpath(recipe)) )
                 ( Liras.Atoms.Filed(_) )
 
-            ledger.put(t"${step.reference} ${plan.universe}", Liras.Part(plan.universe, entry.classes, atoms))
+            ledger.parts.put(t"${step.reference} ${plan.universe}", Liras.Part(plan.universe, entry.classes, atoms))
+
+            val entries: List[Text] = exports.at(step).or(Nil)
+
+            val before: List[(Text, Text)] =
+              among(entries).bind { part => placed.get(part) match { case kept: Caching.Entry => List((kept.classes, kept.content)); case _ => List[(Text, Text)]() } } +
+                (entries.filter(!made.defines(_)) + standard).map { file => (file, Caching.digest(file)) }
+
+            ledger.paths.put(t"${step.reference} ${plan.universe}", before)
 
       Out.println(t"fury: built ${plan.label}: $steps steps$again$artifacts in $time, into $home")
       Exit.Ok

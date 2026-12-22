@@ -549,7 +549,22 @@ object Lint:
         written.indexed.bind: (dependency, index) =>
           val at: Place = parent / (keyword, index)
 
-          if Fetching.remote(dependency.module) then
+          // What is had for another universe as well is a module of the build which is built
+          // for it, and is included: a compiler plugin, or a file, is of one universe.
+          val crossings: List[Finding] = dependency.cross.bind: universe =>
+            val what: Text = t"$here: $keyword ${dependency.module}: cross $universe"
+
+            val target: Optional[Model.Module] =
+              Plan.local(dependency.module, project.id).let: step =>
+                scope.modules.at((step.project, step.module))
+
+            if keyword != t"include" then List(refuse(code(8, 31), at, t"$what: only what is included is had for another universe"))
+            else if !Universes.known(universe) then List(refuse(code(8, 31), at, t"$what: the registry has no universe $universe"))
+            else target.lay(List(refuse(code(8, 31), at, t"$what: only a module of the build is had for another universe"))): module =>
+              if module.builds(universe) then Nil
+              else List(refuse(code(8, 31), at, t"$what: ${dependency.module} is not built for $universe"))
+
+          crossings + (if Fetching.remote(dependency.module) then
             if dependency.hash.present then Nil else List:
               val message =
                 t"$here: $keyword ${dependency.module}: it has no hash; `fury edit hash` writes it"
@@ -559,7 +574,7 @@ object Lint:
             val message =
               t"$here: $keyword ${dependency.module}: a hash is of a file which is had by its address"
 
-            refuse(code(8, 28), at, message)
+            refuse(code(8, 28), at, message))
 
       val addresses: List[Finding] =
         addressed(t"include", module.include, line) + addressed(t"require", module.require, line) +
