@@ -134,6 +134,7 @@ row  `stack`        the stack of the thread the compiler runs on, as `256M`
 ```
 
 `javac` has the flag `verbose`, the setting `encoding`, and `release` in its `edge jvm`.
+`rustc` has settings of its own, which [Rust](rust.md#settings-of-rustc) lists.
 
 ## Subcommands
 

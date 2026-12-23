@@ -4,7 +4,7 @@ Fury builds a project from a [build file], `build.tel`, which says what the proj
 [modules][module] are and what each is made from. This page installs Fury, writes a first
 build file and builds it. The pages after it cover the [build file](build-file.md) in full,
 [toolchains](toolchains.md), [universes](universes.md), [artifacts](artifacts.md),
-[commands](commands.md), the [cache](cache.md) and [building on several
+[commands](commands.md), [Rust](rust.md), the [cache](cache.md) and [building on several
 machines](swarm.md); the [reference](reference.md) lists every keyword and subcommand.
 
 ## Installing
@@ -259,4 +259,5 @@ java -jar ~/.cache/fury/build/deca0c0f…/plays/macbeth/artifacts/macbeth.jar
 - [The build file](build-file.md): sources, dependencies and files from beyond the build.
 - [Toolchains](toolchains.md): the compiler's options and plugins.
 - [Universes](universes.md): building for Scala.js, Scala Native and one platform.
+- [Rust](rust.md): crates of your own and from crates.io, for any platform.
 - [Artifacts](artifacts.md): scripts, executables, jars and LIRA files.

@@ -217,16 +217,39 @@ object Commanding:
 
     ignored.each { message => Out.println(t"fury: command ${command.name}: $message") }
 
-    val built: Building.Outcome =
-      if modules.nil then Exit.Ok else Plan.of(build, modules, universe) match
+    // The universes to build for, which is the one, unless the modules are crates: a crate is
+    // built for the platform of each executable of it which is to be made.
+    val realms: List[Text] = if universe != Rust.universe then List(universe) else
+      List.build: realms =>
+        val seen: Set[Text] = Set.build: seen =>
+          build.project.each: project =>
+            project.module.each: module =>
+              val name: Text = t"${project.id}/${module.name}"
+
+              if modules.has(name) then module.artifact.each: product =>
+                if chosen.at(name).lay(true)(_.has(product.path)) then
+                  Rust.realm(product.`type`).let: realm =>
+                    if !seen.has(realm) then
+                      seen.add(realm)
+                      realms.add(realm)
+
+    def made(universe: Text): Building.Outcome =
+      Plan.of(build, modules, universe) match
         case fault: Plan.Fault =>
           Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
           NoPlan
 
         case plan: Plan.Planned =>
+          if realms.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
           Building.show(plan, width)
           Out.println(t"")
           Construction.run(build, plan, root, width, chosen)
+
+    val built: Building.Outcome =
+      if modules.nil then Exit.Ok else
+        var outcome: Building.Outcome = Exit.Ok
+        realms.each { realm => if outcome == Exit.Ok then outcome = made(realm) }
+        outcome
 
     if built != Exit.Ok then built
     else if undone.nil then Exit.Ok
