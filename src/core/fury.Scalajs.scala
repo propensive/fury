@@ -69,18 +69,18 @@ object Scalajs extends Backend:
         t"$central/scalajs-javalib-$version.jar" )
 
   val hashes: Map[Text, Text] =
-    val scala: Text = t"3.11.0-993525155de81015-pro-1.8.1"
-    val proscala: Text = t"https://github.com/propensive/proscala/releases/download/1.8.1"
+    val scala: Text = t"3.11.0-bbeed1c590c14743-pro-1.9.0"
+    val proscala: Text = t"https://github.com/propensive/proscala/releases/download/1.9.0"
     val central: Text = t"https://repo1.maven.org/maven2/io/github/scala-wasm/scalajs-javalib"
 
     Map
       ( t"$proscala/scala3-library_sjs1_3-$scala.jar" ->
-          t"b17dafe4b9f2b5cfffeb1326d49e8bc0d92370804120b44801ae3811bace55cc",
+          t"538fa95ae27037ca291d296483b1a140e66db490a82d5277d3fa9d3e84bd5861",
         t"$proscala/proscala-library_sjs1_3-$scala.jar" ->
-          t"9c5d8e058f488dd30b67f3f66e1e2ba2d2dfa880fb861935e4eee59074851515",
+          t"46a72e6a96694a04398550ebf0d68026f91ac0914554bb0f31bfa63baa2d2c80",
         t"$proscala/scalajs-library_2.13-$scala.jar" ->
-          t"9f18041cf1f96f266d87cf8ba218d5d04388f9a411321792044bf097108ce34e",
+          t"d1d2706d70de0fd51a526e58b8f2a223be493327dd92936c00d72080b57a240a",
         t"$proscala/scalajs-scalalib_2.13-$scala.jar" ->
-          t"f29adc3030ba9cacebd9afb45713f6aab284b2c519603d9826d8210dec2884d6",
+          t"abdb7c5feebd3b6b784e3f4c09efb6a56b7f508581e8602171c3feee9ee10ba9",
         t"$central/1.22.0-wasm.4/scalajs-javalib-1.22.0-wasm.4.jar" ->
           t"5f5a48ada01e41b1dee21631a185350b0fc8bf262dc1b14c80a5d0012c684046" )

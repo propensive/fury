@@ -191,7 +191,7 @@ The compiler is the one Fury was built with, whatever version a build file names
 build's first line says which:
 
 ```
-fury: building plays/hamlet with Scala 3.11.0-993525155de81015-pro-1.8.1
+fury: building plays/hamlet with Scala 3.11.0-bbeed1c590c14743-pro-1.9.0
 ```
 
 It runs inside Fury's daemon, so a macro or a plugin one step compiles is the one a later

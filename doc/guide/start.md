@@ -132,7 +132,7 @@ The plan is then carried out. A step is compiled as soon as the steps it needs a
 several at a time, and each is reported as it ends with whatever its compiler said:
 
 ```
-fury: building plays/hamlet with Scala 3.11.0-993525155de81015-pro-1.8.1
+fury: building plays/hamlet with Scala 3.11.0-bbeed1c590c14743-pro-1.9.0
   ✓ plays/hamlet: 1 file in 1.9s
 
 fury: built plays/hamlet: 1 step in 2.1s, into ~/.cache/fury/build/deca0c0f…
