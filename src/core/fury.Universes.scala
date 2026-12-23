@@ -65,8 +65,12 @@ object Universes:
   // The universe which is `universe` to those who say what differs only for the universes
   // `named`: the most specific of them which covers it, or else its form alone. What is built
   // for one is what would be built for the other, so it is built once, for this one.
+  //
+  // What is built for a platform's own universe is of that platform alone, and is never
+  // another's: it is built for each.
   def settled(universe: Text, named: Set[Text]): Text =
-    lineage(universe).reverse.seek(named.has(_)).or(base(universe))
+    if base(universe) == Rust.universe then universe
+    else lineage(universe).reverse.seek(named.has(_)).or(base(universe))
 
   // Whether the registry has the universe: its form, and a platform which is one the registry
   // has, or the beginning of one.
