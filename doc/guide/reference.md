@@ -117,7 +117,7 @@ column  Compiler option
 row  `experimental`, `new-syntax`, `preview`, `feature`, `deprecation`, `verbose`  the option of that name
 row  `explicit-nulls`, `no-flexible-types`, `check-all-patmat`, `cc-new`, `no-predef`  `-Y` and the name
 row  `implausible-patterns`  `-Wimplausible-patterns`
-row  `alias-captures`, `bare-any`, `bare-equality`, `diagnostic-givens`, `distinct-unions`, `explanation-givens`, `frozen-pure`, `gatherable-patterns`, `gatherable-varargs`, `given-prefixes`, `inline-source-maps`, `opaque-mutability`, `pure-iarrays`, `retains-bounds`, `retains-skolems`, `scrutinee-binders`, `spreadable-varargs`, `unboxed-pure-types`, `union-captures`  `-Z` and the name
+row  `alias-captures`, `bare-any`, `bare-equality`, `bare-patterns`, `check-inlined-closures`, `check-sam-closures`, `deterministic`, `diagnostic-givens`, `distinct-unions`, `explanation-givens`, `frozen-pure`, `gatherable-patterns`, `gatherable-varargs`, `given-prefixes`, `inline-source-maps`, `isolated-macros`, `literate-literals`, `opaque-mutability`, `pure-iarrays`, `refined-type-tests`, `retains-bounds`, `retains-skolems`, `scrutinee-binders`, `spreadable-varargs`, `unboxed-pure-types`, `union-captures`  `-Z` and the name
 ```
 
 ```tabular
