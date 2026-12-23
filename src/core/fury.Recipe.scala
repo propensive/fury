@@ -61,6 +61,9 @@ case class Recipe
   ( step:      Plan.Step,
     sources:   List[Text],
     java:      List[Text],
+    rust:      List[Text],
+    rustc:     List[Text],
+    release:   Optional[Text],
     resources: List[Text],
     options:   List[Text],
     stack:     Optional[Memory],
@@ -127,10 +130,10 @@ object Recipe:
       descriptor.settings.at(key).lay(List[Text]()): known =>
         standing.at(key).or(Nil).bind { value => known.option.lay(List[Text]())(argument(_, value)) }
 
-  // A setting as the compiler is given it: an option which ends in a colon takes its value in
-  // the same argument, and any other takes it in the next.
+  // A setting as the compiler is given it: an option which ends in a colon or an equals sign
+  // takes its value in the same argument, and any other takes it in the next.
   private def argument(option: Text, value: Text): List[Text] =
-    if option.ends(t":") then List(t"$option$value") else List(option, value)
+    if option.ends(t":") || option.ends(t"=") then List(t"$option$value") else List(option, value)
 
   // The settings, in the order their keys were first given: one which repeats with each of
   // its values, and any other with its last.
@@ -217,6 +220,15 @@ object Recipe:
 
           val constituents: List[Model.Component] = components(deltas, form)
 
+          // What Rust's compiler is told, which is nothing unless the step is a crate.
+          val rusty: List[Model.Tool] = told.filter(_.name == Rust.tool)
+
+          var release: Optional[Text] = Unset
+          rusty.each { tool => tool.selector.let { selector => release = selector } }
+
+          val rustc: List[Text] = Builtins.tools.at(Rust.tool).lay(List[Text]()): descriptor =>
+            flags(rusty, descriptor) + assigned(rusty, descriptor)
+
           val options: List[Text] = descriptor.lay(List[Text]()): descriptor =>
             val edges: List[Model.Setting] =
               deltas.bind(_.edge.filter(_.name == form).bind(_.set))
@@ -239,6 +251,10 @@ object Recipe:
                             . map(_.glob),
                 java      = written.filter { source => source.form.absent && java(source.glob) }
                             . map(_.glob),
+                rust      = written.filter { source => source.form.absent && Rust.source(source.glob) }
+                            . map(_.glob),
+                rustc     = rustc,
+                release   = release,
                 resources = written.filter(_.form == t"resource").map(_.glob),
                 options   = options,
                 stack     = stack(deltas, form),

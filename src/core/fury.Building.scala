@@ -107,7 +107,7 @@ object Building:
     Asked(operands, universe, artifacts, fresh)
 
   // The universes which are built, and not only planned.
-  val built: Set[Text] = Set(Plan.jvm, Scalajs.universe, Scalanative.universe)
+  val built: Set[Text] = Set(Plan.jvm, Scalajs.universe, Scalanative.universe, Rust.universe)
 
   // The universe some modules are built for where none is asked for: the one each of them
   // would be built for alone, where that is the same for them all, and the JVM where it is not.
@@ -117,16 +117,16 @@ object Building:
       case _                                                 => Plan.jvm
 
   // The universe a module is built for where none is asked for: the JVM, unless the module
-  // names universes of which the JVM is not one and there is one alone.
+  // names universes of which the JVM is not one and there is one alone. A crate is built for
+  // platforms, each of which an executable of it names.
   def universe(build: Model.Build, target: Text): Text =
-    val named: List[Text] =
+    val modules: List[Model.Module] =
       build.project.bind: project =>
         project.module.filter { module => t"${project.id}/${module.name}" == target }
-        . bind(_.universe.bind(_.name))
 
-    named match
+    modules.bind(_.universe.bind(_.name)) match
       case only :: Nil if only != Plan.jvm => only
-      case _                               => Plan.jvm
+      case _                               => if modules.exists(Rust.made(_)) then Rust.universe else Plan.jvm
 
   def run
     ( directory: Text,
@@ -156,6 +156,15 @@ object Building:
               build.project.bind: project =>
                 project.module.filter { module => t"${project.id}/${module.name}" == target }
                 . bind(_.artifact)
+
+            def crate(target: Text): Boolean =
+              build.project.exists: project =>
+                project.module.exists: module =>
+                  t"${project.id}/${module.name}" == target && Rust.made(module)
+
+            def origin(target: Text, kind: Text): Optional[Text] =
+              if crate(target) && Linking.family(kind) == Linking.executable then Rust.realm(kind)
+              else Linking.universe(kind)
 
             def paths(target: Text): List[Text] = products(target).map(_.path)
 
@@ -187,7 +196,7 @@ object Building:
             val wanted: List[Text] =
               val made: List[Text] = targets.bind: target =>
                 products(target).filter { product => artifacts.nil || artifacts.has(product.path) }
-                . bind { product => Linking.universe(product.`type`).lay(List[Text]())(List(_)) }
+                . bind { product => origin(target, product.`type`).lay(List[Text]())(List(_)) }
                 . bind: from =>
                     if Universes.covers(universe, from) then List(from)
                     else if Universes.covers(from, universe) then List(universe)

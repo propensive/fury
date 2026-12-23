@@ -101,6 +101,11 @@ object Linking:
     else if family == jar || family == apk || family == packaged then Plan.jvm
     else Unset
 
+  // The universe an artifact of a module is made from: an executable of a crate is made from
+  // what Rust's compiler makes for its platform, and not from Scala Native's.
+  def universe(kind: Text, module: Model.Module): Optional[Text] =
+    if family(kind) == executable && Rust.made(module) then Rust.realm(kind) else universe(kind)
+
   // The clients an executable of xek's is made of, each as the digest xek has of it: what
   // an executable is kept by, besides the jar.
   def clients(kind: Text): List[Text] =
