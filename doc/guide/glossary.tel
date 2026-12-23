@@ -120,3 +120,9 @@ define LIRA
   definition
       The file format Fury keeps what it builds in: every file a module made, for each
       universe, with a description of its interface.
+
+define crate
+  link  /doc/guide/rust.md
+  definition
+      A unit of Rust, compiled by one run of `rustc`: a module whose sources are Rust, or
+      which includes the archive crates.io has of a crate.

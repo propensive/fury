@@ -1,6 +1,6 @@
 # Universes
 
-A [universe] is the form of what a compiler makes. Fury builds for three:
+A [universe] is the form of what a compiler makes. Fury builds for four:
 
 ```tabular
 column  Universe
@@ -9,6 +9,7 @@ column  With
 row  `jvm`    classes for the Java virtual machine              the Scala compiler alone
 row  `sjsir`  Scala.js IR, to be linked into JavaScript or WebAssembly  the compiler's Scala.js backend
 row  `nir`    Scala Native's IR, to be linked into an executable  Scala Native's compiler plugin
+row  `native`  a library or an executable of one platform       `rustc`; see [Rust](rust.md)
 ```
 
 One [module] may be built for several, and each is a separate [step]. The libraries a

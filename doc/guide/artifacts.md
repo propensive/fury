@@ -43,7 +43,7 @@ row  `android-app`      `jvm`    an Android package, dexed and signed
 row  `js-app`           `sjsir`  one script of JavaScript
 row  `wasi-component`   `sjsir`  a WebAssembly component of a WIT world
 row  `wasi-oci`         `sjsir`  a component, as an OCI artifact
-row  `exe/<platform>`   `nir`    a native executable for one platform
+row  `exe/<platform>`   `nir`, or `native` for a crate  a native executable for one platform
 row  `lira`             every universe the module names  a LIRA file of all the module made
 ```
 

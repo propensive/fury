@@ -124,9 +124,9 @@ object Building:
       build.project.bind: project =>
         project.module.filter { module => t"${project.id}/${module.name}" == target }
 
-    modules.bind(_.universe.bind(_.name)) match
+    if modules.exists(Rust.made(_)) then Rust.universe else modules.bind(_.universe.bind(_.name)) match
       case only :: Nil if only != Plan.jvm => only
-      case _                               => if modules.exists(Rust.made(_)) then Rust.universe else Plan.jvm
+      case _                               => Plan.jvm
 
   def run
     ( directory: Text,

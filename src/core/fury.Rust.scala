@@ -196,6 +196,8 @@ object Rust:
 
   // The linker `rustc` is given: Zig's, for the platform, without those of the arguments
   // `rustc` has for the linker of a GNU toolchain which Zig has no need of or another name for.
+  // What Zig says is kept back unless it fails: it compiles the libraries of a platform the
+  // first time it links for one, and warns of their code, which is not the crate's.
   def linking(directory: Text, zig: Text, triple: Text): Optional[Text] = target(triple).let: target =>
     val text: String =
       s"""|#!/bin/sh
@@ -212,7 +214,10 @@ object Rust:
           |    *) set -- "$$@" "$$a" ;;
           |  esac
           |done
-          |exec "${zig.s}" cc -target ${target.s} "$$@"
+          |said=$$("${zig.s}" cc -target ${target.s} "$$@" 2>&1)
+          |status=$$?
+          |if [ $$status -ne 0 ]; then echo "$$said" >&2; fi
+          |exit $$status
           |""".stripMargin
 
     script(jnf.Path.of(directory.s, s"zig-cc-${target.s}.sh").nn, text)
