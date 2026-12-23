@@ -281,7 +281,7 @@ steps it includes, a step as soon as those it needs are done, and up to four at 
 is reported as it ends, with what its compiler said of it, in the plan's order:
 
 ```
-fury: building abacist/core with Scala 3.11.0-993525155de81015-pro-1.8.1
+fury: building abacist/core with Scala 3.11.0-bbeed1c590c14743-pro-1.9.0
   ✓ beneficence/plugin: 5 files in 2.8s
   ✓ proscenium/universal: 1 file in 0.9s
   ✓ proscenium/core: 26 files in 6.1s
@@ -297,6 +297,34 @@ alone, as the library of a macro it calls is, or a file that macro reads. It is 
 which is required, with `require`: a file a macro reads is a `form resource` source of a module
 of its own, with nothing to compile, and the step requires that module. What is required is on
 the step's classpath, and reaches neither what the step makes nor a step which includes it.
+
+A module which is included may be had for another universe as well, with `cross`. A macro may
+compile what it is given for another universe than its caller's, as one which turns a quote
+into JavaScript does, and it then needs what its caller's dependencies are in that universe:
+
+```
+module pwa
+  source src/pwa/*.scala
+  include core
+    cross sjsir
+```
+
+Each such module is built for that universe first, in a build of its own, and must be one
+which is built for it. The step is in the cache by every byte of what they made there, since
+what a macro links from them is of what they do, and it is compiled on this machine and not
+handed to another of a swarm.
+
+Every step's compiler is told how the step is built, for a macro which asks: the setting
+`-Xmacro-settings:build.manifest=<file>` names a file of lines, each a key, a tab and a value.
+The file's name is the step's key, so it is another file whenever anything in it changes.
+
+| key | value |
+|---|---|
+| `module` | the step, as `<project>/<module>` |
+| `universe` | the universe it is built for |
+| `option` | an option its compiler is given, once for each |
+| `classpath` | a universe, a tab, and an entry of the classpath the step's crossed includes have there |
+| `cache` | a directory a macro may keep what it makes in, between builds |
 
 ```
 module datasets
@@ -765,7 +793,7 @@ model Fury holds a build in (`fury.Model`) is derived from the same fields. A bu
 the schema it was written against on its first line, by that schema's signature:
 
 ```
-tel 1.0 Ĝ0ӜӫǼñΎțÔ4ΦϗƥӟùӁḠsOǼyẆ3ỷϕЬWĝΊĥ9ỵḢ
+tel 1.0 Њðñӝẃ5ìF3WγӯBẌқ4fſçÇῚÆþÆḀᾱῺκanῘdε
 ```
 
 A file which names none is read as the schema the running Fury reads. One which names a schema

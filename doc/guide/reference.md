@@ -1,0 +1,205 @@
+# Reference
+
+Every keyword of a [build file], every subcommand, and the files Fury reads and writes.
+The schema itself is `build.schema.tel`, at the root of Fury's repository.
+
+## Keywords
+
+At the top of the file:
+
+```tabular
+column  Keyword
+column  Values
+column  What it declares
+row  `toolchain`  a name                  a toolchain
+row  `project`    a name                  a project
+row  `command`    a name                  a command
+```
+
+In a `toolchain`:
+
+```tabular
+column  Keyword
+column  Values
+column  What it says
+row  `extend`  toolchain names   the toolchains it is a delta over
+row  `tool`    a name            a tool it configures: `scalac` or `javac`
+```
+
+In a `tool`:
+
+```tabular
+column  Keyword
+column  Values
+column  What it says
+row  `set`    a flag, or a setting and its value  turns the flag on, or gives the setting its value
+row  `unset`  a flag                              turns it off
+row  `edge`   a universe                          what is so for the compilation for that universe
+```
+
+In an `edge`:
+
+```tabular
+column  Keyword
+column  Values
+column  What it says
+row  `component`  a name, and perhaps a release  a compiler plugin; `module` beneath it names the module which builds it, and `set` lines its options
+row  `set`        a setting and its value       an option for this universe alone
+```
+
+In a `project`:
+
+```tabular
+column  Keyword
+column  Values
+column  What it says
+row  `description`  text              what the project is
+row  `use`          toolchain names   the toolchains its modules are built with
+row  `host`         a name, a release something its modules' code runs on
+row  `module`       a name            a module
+```
+
+In a `module`:
+
+```tabular
+column  Keyword
+column  Values
+column  What it says
+row  `description`  text                    what the module is
+row  `use`          toolchain names         its toolchains, in place of its project's
+row  `source`       a glob, perhaps a form  files it is made from; the form is `resource` or `wit`
+row  `include`      a module or an address  a dependency which is part of it
+row  `require`      a module                a dependency for its compiler alone
+row  `artifact`     a path and a type       something made from it; `set` lines beneath are its settings
+row  `assemble`     a module                the module whose artifact this one packages; `path` beneath names it
+row  `universe`     universes               that it is built for them, and what is so in them alone
+row  `host`         a name, a release       something its code runs on; `interface` lines beneath name what it uses
+row  `tool`         a name                  options of its own, over its toolchains'
+```
+
+Beneath an `include`:
+
+```tabular
+column  Keyword
+column  Values
+column  What it says
+row  `hash`   a SHA-256    the hash a file named by its address must have
+row  `cross`  a universe   that the module is had for that universe as well
+```
+
+In a `universe` block: `source`, `include`, `require`, `host` and `tool`, each as in a
+module.
+
+In a `command`:
+
+```tabular
+column  Keyword
+column  Values
+column  What it says
+row  `argument`  a name with its dashes, perhaps a default  an argument the command takes
+row  `build`     a module                                   a module it builds; `artifact` lines beneath choose which artifacts
+row  `run`       a module, and arguments                    a module it runs (not yet carried out)
+row  `watch`     a glob                                     files whose changes run it again (not yet carried out)
+row  `extract`   a module, an entry, a path                 something it copies out (not yet carried out)
+```
+
+The keywords Fury reads without yet acting on are listed in [the build
+file](build-file.md#what-fury-reads-and-does-not-yet-act-on).
+
+## Flags and settings of `scalac`
+
+A flag is turned on with `set <flag>`, and a setting given a value with `set <setting>
+<value>`.
+
+```tabular
+column  Flags
+column  Compiler option
+row  `experimental`, `new-syntax`, `preview`, `feature`, `deprecation`, `verbose`  the option of that name
+row  `explicit-nulls`, `no-flexible-types`, `check-all-patmat`, `cc-new`, `no-predef`  `-Y` and the name
+row  `implausible-patterns`  `-Wimplausible-patterns`
+row  `alias-captures`, `bare-any`, `bare-equality`, `bare-patterns`, `check-inlined-closures`, `check-sam-closures`, `deterministic`, `diagnostic-givens`, `distinct-unions`, `explanation-givens`, `frozen-pure`, `gatherable-patterns`, `gatherable-varargs`, `given-prefixes`, `inline-source-maps`, `isolated-macros`, `literate-literals`, `opaque-mutability`, `pure-iarrays`, `refined-type-tests`, `retains-bounds`, `retains-skolems`, `scrutinee-binders`, `spreadable-varargs`, `unboxed-pure-types`, `union-captures`  `-Z` and the name
+```
+
+```tabular
+column  Setting
+column  What its value is
+row  `release`      the Java release the classes are for; set in `edge jvm`
+row  `encoding`     the encoding of the sources
+row  `max-inlines`  how deeply inline calls may nest
+row  `language`     a language feature to turn on; may be set more than once
+row  `imports`      what every source imports at its start
+row  `unused`       which unused things are warned of
+row  `skip`         a compiler phase to leave out
+row  `stack`        the stack of the thread the compiler runs on, as `256M`
+```
+
+`javac` has the flag `verbose`, the setting `encoding`, and `release` in its `edge jvm`.
+`rustc` has settings of its own, which [Rust](rust.md#settings-of-rustc) lists.
+
+## Subcommands
+
+```tabular
+column  Subcommand
+column  What it does
+row  `fury check`                   reads the build file, and reports what is wrong with it
+row  `fury build <module>…`         builds modules, and all they need
+row  `fury <command>`               runs a command the build file declares
+row  `fury edit hash`               writes the hash of each file named by its address
+row  `fury edit reduce`             deletes each dependency a module has anyway
+row  `fury cache`                   says what is kept, and how large it is
+row  `fury cache clear`             deletes everything which is kept
+row  `fury serve`                   serves a page which shows builds as they run
+row  `fury swarm …`                 links machines: see [several machines](swarm.md)
+row  `fury log`                     what the daemon has been doing
+row  `fury about`                   Fury's version, and the daemon serving it
+row  `fury install`                 installs tab-completions and the manual page
+row  `fury upgrade`                 upgrades Fury to its newest release
+row  `fury quit`                    stops the daemon
+```
+
+## Exit statuses
+
+```tabular
+column  Status
+column  Meaning
+row  0  the command did what was asked
+row  1  the build file has errors
+row  3  there is no `build.tel` at or above the directory
+row  4  no plan could be made
+row  5  a step failed, or an artifact was not made
+row  7  a command names a `run` or an `extract`, which nothing carries out yet
+```
+
+## The build manifest
+
+Every step's compiler is told how the step is built, for a macro which asks. The option
+`-Xmacro-settings:build.manifest=<file>` names a file of lines, each a key, a tab and a
+value. The file is named for the step's [key], so it is another file whenever anything in
+it changes.
+
+```tabular
+column  Key
+column  Value
+row  `module`     the step, as `<project>/<module>`
+row  `universe`   the universe it is built for
+row  `option`     an option its compiler is given; one line for each
+row  `classpath`  a universe, a tab, and one entry of the classpath the step's [crossed](universes.md#a-dependency-in-another-universe-as-well) includes have there
+row  `cache`      a directory a macro may keep what it makes in, between builds
+```
+
+A step compiled on another machine of a swarm is not given one yet.
+
+## Files
+
+```tabular
+column  File
+column  What it is
+row  `build.tel`                     the build file, at the project's root
+row  `~/.config/fury/config.tel`     the daemon's configuration
+row  `~/.cache/fury/build`           what each project's steps made, and its artifacts
+row  `~/.cache/fury/store`           the cache, as LIRA files
+row  `~/.cache/fury/classes`         the cache, unpacked for the compiler
+row  `~/.cache/fury/fetch`           files from beyond the build
+```
+
+The cache directory is `~/.cache` unless `XDG_CACHE_HOME` says another.

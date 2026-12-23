@@ -1,0 +1,263 @@
+# Getting started
+
+Fury builds a project from a [build file], `build.tel`, which says what the project's
+[modules][module] are and what each is made from. This page installs Fury, writes a first
+build file and builds it. The pages after it cover the [build file](build-file.md) in full,
+[toolchains](toolchains.md), [universes](universes.md), [artifacts](artifacts.md),
+[commands](commands.md), [Rust](rust.md), the [cache](cache.md) and [building on several
+machines](swarm.md); the [reference](reference.md) lists every keyword and subcommand.
+
+## Installing
+
+Fury is installed by a script, which puts the `fury` command in `~/.local/bin`:
+
+```sh
+curl -fsSL https://propensive.dev/fury | sh
+```
+
+Fury needs Java 25 or later to run, and fetches one if the machine has none. `fury about`
+says which version is installed, and `fury install` adds tab-completion for your shell and
+a manual page.
+
+Fury runs as a daemon: the first command starts it, and each later command reaches it in a
+few milliseconds. `fury quit` stops it.
+
+## A first build file
+
+A build file is a [TEL] document called `build.tel`, at the root of the project. Each line
+is a keyword followed by its values, and whatever belongs to a line is indented beneath it,
+by two spaces. This one declares a project `plays` with one module:
+
+```tel fuel
+path build.tel
+highlight  project plays  a project, and its name
+highlight  module hamlet  a module of it, known as `plays/hamlet`
+highlight  source src/hamlet/*.scala  the files the module is compiled from
+##
+tel 1.0
+
+project plays
+  module hamlet
+    source src/hamlet/*.scala
+```
+
+The module needs a source to compile:
+
+```scala fuel
+path src/hamlet/plays.Hamlet.scala
+##
+package plays
+
+object Hamlet:
+  def line: String = "To be, or not to be"
+```
+
+## Checking it
+
+`fury check` reads the build file and reports everything wrong with it, without building
+anything:
+
+```sh
+fury check
+```
+
+A file with nothing wrong is summarized, and the command exits with status 0:
+
+```
+build.tel: valid
+  project plays
+    module hamlet: 1 source globs; includes
+```
+
+A mistake is shown where it is, with the lines around it:
+
+```
+build.tel:4:7: error ↯/s.118.1/t.3.10/f.33.13.8
+the TEL document is invalid because a scalar value or struct failed a named validator: a toolchain
+is referred to by its name, which is in kebab-case
+
+ 3│ project plays
+ 4│   use Tools
+ 5│
+```
+
+Every problem is reported at once, and the status is 1. Any command which needs the build
+file finds it at or above the directory it is run in, so Fury may be run from anywhere in
+the project; where there is no `build.tel` to find, the status is 3.
+
+## Building it
+
+A module is built by its name, which is its project's name, a `/`, and its own:
+
+```sh
+fury build plays/hamlet
+```
+
+Tab-completion offers the modules of the build file.
+
+### The plan
+
+Fury first works out a [plan]: one [step] for each module the build needs, which is the
+module that was asked for and every module it depends on. The plan is drawn with each step
+beneath those it needs:
+
+```
+1 step to build plays/hamlet, each beneath those it needs:
+
+● plays/hamlet
+```
+
+A larger build has a lane for each chain of steps:
+
+```
+38 steps to build abacist/core, each beneath those it needs:
+
+●                 beneficence/plugin
+│
+│ ●               proscenium/universal
+│ │
+│ │ ●             beneficence/core
+╰─┼─╯
+  ●               proscenium/core
+╭─┤
+● │               prepositional/core
+```
+
+A module the build file does not have, a step which needs one it does not have, and
+modules which need each other are reported here, with status 4.
+
+### The steps
+
+The plan is then carried out. A step is compiled as soon as the steps it needs are done,
+several at a time, and each is reported as it ends with whatever its compiler said:
+
+```
+fury: building plays/hamlet with Scala 3.11.0-bbeed1c590c14743-pro-1.9.0
+  ✓ plays/hamlet: 1 file in 1.9s
+
+fury: built plays/hamlet: 1 step in 2.1s, into ~/.cache/fury/build/deca0c0f…
+```
+
+The first line names the compiler, which is the one Fury was built with.
+
+On a terminal the build is shown on a board which fills the screen: the same report, above
+a bar for each step being compiled, which says how far its compiler has got, and one for
+the build as a whole. When the build ends the board closes and the whole report is printed.
+Escape or Ctrl+C abandons a build: no further step is started, and those being compiled are
+waited for.
+
+A step which fails is shown with its errors, each with its source lines; the steps which
+need it are not attempted, and the status is 5.
+
+### Building it again
+
+Run the same command again, and nothing is compiled:
+
+```
+  ✓ plays/hamlet: 1 file, as compiled before
+
+fury: built plays/hamlet: 1 step (1 as compiled before) in 0.0s, into ~/.cache/fury/build/deca0c0f…
+```
+
+Fury keeps what each step made in a [cache], and compiles a step again only when something
+it is made from has changed. [What is kept](cache.md) explains what counts as a change.
+
+## Where the output is
+
+Nothing is written into the project. What a build makes is in your cache directory, under
+`fury/build`, in a directory named for the project's path. In it each step has a directory,
+`<project>/<module>`, which holds:
+
+```tabular
+column  Name
+column  What it is
+row  `classes`    what the step's compiler made, as a link to where the cache keeps it
+row  `options`    the options the compiler was last given, one to a line
+row  `artifacts`  each artifact made from the step
+row  `link`       what a linker left while making an artifact
+```
+
+What is built for a universe other than the JVM is one directory further down, named for
+the universe, as `plays/hamlet/sjsir`.
+
+## A second module
+
+Most projects have several modules, which depend on each other. Step through this build
+file as it grows:
+
+```tel fuel
+path build.tel
+frame
+  label One module
+  code
+      tel 1.0
+
+      project plays
+        module hamlet
+          source src/hamlet/*.scala
+frame
+  label A second, which is compiled against the first
+  highlight  include hamlet  `hamlet` is part of `macbeth`
+  code
+      tel 1.0
+
+      project plays
+        module hamlet
+          source src/hamlet/*.scala
+
+        module macbeth
+          source src/macbeth/*.scala
+          include hamlet
+frame
+  label Something made from it
+  highlight  artifact macbeth.jar jvm-app  a jar which runs
+  code
+      tel 1.0
+
+      project plays
+        module hamlet
+          source src/hamlet/*.scala
+
+        module macbeth
+          source src/macbeth/*.scala
+          include hamlet
+          artifact macbeth.jar jvm-app
+            set main-class plays.Macbeth
+##
+```
+
+The new module has a source of its own, which uses the first module's:
+
+```scala fuel
+path src/macbeth/plays.Macbeth.scala
+##
+package plays
+
+object Macbeth:
+  def main(args: Array[String]): Unit = println(Hamlet.line)
+```
+
+`fury build plays/macbeth` now plans two steps, builds `plays/hamlet` first, and then makes
+the jar, saying where it is:
+
+```
+  ✓ plays/hamlet: 1 file, as compiled before
+  ✓ plays/macbeth: 1 file in 1.2s
+  ✓ plays/macbeth macbeth.jar: 9136 KiB in 0.2s, at ~/.cache/fury/build/deca0c0f…/plays/macbeth/artifacts/macbeth.jar
+
+fury: built plays/macbeth: 2 steps (1 as compiled before) and 1 artifact in 1.5s, into ~/.cache/fury/build/deca0c0f…
+```
+
+The jar holds the module, everything it includes and the Scala library, so it runs alone:
+
+```sh
+java -jar ~/.cache/fury/build/deca0c0f…/plays/macbeth/artifacts/macbeth.jar
+```
+
+## What to read next
+
+- [The build file](build-file.md): sources, dependencies and files from beyond the build.
+- [Toolchains](toolchains.md): the compiler's options and plugins.
+- [Universes](universes.md): building for Scala.js, Scala Native and one platform.
+- [Rust](rust.md): crates of your own and from crates.io, for any platform.
+- [Artifacts](artifacts.md): scripts, executables, jars and LIRA files.

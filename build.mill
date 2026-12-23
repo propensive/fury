@@ -19,7 +19,7 @@ object settings:
   // `org.scala-lang` artifact to it, since the pinned libraries name the release each was built
   // with. The fork stays TASTy-compatible across its patch releases, which is what every such
   // pin assumes.
-  val scalaVersion = "3.11.0-993525155de81015-pro-1.8.1"
+  val scalaVersion = "3.11.0-bbeed1c590c14743-pro-1.9.0"
 
   // This build's version. A release's version is declared once, by its tag: the release
   // (release.sh in propensive/.github) and a snapshot (snapshot.sh) both name it in
@@ -68,11 +68,18 @@ object settings:
     // The fork's opt-in behaviours, enabled by name, exactly as the Soundness build enables them —
     // fury compiles Soundness idioms from Soundness's own TASTy, so it needs the same repairs.
     "-Zalias-captures",
+    "-Zcheck-inlined-closures",
+    "-Zcheck-sam-closures",
+    "-Zdeterministic",
     "-Zdiagnostic-givens",
     "-Zdistinct-unions",
+    "-Zexplanation-givens",
     "-Zgiven-prefixes",
     "-Zinline-source-maps",
+    "-Zisolated-macros",
     "-Zopaque-mutability",
+    "-Zrefined-type-tests",
+    "-Zscrutinee-binders",
     "-Zpure-iarrays",
     "-Zfrozen-pure",
     "-Zretains-bounds",
@@ -141,6 +148,9 @@ object settings:
     mvn"dev.propensive:anthology-nir:$soundness",            // the Scala Native linker
     mvn"dev.propensive:anthology-dex:$soundness",            // Android's dexer
     mvn"dev.propensive:anthology-apk:$soundness",            // Android packages
+    // R8 as of the Kotlin it must read: the release anthology-dex names, 8.13.19, cannot read
+    // the metadata of Kotlin 2.4's classes, and says so with a stack trace for each one
+    mvn"com.android.tools:r8:9.6.3",
     mvn"dev.propensive:anthology-oci:$soundness",            // WebAssembly as an OCI artifact
     mvn"dev.propensive:aviation-core:$soundness",            // instants and durations
     mvn"dev.propensive:degustation-core:$soundness",         // a step's interface, from its

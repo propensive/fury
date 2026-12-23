@@ -74,7 +74,7 @@ object Builtins:
 
   // The universes of the base schema. Those `catalog.md` reserves for a schema layer (`js`,
   // `klib`, `wasmc`, `wasm-object`, `native/<triple>`) are not here until a layer brings them.
-  val universes: Set[Text] = Set(t"jvm", t"sjsir", t"nir")
+  val universes: Set[Text] = Set(t"jvm", t"sjsir", t"nir", t"native")
 
   // The application types, each with whether it is a family which takes a parameter
   // (`exe/<platform>`), may take one (`oci-image`), or takes none.
@@ -185,6 +185,10 @@ object Builtins:
               t"alias-captures"       -> output(t"-Zalias-captures"),
               t"bare-any"             -> output(t"-Zbare-any"),
               t"bare-equality"        -> output(t"-Zbare-equality"),
+              t"bare-patterns"        -> output(t"-Zbare-patterns"),
+              t"check-inlined-closures" -> output(t"-Zcheck-inlined-closures"),
+              t"check-sam-closures"   -> output(t"-Zcheck-sam-closures"),
+              t"deterministic"        -> output(t"-Zdeterministic"),
               t"diagnostic-givens"    -> output(t"-Zdiagnostic-givens"),
               t"distinct-unions"      -> output(t"-Zdistinct-unions"),
               t"explanation-givens"   -> output(t"-Zexplanation-givens"),
@@ -193,8 +197,11 @@ object Builtins:
               t"gatherable-varargs"   -> output(t"-Zgatherable-varargs"),
               t"given-prefixes"       -> output(t"-Zgiven-prefixes"),
               t"inline-source-maps"   -> output(t"-Zinline-source-maps"),
+              t"isolated-macros"      -> output(t"-Zisolated-macros"),
+              t"literate-literals"    -> output(t"-Zliterate-literals"),
               t"opaque-mutability"    -> output(t"-Zopaque-mutability"),
               t"pure-iarrays"         -> output(t"-Zpure-iarrays"),
+              t"refined-type-tests"   -> output(t"-Zrefined-type-tests"),
               t"retains-bounds"       -> output(t"-Zretains-bounds"),
               t"retains-skolems"      -> output(t"-Zretains-skolems"),
               t"scrutinee-binders"    -> output(t"-Zscrutinee-binders"),
@@ -217,9 +224,34 @@ object Builtins:
         flags    = Map(t"verbose" -> diagnostic(t"-verbose")),
         settings = Map(t"encoding" -> Setting(t"-encoding"), stack -> running) )
 
+  // Rust's compiler, which is run once for a crate. What Cargo would be told of a crate is
+  // among its settings: the name it is compiled as and those others know it by, its features,
+  // where its root is, and where the libraries it is linked with are (`Rust`). An option of
+  // the compiler's which ends in `=` takes its value in the same argument.
+  val rustc: Tool =
+    Tool
+      ( edges    = Map(t"native" -> Edge()),
+        flags    = Map(t"lto" -> Flag(t"-Clto")),
+        settings =
+          Map
+            ( t"edition"       -> Setting(t"--edition="),
+              t"opt-level"     -> Setting(t"-Copt-level="),
+              t"panic"         -> Setting(t"-Cpanic="),
+              t"codegen-units" -> Setting(t"-Ccodegen-units="),
+              t"strip"         -> Setting(t"-Cstrip="),
+              t"crate-name"    -> Setting(t"--crate-name="),
+              t"root"          -> Setting(t"--root="),
+              t"alias"         -> Setting(t"--alias=", repeats = true),
+              t"feature"       -> Setting(t"--cfg=feature=", repeats = true),
+              t"cfg"           -> Setting(t"--cfg", repeats = true),
+              t"link"          -> Setting(t"-l", repeats = true),
+              t"link-search"   -> Setting(t"--link-search=", repeats = true),
+              t"codegen"       -> Setting(t"-C", repeats = true),
+              t"unstable"      -> Setting(t"-Z", repeats = true) ) )
+
   // The built-in tools whose descriptors Fury has: what a build file says of one of them is
   // held to its descriptor.
-  val tools: Map[Text, Tool] = Map(t"scalac" -> scalac, t"javac" -> javac)
+  val tools: Map[Text, Tool] = Map(t"scalac" -> scalac, t"javac" -> javac, t"rustc" -> rustc)
 
   // Every built-in tool, by name. One which has no descriptor here is usable, and what is said
   // of it is not checked, as it is not for a tool which is a LIRA release, whose descriptor is

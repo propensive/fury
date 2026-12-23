@@ -195,7 +195,29 @@ object Construction:
   // What each module a build was of made, for each universe it was built for, by the module's
   // reference and that universe: a section of the module's LIRA file, which is assembled from
   // them all when every universe has been built.
-  type Ledger = java.util.concurrent.ConcurrentHashMap[Text, Liras.Part]
+  //
+  // And what each such module puts before a compiler there: its own output and all it is
+  // compiled against, each file or directory with a digest of what it holds, for a step of
+  // another universe which crosses to this one (`cross`).
+  class Ledger:
+    val parts: java.util.concurrent.ConcurrentHashMap[Text, Liras.Part] =
+      java.util.concurrent.ConcurrentHashMap()
+
+    val paths: java.util.concurrent.ConcurrentHashMap[Text, List[(Text, Text)]] =
+      java.util.concurrent.ConcurrentHashMap()
+
+    def part(module: Text, universe: Text): Optional[Liras.Part] =
+      parts.get(t"$module $universe") match
+        case part: Liras.Part => part
+        case _                => Unset
+
+    def path(module: Text, universe: Text): Optional[List[(Text, Text)]] =
+      paths.get(t"$module $universe") match
+        case path: List[(Text, Text)] @unchecked => path
+        case _                                   => Unset
+
+  // Where the scripts a macro links of a step's quotes are kept, between builds.
+  def scripts(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"scripts").encode
 
   def store(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
 
@@ -380,8 +402,109 @@ object Construction:
               module.artifact.seek { made => assembly.path.lay(true)(_ == made.path) }
               . let((source, _))
 
+    // What a step has of the modules it crosses to another universe for: what each puts
+    // before a compiler there, as the build for that universe left it.
+    def crossed(recipe: Recipe): List[(Text, List[(Text, Text)])] =
+      recipe.crossings.map(_.universe).to[Set].to[List].map: universe =>
+        val entries: List[(Text, Text)] =
+          recipe.crossings.filter(_.universe == universe).bind: crossing =>
+            ledger.let(_.path(crossing.step.reference, universe)).or(Nil)
+
+        ( universe,
+          List.build: once =>
+            val seen: Set[Text] = Set.build: seen =>
+              entries.each: entry =>
+                if !seen.has(entry(0)) then
+                  seen.add(entry(0))
+                  once.add(entry) )
+
+    def uncrossed(recipe: Recipe): List[Text] =
+      recipe.crossings.bind: crossing =>
+        val name: Text = crossing.step.reference
+
+        if ledger.let(_.path(name, crossing.universe)).present then Nil
+        else List(t"it needs $name for ${crossing.universe} as well, which was not built for it")
+
+    // What a step's macros may know of how it is built, as a file whose name is its key, so
+    // that it is another file whenever anything in it is otherwise: the module and its
+    // universe, each option its compiler is given, and each entry of the classpath it has
+    // for another universe, with somewhere to keep what is linked from it.
+    def manifest(recipe: Recipe, key: Text, told: List[Text]): Optional[Text] =
+      val file: Text = t"$home/manifests/$key.manifest"
+
+      val lines: List[Text] =
+        List
+          ( t"module\t${recipe.step.reference}",
+            t"universe\t${realms.at(recipe.step).or(plan.universe)}" ) +
+          told.map { option => t"option\t$option" } +
+          crossed(recipe).bind { (universe, entries) => entries.map { entry => t"classpath\t$universe\t${entry(0)}" } } +
+          List(t"cache\t${Construction.scripts}")
+
+      path(file).let: target =>
+        Filing.replace(target, lines.join(t"", t"\n", t"\n"))
+        file
+
+    def realm(step: Plan.Step): Text = realms.at(step).or(plan.universe)
+
+    // A step which is a crate, and so is Rust's compiler's to build: one built for a
+    // platform's own universe, from Rust or from the archive of a crate.
+    def archive(recipe: Recipe): Optional[Text] = recipe.external.map(_.module).seek(Rust.archive(_))
+
+    def crate(recipe: Recipe): Boolean =
+      Universes.base(realm(recipe.step)) == Rust.universe && (!recipe.rust.nil || archive(recipe).present)
+
+    def triple(step: Plan.Step): Optional[Text] =
+      Universes.platform(realm(step)).let(Builtins.platforms.at(_))
+
+    // Where a crate is: the build's own root, or where its archive was unpacked.
+    def situated(recipe: Recipe): Optional[Text] =
+      archive(recipe).lay[Optional[Text]](root): address =>
+        Fetching.kept(fetched, address).let(Rust.unpacked(_))
+
+    // The file a crate is compiled from, which names the rest of it: the one its tool
+    // names, or `src/lib.rs` of an archive, or of its sources the `main.rs` or `lib.rs`
+    // which is nearest the root.
+    def pivot(recipe: Recipe, base: Text, files: List[Text]): Optional[Text] =
+      Rust.root(recipe.rustc).let { named => t"$base/$named" }.or:
+        if archive(recipe).present then t"$base/src/lib.rs" else
+          var found: Optional[Text] = Unset
+
+          files.each: file =>
+            if file.ends(t"/main.rs") || file.ends(t"/lib.rs") then
+              if found.lay(true)(_.length > file.length) then found = file
+
+          found
+
+    def rust(recipe: Recipe): List[Text] =
+      if archive(recipe).present then Nil else recipe.rust.bind(files(root, _))
+
+    // What a crate cannot be built without, and has not: its platform, a compiler which has
+    // that platform's standard library, and for an executable the linker.
+    def lacking(recipe: Recipe): List[Text] = if !crate(recipe) then Nil else
+      val unnamed: List[Text] =
+        List(t"a crate is built for one platform, which its universe names: native/linux/arm64")
+
+      triple(recipe.step).lay(unnamed): triple =>
+        val wanted: Text = recipe.release.lay(t"Rust") { release => t"Rust $release" }
+
+        Rust.compiler(recipe.release).lay(List(t"it needs $wanted, which rustup has not installed")): compiler =>
+          val library: List[Text] =
+            if Rust.targets(compiler, triple) then Nil
+            else List(t"its Rust has no standard library for $triple, which `rustup target add $triple` adds")
+
+          val binary: Boolean =
+            situated(recipe).let(pivot(recipe, _, rust(recipe))).lay(false)(_.ends(t"/main.rs"))
+
+          val linker: List[Text] =
+            if !binary then Nil
+            else if Rust.zig.absent then List(t"it is linked by Zig, which this machine does not have")
+            else if Rust.target(triple).absent then List(t"nothing links for $triple yet")
+            else Nil
+
+          library + linker
+
     def obstacles(recipe: Recipe): List[Text] =
-      faults + hosting(recipe.step) + recipe.obstacles + (recipe.external + recipe.supplied).bind: need =>
+      faults + hosting(recipe.step) + lacking(recipe) + recipe.obstacles + uncrossed(recipe) + (recipe.external + recipe.supplied).bind: need =>
         if !Fetching.remote(need.module) then
           if supplied(need).present then Nil
           else List(t"it needs ${need.module} from beyond the build, which nothing resolves yet")
@@ -407,7 +530,9 @@ object Construction:
 
         modules.at(step).lay(List[Model.Product]())(_(1).artifact)
         . filter { product => paths.lay(true)(_.exists(_ == product.path)) }
-        . filter { product => Linking.universe(product.`type`).lay(false)(plan.makes(_, asked.or(plan.universe))) }
+        . filter: product =>
+            modules.at(step).let { (_, module) => Linking.universe(product.`type`, module) }
+            . lay(false)(plan.makes(_, asked.or(plan.universe)))
         . map((step, _))
 
       List.build: products =>
@@ -480,7 +605,9 @@ object Construction:
       board.interface.activities() = (compiling + linked + List(whole)).to[Sequence]
 
     Caching.sweep()
-    journal.line(t"fury: building ${plan.label} with Scala ${Dotty.version}")
+    if Universes.base(plan.universe) == Rust.universe
+    then journal.line(t"fury: building ${plan.label} for ${plan.universe} with rustc")
+    else journal.line(t"fury: building ${plan.label} with Scala ${Dotty.version}")
 
     val unapplied: List[Text] =
       distinct(order.bind { step => recipes.at(step).lay(List[Text]())(_.unapplied) })
@@ -571,9 +698,15 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             t"universe ${realms.at(recipe.step).or(plan.universe)}",
             t"backend ${backend.lay(t"none") { backend => t"${backend.component} ${backend.version.or(t"")}" }}" )
 
+      // What a step crosses to another universe for is in its key by every byte: what a
+      // macro links from it is of what it does, and not of its interface.
+      val crossings: List[Text] = crossed(recipe).bind: (universe, entries) =>
+        entries.map { entry => t"cross $universe ${entry(1)}" }
+
       Caching.key
         ( tools + told + files.map(Caching.line(t"source", root, _)) +
-            javas.map(Caching.line(t"java", root, _)) + resources + libraries + plugins + needs )
+            javas.map(Caching.line(t"java", root, _)) + resources + libraries + plugins + needs +
+            crossings )
 
     // What was made is given its interface, and moved to its key (`Caching.commit`).
     def seal(recipe: Recipe, pending: Text, key: Text, sources: Int, warnings: Int, millis: Long)
@@ -664,7 +797,120 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         val base: Text = if glob.ends(t"/**") then t"$root/${glob.skip(3, Rtl)}" else root
         files(root, glob).map { file => (file, Filing.relative(base, file)) }
 
+    // A crate is given its key, which is every byte it is made from: its own, its
+    // compiler's and those of each crate it is compiled against, since what Rust makes of a
+    // crate has in it whatever it took from another.
+    def forged(recipe: Recipe): Running | Verdict =
+      val unstarted: Running | Verdict = Verdict.Crashed(Unset)
+      val step: Plan.Step = recipe.step
+      val files: List[Text] = rust(recipe)
+
+      situated(recipe).lay(unstarted): base =>
+       pivot(recipe, base, files).lay(unstarted): main =>
+        triple(step).lay(unstarted): triple =>
+         Rust.compiler(recipe.release).lay(unstarted): compiler =>
+          val binary: Boolean = main.ends(t"/main.rs")
+          val name: Text = Rust.name(step.module, recipe.rustc)
+          val closure: List[Plan.Step] = among(distinct(recipe.includes.bind(exports.at(_).or(Nil))))
+
+          val externs: List[(Text, Text)] = recipe.includes.bind: need =>
+            recipes.at(need).lay(List[(Text, Text)]()): made =>
+              if !crate(made) then Nil else
+                val library: Text = Rust.library(out(need), Rust.name(need.module, made.rustc))
+                Rust.names(need.module, made.rustc).map((_, library))
+
+          val searches: List[Text] = (step :: closure).bind: part =>
+            recipes.at(part).lay(List[Text]()): made =>
+              situated(made).lay(List[Text]()): place =>
+                Rust.searches(made.rustc).map { directory => t"$place/$directory" }
+
+          val key: Text =
+            Caching.key
+              ( List
+                  ( t"rustc ${Rust.version(compiler)}",
+                    t"universe ${realm(step)}",
+                    t"crate $name ${if binary then t"bin ${Rust.linker}" else t"rlib"}",
+                    t"identity ${step.reference}",
+                    t"root ${Filing.relative(base, main)}" ) +
+                  recipe.rustc.map { option => t"option $option" } +
+                  files.map(Caching.line(t"source", root, _)) +
+                  recipe.external.bind(beyond(_).or(Nil)).map { file => t"library ${Caching.digest(file)}" } +
+                  closure.map { need => t"step ${need.reference} content ${entry(need).lay(t"absent")(_.content)}" } )
+
+          val count: Int = if files.nil then 1 else files.count { _ => true }
+
+          def stamp(pending: Text, warnings: Int, millis: Long): Caching.Entry =
+            val content: Text = Caching.content(t"$pending/classes")
+            val made: Caching.Entry = Caching.Entry(key, pending, content, content, false, count, warnings, millis)
+
+            val kept: Caching.Entry =
+              Caching.commit(pending, made, step.reference, realm(step), fresh, Liras.Atoms.Opaque)
+
+            place(step, kept)
+            kept
+
+          val found: Optional[Caching.Entry] = if fresh then Unset else Caching.lookup(key)
+
+          def reused(entry: Caching.Entry): Running | Verdict =
+            place(step, entry)
+            if entry.unfiled then Caching.file(entry, step.reference, realm(step), Liras.Atoms.Opaque)
+            Verdict.Reused(entry)
+
+          if found.present then found.lay(unstarted)(reused(_))
+          else Caching.pending().lay(unstarted): pending =>
+            val directory: Text = t"$pending/classes"
+            Caching.ensure(directory)
+            val scripts: Text = t"$home/rust"
+
+            val job: Rust.Job =
+              Rust.Job
+                ( compiler     = compiler,
+                  crate        = name,
+                  binary       = binary,
+                  root         = main,
+                  options      = recipe.rustc,
+                  triple       = triple,
+                  externs      = externs,
+                  dependencies = closure.map(out(_)),
+                  searches     = searches,
+                  directory    = directory,
+                  linker       = if binary then Rust.zig.let(Rust.linking(scripts, _, triple)) else Unset,
+                  dlltool      = if Rust.windows(triple) then Rust.zig.let(Rust.dlltool(scripts, _)) else Unset,
+                  foreign      = archive(recipe).present,
+                  base         = base,
+                  identity     = step.reference )
+
+            // What the compiler was given, beside what it made, for whoever wonders.
+            Caching.ensure(kept(step))
+            path(t"${kept(step)}/options").let: file =>
+              Filing.replace(file, Rust.command(job).join(t"", t"\n", t"\n"))
+
+            val advance: Advance = begun(step)
+            locals.incrementAndGet()
+
+            val task: Task[Dotty.Run] =
+              scala.caps.unsafe.unsafeAssumePure:
+                async:
+                  try
+                    val run: Dotty.Run = Rust.compile(job)
+
+                    if run.result == Compiler.Result.Success
+                    then stamp(pending, run.notices.count { _ => true }, run.millis)
+                    else Caching.discard(pending)
+
+                    run
+
+                  finally
+                    locals.decrementAndGet()
+                    band.end(advance, now())
+                    gauge()
+
+            Running(step, task, count, pending)
+
     def start(recipe: Recipe): Running | Verdict =
+      if crate(recipe) then forged(recipe) else compiled(recipe)
+
+    def compiled(recipe: Recipe): Running | Verdict =
       val files: List[Text] = sources(recipe)
       val javas: List[Text] = recipe.java.bind(Construction.files(root, _))
       val key: Text = keyed(recipe, files, javas)
@@ -699,8 +945,12 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           val universal: List[Text] =
             backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_))
 
+          val informed: List[Text] =
+            manifest(recipe, key, universal + recipe.options).lay(List[Text]()): file =>
+              List(t"-Xmacro-settings:build.manifest=$file")
+
           val options: List[Text] =
-            universal + recipe.options + reporting + plugins + List(t"-sourceroot", root)
+            universal + recipe.options + reporting + plugins + informed + List(t"-sourceroot", root)
 
           val entries: List[Text] = classpath(recipe)
 
@@ -720,7 +970,9 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           // Where the step is compiled: on another machine of the swarm, if one has its turn
           // and room, and otherwise here. A plugin the compiler's own backend needs is one
           // of its options, and travels as the others do.
-          val seat: Optional[Farm.Line] = Farm.seat(locals.get < width)
+          // A step which crosses to another universe is compiled here, where that is.
+          val seat: Optional[Farm.Line] =
+            if recipe.crossings.nil then Farm.seat(locals.get < width) else Unset
           if seat.absent then locals.incrementAndGet()
           val told: List[Text] = universal + recipe.options + reporting
           val carried: List[Text] = told.filter(_.starts(t"-Xplugin:")).map(_.skip(9))
@@ -978,8 +1230,22 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         val began: Long = now()
 
         def linked(): Linking.Linked = Caching.pending().lay(Linking.Linked.Failed(Nil, 0L)): pending =>
+          // An executable of a crate was linked when the crate was compiled, and is where
+          // the crate is.
+          def taken(): Linking.Linked =
+            val made: Optional[Text] = recipes.at(step).let: recipe =>
+              triple(step).let: triple =>
+                t"${out(step)}/${Rust.program(Rust.name(step.module, recipe.rustc), triple)}"
+
+            val target: Text = t"$pending/artifact/${product.path}"
+
+            made.let(path(_)).let(Filing.data(_)).lay(Linking.Linked.Failed(List(t"its crate made no executable, having no main.rs"), now() - began)): data =>
+              path(target).let(Filing.replace(_, data))
+              Rust.runnable(target)
+              Linking.Linked.Done(target, Caching.size(target), now() - began, Nil)
+
           val outcome: Linking.Linked =
-            Linking.link:
+            if recipes.at(step).lay(false)(crate(_)) then taken() else Linking.link:
               Linking.Job
                 ( kind      = product.`type`,
                   classes   = out(step),
@@ -1116,7 +1382,16 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                     Liras.Atoms.Sought(classpath(recipe)) )
                 ( Liras.Atoms.Filed(_) )
 
-            ledger.put(t"${step.reference} ${plan.universe}", Liras.Part(plan.universe, entry.classes, atoms))
+            ledger.parts.put(t"${step.reference} ${plan.universe}", Liras.Part(plan.universe, entry.classes, atoms))
 
-      Out.println(t"fury: built ${plan.label}: $steps steps$again$artifacts in $time, into $home")
+            val entries: List[Text] = exports.at(step).or(Nil)
+
+            val before: List[(Text, Text)] =
+              among(entries).bind { part => placed.get(part) match { case kept: Caching.Entry => List((kept.classes, kept.content)); case _ => List[(Text, Text)]() } } +
+                (entries.filter(!made.defines(_)) + standard).map { file => (file, Caching.digest(file)) }
+
+            ledger.paths.put(t"${step.reference} ${plan.universe}", before)
+
+      val count: Text = if steps == 1 then t"1 step" else t"$steps steps"
+      Out.println(t"fury: built ${plan.label}: $count$again$artifacts in $time, into $home")
       Exit.Ok

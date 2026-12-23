@@ -107,7 +107,7 @@ object Building:
     Asked(operands, universe, artifacts, fresh)
 
   // The universes which are built, and not only planned.
-  val built: Set[Text] = Set(Plan.jvm, Scalajs.universe, Scalanative.universe)
+  val built: Set[Text] = Set(Plan.jvm, Scalajs.universe, Scalanative.universe, Rust.universe)
 
   // The universe some modules are built for where none is asked for: the one each of them
   // would be built for alone, where that is the same for them all, and the JVM where it is not.
@@ -117,14 +117,14 @@ object Building:
       case _                                                 => Plan.jvm
 
   // The universe a module is built for where none is asked for: the JVM, unless the module
-  // names universes of which the JVM is not one and there is one alone.
+  // names universes of which the JVM is not one and there is one alone. A crate is built for
+  // platforms, each of which an executable of it names.
   def universe(build: Model.Build, target: Text): Text =
-    val named: List[Text] =
+    val modules: List[Model.Module] =
       build.project.bind: project =>
         project.module.filter { module => t"${project.id}/${module.name}" == target }
-        . bind(_.universe.bind(_.name))
 
-    named match
+    if modules.exists(Rust.made(_)) then Rust.universe else modules.bind(_.universe.bind(_.name)) match
       case only :: Nil if only != Plan.jvm => only
       case _                               => Plan.jvm
 
@@ -157,6 +157,15 @@ object Building:
                 project.module.filter { module => t"${project.id}/${module.name}" == target }
                 . bind(_.artifact)
 
+            def crate(target: Text): Boolean =
+              build.project.exists: project =>
+                project.module.exists: module =>
+                  t"${project.id}/${module.name}" == target && Rust.made(module)
+
+            def origin(target: Text, kind: Text): Optional[Text] =
+              if crate(target) && Linking.family(kind) == Linking.executable then Rust.realm(kind)
+              else Linking.universe(kind)
+
             def paths(target: Text): List[Text] = products(target).map(_.path)
 
             // The LIRA files to make of a module, and the universes each has a section for:
@@ -187,7 +196,7 @@ object Building:
             val wanted: List[Text] =
               val made: List[Text] = targets.bind: target =>
                 products(target).filter { product => artifacts.nil || artifacts.has(product.path) }
-                . bind { product => Linking.universe(product.`type`).lay(List[Text]())(List(_)) }
+                . bind { product => origin(target, product.`type`).lay(List[Text]())(List(_)) }
                 . bind: from =>
                     if Universes.covers(universe, from) then List(from)
                     else if Universes.covers(from, universe) then List(universe)
@@ -225,7 +234,29 @@ object Building:
                 else
                   val root: Text = reading.file.parent.let(_.encode).or(t"/")
 
-                  val ledger: Construction.Ledger = java.util.concurrent.ConcurrentHashMap()
+                  val ledger: Construction.Ledger = Construction.Ledger()
+
+                  // What any step of a plan crosses to another universe for is built for that
+                  // universe before the plan is: every such module, as one build for each.
+                  val crossings: List[Recipe.Crossing] = plans.bind: plan =>
+                    val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe)
+                    plan.steps.linearized.bind { step => recipes.at(step).lay(List[Recipe.Crossing]())(_.crossings) }
+
+                  val crossed: List[Outcome] =
+                    crossings.map(_.universe).to[Set].to[List].map: universe =>
+                      val needed: List[Text] =
+                        crossings.filter(_.universe == universe).map(_.step.reference).to[Set].to[List]
+
+                      Plan.of(build, needed, universe) match
+                        case fault: Plan.Fault =>
+                          Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+                          NoPlan
+
+                        case plan: Plan.Planned =>
+                          val count: Int = needed.count { _ => true }
+                          Out.println(t"fury: for $universe, which $count of the modules are had for as well:")
+                          Out.println(t"")
+                          Construction.run(build, plan, root, width, Map(), universe, fresh, ledger)
 
                   val outcomes: List[Outcome] = plans.map: plan =>
                     if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
@@ -249,16 +280,15 @@ object Building:
                         files(target).count: product =>
                           val parts: List[Liras.Part] = plans.bind: plan =>
                             if !forms(target).has(plan.universe) then Nil else
-                              ledger.get(t"$target ${plan.universe}") match
-                                case part: Liras.Part => List(part)
-                                case _                => Nil
+                              ledger.part(target, plan.universe).lay(List[Liras.Part]())(List(_))
 
                           val file: Text = t"${Construction.home(root)}/$target/artifacts/${product.path}"
                           !filed(target, product.path, parts, file)
 
                       . total
 
-                  if unfiled > 0 then BuildFailed else outcomes.seek(_ != Exit.Ok).or(Exit.Ok) ):
+                  if unfiled > 0 then BuildFailed
+                  else (crossed + outcomes).seek(_ != Exit.Ok).or(Exit.Ok) ):
               fault =>
                 Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
                 NoPlan

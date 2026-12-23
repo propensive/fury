@@ -122,19 +122,19 @@ object Scalanative extends Backend:
 
   // Pinned for the releases this was built with: Scala Native 0.5.13 and the compiler's own.
   val hashes: Map[Text, Text] =
-    val scala: Text = t"3.11.0-993525155de81015-pro-1.8.1"
-    val proscala: Text = t"https://github.com/propensive/proscala/releases/download/1.8.1"
+    val scala: Text = t"3.11.0-bbeed1c590c14743-pro-1.9.0"
+    val proscala: Text = t"https://github.com/propensive/proscala/releases/download/1.9.0"
     val native: Text = t"https://repo1.maven.org/maven2/org/scala-native"
 
     def central(name: Text): Text = t"$native/${name}_native0.5_3/0.5.13/${name}_native0.5_3-0.5.13.jar"
 
     Map
       ( t"$proscala/nscplugin_3-$scala.jar" ->
-          t"34e96baa079df47906d81c27cf47b475b6c6b03f38b043fcdf4812a08307863b",
+          t"c722d1afd86132f26620540780569d54cf3fb2de23ab5624b4abda734f86388d",
         t"$proscala/proscala-library_native0.5_3-$scala.jar" ->
-          t"d16ae5ba75e840de5c77dbb8820875d5a8f9513fc772dd1c3b00f021d4cc4c2b",
+          t"83dd7c023e2092d5299f99aa07cbfe9bc9321f61a66eafcf90718d97ae47e1ab",
         t"$proscala/scalalib_native0.5_3-$scala.jar" ->
-          t"992681082735768dda298a42e6468a2d6f0d3200ebc37917078138b10c4bd223",
+          t"f6a7f5e6eff139b0e2f4afb63411271e691f516e319b173dd0474f468b201138",
         central(t"javalib") -> t"fab39b1301be6f8f7978348c95c89ea9b9d9f1851b07cc2265271dd38a98f71b",
         central(t"auxlib") -> t"a57fe0b446baa562f9f1a5aab5cd671acf08a7527aafbbb4ae2383248d6d6c15",
         central(t"clib") -> t"5db6f51d3975a42058a4fb0d2c27d2e6fe8d6b943aeb2f8c97e7b7b4df7d0d07",

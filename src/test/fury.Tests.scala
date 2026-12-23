@@ -253,6 +253,43 @@ project plays
   // A build which uses what the lint looks at, and in which it finds nothing: three universes,
   // a distributed compiler, a toolchain which extends another, a constituent the build builds, a
   // generator, artifacts, an option, and commands which build, select and run.
+  // A crate of the build's own, with a crate from beyond it which another name is known by.
+  private val rusty: Text = List(
+    t"tel 1.0",
+    t"",
+    t"toolchain rust",
+    t"  tool rustc rust-lang.org/rust nightly-2026-11-22",
+    t"    set edition 2024",
+    t"    set opt-level z",
+    t"    set lto",
+    t"",
+    t"project plays",
+    t"  use rust",
+    t"",
+    t"  module prompter",
+    t"    source src/prompter/*.rs",
+    t"    include cue-sheet",
+    t"    universe native/windows",
+    t"      include call-boy",
+    t"    artifact prompter exe/linux/arm64",
+    t"    artifact prompter.exe exe/windows/amd64/gnu",
+    t"",
+    t"  module cue-sheet",
+    t"    include https://static.crates.io/crates/cue-sheet/cue-sheet-1.0.0.crate",
+    t"    tool rustc",
+    t"      set edition 2021",
+    t"      set crate-name cues",
+    t"      set alias sheet",
+    t"      set feature std",
+    t"      set cfg has_total_cmp",
+    t"      set link-search lib",
+    t"",
+    t"  module call-boy",
+    t"    source src/call-boy/lib.rs",
+    t"",
+    t"  module hamlet",
+    t"    source src/hamlet/*.scala" ).join(t"\n")
+
   private val broad: Text = List(
     t"tel 1.0",
     t"",
@@ -1325,6 +1362,33 @@ project plays
 
       . assert(_ == List(t"src/hamlet/*.scala", t"src/hamlet/**/*.java"))
 
+      test(m"a module which is included may be had for another universe as well"):
+        val source: Text =
+          t"tel 1.0\n\nproject plays\n  module hamlet\n    source src/hamlet/*.scala\n"+
+            t"    universe jvm sjsir\n  module macbeth\n    source src/macbeth/*.scala\n"+
+            t"  module lear\n    source src/lear/*.scala\n    include hamlet\n      cross sjsir\n"+
+            t"    include macbeth\n      cross nir\n"
+
+        val build = decoded(source.read[Tel])
+
+        val crossings: List[Text] =
+          Recipe(build).at(Plan.Step(t"plays", t"lear")).lay(List(t"absent")): recipe =>
+            recipe.crossings.map { crossing => t"${crossing.step.reference} ${crossing.universe}" }
+
+        (crossings, Lint(build).filter(_.error).map(_.message).count { _ => true })
+
+      . assert(_ == (List(t"plays/hamlet sjsir", t"plays/macbeth nir"), 0))
+
+      test(m"what is had for another universe must be built for it"):
+        val source: Text =
+          t"tel 1.0\n\nproject plays\n  module hamlet\n    source src/hamlet/*.scala\n"+
+            t"    universe jvm\n  module lear\n    source src/lear/*.scala\n"+
+            t"    include hamlet\n      cross sjsir\n"
+
+        Lint(decoded(source.read[Tel])).filter(_.error).map(_.message)
+
+      . assert(_ == List(t"project plays: module lear: include hamlet: cross sjsir: hamlet is not built for sjsir"))
+
       test(m"a step has what its module says, and what the universe it is built for adds"):
         def recipe(universe: Text): List[Text] =
           Recipe(decoded(platforms.read[Tel]), universe).at(Plan.Step(t"plays", t"macbeth"))
@@ -1600,6 +1664,95 @@ project plays
             bad.lay(List[Text]())(_.run.notices.map(_.file.ends(t"/src/yorick.scala")).map(_.toString.tt)) )
 
       . assert(_ == (true, true, true, true, true, true, List(t"true")))
+
+    suite(m"Crates"):
+      def crate(module: Text, universe: Text): Optional[Recipe] =
+        Recipe(decoded(rusty.read[Tel]), universe).at(Plan.Step(t"plays", module))
+
+      test(m"a module with Rust for a source, or the archive of a crate, is a crate"):
+        decoded(rusty.read[Tel]).project.bind(_.module).map { module => (module.name, Rust.made(module)) }
+
+      . assert:
+          _ == List((t"prompter", true), (t"cue-sheet", true), (t"call-boy", true), (t"hamlet", false))
+
+      test(m"a crate is built for platforms, and an executable of it names one"):
+        val build = decoded(rusty.read[Tel])
+
+        ( Building.universe(build, t"plays/prompter"), Building.universe(build, t"plays/hamlet"),
+          Rust.realm(t"exe/windows/amd64/gnu"), Rust.realm(t"exe") )
+
+      . assert(_ == (t"native", t"jvm", t"native/windows/amd64/gnu", Unset))
+
+      test(m"what is built for a platform's own universe is never built for another's"):
+        ( Universes.settled(t"native/linux/arm64", Set(t"native/linux")),
+          Universes.settled(t"native/linux/arm64", Set()) )
+
+      . assert(_ == (t"native/linux/arm64", t"native/linux/arm64"))
+
+      test(m"a crate's compiler is told what its toolchain says and then what it says itself"):
+        crate(t"cue-sheet", t"native/linux/arm64").lay(List[Text]())(_.rustc)
+
+      . assert:
+          _ == List
+                ( t"-Clto", t"--edition=2021", t"-Copt-level=z", t"--crate-name=cues", t"--alias=sheet",
+                  t"--cfg=feature=std", t"--cfg", t"has_total_cmp", t"--link-search=lib" )
+
+      test(m"the release of Rust a crate is compiled with is its tool's"):
+        crate(t"prompter", t"native/linux/arm64").let(_.release)
+
+      . assert(_ == t"nightly-2026-11-22")
+
+      test(m"a library is compiled to what a linker optimizes, and an executable is optimized"):
+        val options = crate(t"cue-sheet", t"native/linux/arm64").lay(List[Text]())(_.rustc)
+        (Rust.told(options, false), Rust.told(options, true).filter(_.starts(t"-Cl")))
+
+      . assert:
+          _ ==
+            ( List
+                ( t"-Clinker-plugin-lto", t"--edition=2021", t"-Copt-level=z", t"--cfg", t"feature=\"std\"",
+                  t"--cfg", t"has_total_cmp" ),
+              List(t"-Clto") )
+
+      test(m"a crate is known by its name, with each `-` a `_`, or by those it is given"):
+        val options = crate(t"cue-sheet", t"native/linux/arm64").lay(List[Text]())(_.rustc)
+
+        ( Rust.names(t"cue-sheet", options), Rust.names(t"call-boy", Nil), Rust.searches(options),
+          Rust.root(options) )
+
+      . assert(_ == (List(t"cues", t"sheet"), List(t"call_boy"), List(t"lib"), Unset))
+
+      test(m"a crate includes for a platform what it says for one which covers it"):
+        ( crate(t"prompter", t"native/windows/amd64/gnu").lay(List[Text]())(_.includes.map(_.module)),
+          crate(t"prompter", t"native/linux/arm64").lay(List[Text]())(_.includes.map(_.module)) )
+
+      . assert(_ == (List(t"cue-sheet", t"call-boy"), List(t"cue-sheet")))
+
+      test(m"the compiler is given each crate by its names, and told one crate from another"):
+        val job =
+          Rust.Job
+            ( compiler = t"rustc", crate = t"prompter", binary = true, root = t"/plays/src/prompter/main.rs",
+              options = List(t"-Clto", t"--edition=2024", t"--alias=cue"), triple = t"aarch64-unknown-linux-gnu",
+              externs = List((t"cues", t"/kept/libcues.rlib"), (t"sheet", t"/kept/libcues.rlib")),
+              dependencies = List(t"/kept"), searches = List(t"/crate/lib"), directory = t"/out",
+              linker = t"/scripts/zig-cc.sh", dlltool = Unset, foreign = false, base = t"/plays",
+              identity = t"plays/prompter" )
+
+        Rust.command(job)
+
+      . assert:
+          _ == List
+                ( t"rustc", t"--crate-name", t"prompter", t"--crate-type", t"bin",
+                  t"/plays/src/prompter/main.rs", t"--target", t"aarch64-unknown-linux-gnu", t"--out-dir",
+                  t"/out", t"--color=never", t"--remap-path-prefix=/plays=.", t"-Cmetadata=plays/prompter",
+                  t"-Clto", t"--edition=2024", t"-L", t"dependency=/kept", t"-L", t"native=/crate/lib",
+                  t"--extern", t"cues=/kept/libcues.rlib", t"--extern", t"sheet=/kept/libcues.rlib",
+                  t"-Clinker=/scripts/zig-cc.sh" )
+
+      test(m"Zig links for the platforms it has a name for"):
+        ( Rust.target(t"aarch64-apple-darwin"), Rust.target(t"x86_64-pc-windows-gnu"),
+          Rust.target(t"x86_64-pc-windows-msvc") )
+
+      . assert(_ == (t"aarch64-macos", t"x86_64-windows-gnu", Unset))
 
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):

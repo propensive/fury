@@ -266,6 +266,7 @@ record Dependency
   field module ModuleRef
   field selector Selector optional
   field hash Digest optional
+  field cross Realm optional repeatable
 
 # Egress settings under `set` are build-tool config only: closed artifacts are
 # identified by digest, so they never need a manifest home. Platforms instantiate
