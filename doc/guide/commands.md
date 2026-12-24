@@ -105,6 +105,7 @@ column  Schedule
 column  What it does
 row  `fixed <count>`  compiles no more than that many steps on this machine at once
 row  `unbounded`      compiles every step as soon as it can be
+row  `learned`        compiles as many at once as this machine has been seen to gain by
 ```
 
 Either may be followed by the order steps are taken in when more are ready than can start:
@@ -116,6 +117,16 @@ row  `planned`   the earliest in the build's plan, which is what is assumed
 row  `critical`  the one with the most source in the longest chain of steps which wait for it
 row  `largest`   the one with the most source of its own
 ```
+
+`learned` takes no order: it starts the step with the longest chain of work waiting on it,
+by how long each step of the chain took when it was last compiled, or by its size if it
+never was. It starts another only while one more step makes the machine do more work in all.
+What it knows of that it has from the builds this machine has run, under any schedule: how
+long each step takes alone, and how much slower each is for every other compiled beside it.
+A number of steps it has hardly seen it tries, which is how it finds where more stops
+helping. Another program's load counts as so many steps, and nothing more is started while
+the daemon's heap is nearly full. What it has learned is kept in
+`~/.local/state/fury/model`, one file for each machine, and may be deleted.
 
 A step with nothing to compile, or which was compiled before, takes no room and is never
 kept waiting. Steps given to another machine of a [swarm](swarm.md) are counted against
