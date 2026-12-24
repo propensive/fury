@@ -1754,6 +1754,498 @@ project plays
 
       . assert(_ == (t"aarch64-macos", t"x86_64-windows-gnu", Unset))
 
+    suite(m"A step which is compiled once"):
+      def ran(result: Compiler.Result, millis: Long): Dotty.Run = Dotty.Run(result, Nil, millis)
+
+      test(m"the first to claim a key leads, and the next follows and is given what the first made"):
+        val key = t"underway-shared"
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            val waiting: Boolean = follow.outcome.absent
+            lead.land(ran(Compiler.Result.Success, 12L), Unset, t"/elsinore")
+
+            ( waiting, follow.by, follow.settled, follow.await().let(_.run.millis).or(0L),
+              follow.await().let(_.root).or(t"") )
+
+          case _ =>
+            (false, t"", true, 0L, t"")
+
+      . assert(_ == (true, t"hamlet", false, 12L, t"/elsinore"))
+
+      test(m"a follower waits for its leader, on a thread of its own"):
+        val key = t"underway-awaited"
+        val got = java.util.concurrent.atomic.AtomicLong(0L)
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            val wait: Runnable = () => got.set(follow.await().let(_.run.millis).or(-1L))
+            val thread = Thread(wait, "fury-test-follower")
+            thread.start()
+            Thread.sleep(50)
+            val before: Long = got.get
+            lead.land(ran(Compiler.Result.Success, 33L), Unset, t"/")
+            thread.join(5000)
+            (before, got.get)
+
+          case _ =>
+            (-1L, -1L)
+
+      . assert(_ == (0L, 33L))
+
+      test(m"a key which has landed is led by the next to claim it"):
+        val key = t"underway-again"
+
+        def leads(): Boolean = Underway.claim(key, t"hamlet") match
+          case lead: Underway.Lead =>
+            lead.land(ran(Compiler.Result.Success, 1L), Unset, t"/")
+            true
+
+          case _ =>
+            false
+
+        (leads(), leads())
+
+      . assert(_ == (true, true))
+
+      test(m"a follower whose leader gave up has nothing, and the key is free"):
+        val key = t"underway-abandoned"
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            lead.abandon()
+            lead.land(ran(Compiler.Result.Success, 5L), Unset, t"/")
+
+            val free: Boolean = Underway.claim(key, t"laertes") match
+              case next: Underway.Lead =>
+                next.abandon()
+                true
+
+              case _ =>
+                false
+
+            (follow.await().absent, free)
+
+          case _ =>
+            (false, false)
+
+      . assert(_ == (true, true))
+
+      test(m"a step which failed is remembered, until it is compiled again"):
+        val key = t"underway-failed"
+
+        val first: Text = Underway.claim(key, t"hamlet") match
+          case lead: Underway.Lead =>
+            lead.land(ran(Compiler.Result.Failure, 7L), Unset, t"/")
+            t"led"
+
+          case _ =>
+            t"followed"
+
+        val second: (Boolean, Long) = Underway.claim(key, t"ophelia") match
+          case follow: Underway.Follow =>
+            (follow.settled, follow.await().let(_.run.millis).or(0L))
+
+          case lead: Underway.Lead =>
+            lead.abandon()
+            (false, 0L)
+
+        val third: Text = Underway.claim(key, t"laertes", again = true) match
+          case lead: Underway.Lead =>
+            lead.land(ran(Compiler.Result.Success, 9L), Unset, t"/")
+            t"led"
+
+          case _ =>
+            t"followed"
+
+        val fourth: Text = Underway.claim(key, t"horatio") match
+          case lead: Underway.Lead =>
+            lead.abandon()
+            t"led"
+
+          case _ =>
+            t"followed"
+
+        (first, second, third, fourth)
+
+      . assert(_ == (t"led", (true, 7L), t"led", t"led"))
+
+      test(m"a follower is told how far its leader's compiler has got"):
+        val key = t"underway-progress"
+        val heard = java.util.concurrent.atomic.AtomicReference[Text](t"")
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            follow.heed { (progress: Compiler.Progress) => heard.set(progress.stage) }
+            lead.advance(Compiler.Progress(0.5, t"typer"))
+            lead.abandon()
+            heard.get.nn
+
+          case _ =>
+            t"unclaimed"
+
+      . assert(_ == t"typer")
+
+    suite(m"A build which is stopped"):
+      import probates.cancelProbate
+      import threads.platformThreads
+
+      def ran(result: Compiler.Result, millis: Long): Dotty.Run = Dotty.Run(result, Nil, millis)
+
+      test(m"a compilation is stopped once, by whatever says how after it is asked or before"):
+        val stop = Halting.Stop()
+        val count = java.util.concurrent.atomic.AtomicInteger(0)
+        val early: Runnable = () => count.incrementAndGet()
+        val late: Runnable = () => count.addAndGet(10)
+        stop.arm(early)
+        val before: (Boolean, Int) = (stop.stopped, count.get)
+        stop.stop()
+        stop.stop()
+        val between: (Boolean, Int) = (stop.stopped, count.get)
+        stop.arm(late)
+        (before, between, count.get)
+
+      . assert(_ == ((false, 0), (true, 1), 11))
+
+      test(m"a compiler which its leader leaves is stopped, where nothing follows it"):
+        Underway.claim(t"halting-alone", t"hamlet") match
+          case lead: Underway.Lead =>
+            val before: Boolean = lead.stop.stopped
+            val stopping: Boolean = lead.leave()
+            lead.leave()
+            lead.abandon()
+            (before, stopping, lead.stop.stopped)
+
+          case _ =>
+            (true, false, false)
+
+      . assert(_ == (false, true, true))
+
+      test(m"a compiler which another build follows goes on, until that one leaves it too"):
+        val key = t"halting-followed"
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            val led: Boolean = lead.leave()
+            val followed: Boolean = follow.leave()
+            follow.leave()
+            val left: Boolean = lead.stop.stopped
+            lead.abandon()
+            (led, followed, left, follow.await().absent)
+
+          case _ =>
+            (true, false, false, false)
+
+      . assert(_ == (false, true, true, true))
+
+      test(m"a follower which leaves does not stop what its leader still wants"):
+        val key = t"halting-kept"
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            follow.leave()
+            val stopped: Boolean = lead.stop.stopped
+            lead.land(ran(Compiler.Result.Success, 4L), Unset, t"/")
+            (stopped, follow.await().let(_.run.millis).or(0L))
+
+          case _ =>
+            (true, 0L)
+
+      . assert(_ == (false, 4L))
+
+      test(m"a step whose compiler was stopped is not remembered to have failed"):
+        val key = t"halting-forgotten"
+
+        def leads(): Boolean = Underway.claim(key, t"hamlet") match
+          case lead: Underway.Lead =>
+            lead.leave()
+            lead.abandon()
+            true
+
+          case _ =>
+            false
+
+        (leads(), leads())
+
+      . assert(_ == (true, true))
+
+      test(m"every build under way is stopped at once, and one which is over is not"):
+        val first = Halting.open(t"the build of plays/hamlet", t"/elsinore")
+        val second = Halting.open(t"the editor", t"/elsinore", background = true)
+        val third = Halting.open(t"command dev", t"/elsinore")
+        third.close()
+        val unopened = Halting.Halt(t"the build of plays/lear", t"/")
+
+        val stopped: List[(Text, Boolean)] =
+          Halting.cancel().filter(_.directory == t"/elsinore").map { halt => (halt.label, halt.background) }
+
+        val again: List[Text] = Halting.cancel().filter(_.directory == t"/elsinore").map(_.label)
+        first.close()
+        second.close()
+        (stopped, first.stopped, second.stopped, third.stopped, unopened.stopped, again)
+
+      . assert:
+          _ == ( List((t"the build of plays/hamlet", false), (t"the editor", true)), true, true, false,
+                 false, Nil )
+
+      test(m"a build is forced by either name of the option, and put in the background by its own"):
+        List
+          ( Building.asked(List(t"plays/hamlet")),
+            Building.asked(List(t"--force", t"plays/hamlet")),
+            Building.asked(List(t"plays/hamlet", t"-f", t"--background")),
+            Building.asked(List(t"--background", t"--universe", t"sjsir", t"plays/hamlet")) )
+        . map { asked => (asked.operands, asked.fresh, asked.background, asked.universe.or(t"")) }
+
+      . assert:
+          _ == List
+                ( (List(t"plays/hamlet"), false, false, t""),
+                  (List(t"plays/hamlet"), true, false, t""),
+                  (List(t"plays/hamlet"), true, true, t""),
+                  (List(t"plays/hamlet"), false, true, t"sjsir") )
+
+      test(m"the option a build was once forced by is no longer one"):
+        val asked = Building.asked(List(t"--no-cache", t"plays/hamlet"))
+        (asked.operands, asked.fresh)
+
+      . assert(_ == (List(t"--no-cache", t"plays/hamlet"), false))
+
+      // Whether the compiler ends early is Anthology's to see to, and its driver's (Soundness
+      // 0.85.0's does not yet record that it was told to); what is tested is what Fury holds
+      // to whether it does or not, which is that nothing a stopped compiler made is kept.
+      test(m"a run of the Scala compiler which was stopped is cancelled, whatever it says of itself"):
+        val directory = java.nio.file.Files.createTempDirectory("fury-halted").nn
+        val stop = Halting.Stop()
+
+        val sources: Map[Text, Text] =
+          Map(t"${directory.toString.tt}/jester.scala" -> t"object Jester:\n  def jest(x: Int): Int = x + 1\n")
+
+        val progress: Compiler.Progress -> Unit = (progress: Compiler.Progress) => stop.stop()
+
+        val run: Dotty.Run =
+          unsafely:
+            supervise:
+              directory.toString.tt.as[Path on Linux].pipe: target =>
+                Dotty.compile(Nil, Dotty.jars(Dotty.library), sources, target, Dotty.stack)(progress, stop)
+
+        (run.cancelled, stop.stopped)
+
+      . assert(_ == (true, true))
+
+      test(m"a compiler which was stopped before it began does not begin"):
+        val directory = java.nio.file.Files.createTempDirectory("fury-halted").nn
+        val stop = Halting.Stop()
+        stop.stop()
+        val sources: Map[Text, Text] = Map(t"${directory.toString.tt}/jester.scala" -> t"object Jester")
+        val nothing: Compiler.Progress -> Unit = (progress: Compiler.Progress) => ()
+
+        val run: Dotty.Run =
+          unsafely:
+            supervise:
+              directory.toString.tt.as[Path on Linux].pipe: target =>
+                Dotty.compile(Nil, Dotty.jars(Dotty.library), sources, target, Dotty.stack)(nothing, stop)
+
+        (run.cancelled, java.nio.file.Files.exists(directory.resolve("Jester.class")))
+
+      . assert(_ == (true, false))
+
+    suite(m"Options, and what an editor is shown"):
+      // Hamlet needs Yorick, and has a mood; the ghost is for JavaScript alone.
+      def elsinore(said: List[Text]): Text =
+        ( List(t"tel 1.0", t"", t"command dev", t"  argument --mood antic", t"    option mood",
+               t"  watch *", t"  build plays/hamlet", t"    set mood sane", t"") + said +
+            List
+              ( t"", t"project plays", t"  module yorick", t"    source src/yorick/*.scala",
+                t"", t"  module hamlet", t"    source src/hamlet/*.scala", t"    include yorick",
+                t"    option mood", t"      case antic", t"      case sane",
+                t"        source src/sanity/*.scala", t"        tool scalac",
+                t"          set explicit-nulls", t"", t"  module ghost",
+                t"    source src/ghost/*.scala", t"    universe sjsir", t"" ) )
+        . join(t"\n")
+
+      def build(said: List[Text]): Model.Build = decoded(elsinore(said).read[Tel])
+      val hamlet: Plan.Step = Plan.Step(t"plays", t"hamlet")
+
+      def recipe(build: Model.Build, choices: Recipe.Choices): (List[Text], List[Text]) =
+        Recipe(build, Plan.jvm, choices).at(hamlet).lay((List[Text](), List[Text]())): recipe =>
+          (recipe.options, recipe.sources)
+
+      test(m"an option of which no case is chosen has its first, and one of which one is, that one"):
+        val plain = build(Nil)
+
+        ( recipe(plain, Recipe.Choices()),
+          recipe(plain, Recipe.Choices(everywhere = Map(t"mood" -> t"sane"))),
+          recipe(plain, Recipe.Choices(modules = Map(t"plays/hamlet" -> Map(t"mood" -> t"sane")))),
+          recipe(plain, Recipe.Choices(modules = Map(t"plays/yorick" -> Map(t"mood" -> t"sane")))),
+          recipe(plain, Recipe.Choices(everywhere = Map(t"mood" -> t"melancholy"))) )
+
+      . assert:
+          _ == ( (Nil, List(t"src/hamlet/*.scala")),
+                 (List(t"-Yexplicit-nulls"), List(t"src/hamlet/*.scala", t"src/sanity/*.scala")),
+                 (List(t"-Yexplicit-nulls"), List(t"src/hamlet/*.scala", t"src/sanity/*.scala")),
+                 (Nil, List(t"src/hamlet/*.scala")),
+                 (Nil, List(t"src/hamlet/*.scala")) )
+
+      test(m"a command chooses the case its line says, and over that the one it is given"):
+        val plain = build(Nil)
+
+        plain.command.seek(_.name == t"dev").lay(List[Text]()): command =>
+          List(Nil, List(t"--mood=antic")).map: words =>
+            val (values, _) = Commanding.read(command, words)
+            Commanding.scope(plain, command, values).choices.chosen(hamlet, t"mood").or(t"none")
+
+      . assert(_ == List(t"antic", t"antic"))
+
+      test(m"a case which an argument chooses is one its option has"):
+        val plain = build(Nil)
+
+        plain.command.seek(_.name == t"dev").lay(List[Text]()): command =>
+          Commanding.unchosen(plain, command, Commanding.read(command, List(t"--mood=mad"))(0))
+
+      . assert(_ == List(t"--mood mad: option mood of plays/hamlet has no case mad"))
+
+      test(m"with no editor block, an editor is shown each module for the universe it is built for alone"):
+        Editing.slices(build(Nil)).map { slice => (slice.universe, slice.modules) }
+
+      . assert:
+          _ == List
+                ( (t"jvm", List(t"plays/yorick", t"plays/hamlet")),
+                  (t"sjsir", List(t"plays/ghost")) )
+
+      test(m"an editor is shown a module for the first universe it prefers which the module is built for"):
+        def shown(said: List[Text]): List[(Text, List[Text])] =
+          Editing.slices(build(t"editor" :: said)).map { slice => (slice.universe, slice.modules) }
+
+        List
+          ( shown(List(t"  universe sjsir jvm")), shown(List(t"  universe jvm")),
+            shown(List(t"  module plays/hamlet")) )
+
+      . assert:
+          _ == List
+                ( List((t"sjsir", List(t"plays/yorick", t"plays/hamlet", t"plays/ghost"))),
+                  List((t"jvm", List(t"plays/yorick", t"plays/hamlet")), (t"sjsir", List(t"plays/ghost"))),
+                  List((t"jvm", List(t"plays/hamlet"))) )
+
+      test(m"an editor chooses a case for every module which has its option"):
+        val chosen = build(List(t"editor", t"  set mood sane"))
+        (recipe(chosen, Editing.choices(chosen))(0), Editing.choices(build(Nil)).nil)
+
+      . assert(_ == (List(t"-Yexplicit-nulls"), true))
+
+      test(m"the specimen's editor prefers two universes and chooses a case"):
+        decoded(document(t"build.tel")).editor.lay((List[Text](), List[Text](), List[(Text, Text)]())): editor =>
+          (editor.preferred, editor.module, editor.set.map { selection => (selection.option, selection.`case`) })
+
+      . assert(_ == (List(t"jvm", t"sjsir"), Nil, List((t"optimization", t"debug"))))
+
+      test(m"what an editor names is in the build, and is named once"):
+        def codes(said: List[Text]): List[Text] = found(elsinore(t"editor" :: said)).map(_(0))
+
+        List
+          ( codes(List(t"  module plays/lear")),
+            codes(List(t"  module plays/hamlet", t"  module plays/hamlet")),
+            codes(List(t"  universe jvm llvm")),
+            codes(List(t"  universe jvm jvm")),
+            codes(List(t"  set humour black")),
+            codes(List(t"  set mood mad")),
+            codes(List(t"  set mood sane", t"  set mood antic")),
+            codes(List(t"  universe sjsir jvm", t"  module plays/hamlet", t"  set mood sane")) )
+
+      . assert:
+          _ == List
+                ( List(t"↯/f.35.10.1"), List(t"↯/f.35.10.2"), List(t"↯/f.35.10.3"),
+                  List(t"↯/f.35.10.4"), List(t"↯/f.35.10.5"), List(t"↯/f.35.10.6"),
+                  List(t"↯/f.35.10.7"), Nil )
+
+      test(m"a command may not be called editor, which is fury's own"):
+        found(elsinore(Nil).sub(t"command dev", t"command editor")).map(_(0))
+
+      . assert(_ == List(t"↯/f.35.4.12"))
+
+    suite(m"A build which is kept up"):
+      def scratch(): Text = java.nio.file.Files.createTempDirectory("fury-kept").nn.toString.tt
+
+      def write(file: Text, text: Text): Unit =
+        val path = java.nio.file.Paths.get(file.s).nn
+        java.nio.file.Files.createDirectories(path.getParent)
+        java.nio.file.Files.write(path, text.s.getBytes("UTF-8"))
+
+      test(m"a file which is new, is gone or is otherwise has changed, and no other"):
+        val root = scratch()
+        val files = List(t"a", t"b", t"c", t"d").map { name => t"$root/$name.scala" }
+        List(t"a", t"b", t"c").each { name => write(t"$root/$name.scala", name) }
+        val before = Rebuilding.seen(files)
+        write(t"$root/b.scala", t"bb")
+        java.nio.file.Files.delete(java.nio.file.Paths.get(t"$root/c.scala".s))
+        write(t"$root/d.scala", t"d")
+        val after = Rebuilding.seen(files)
+
+        ( Rebuilding.changed(before, before), Rebuilding.changed(before, after).map(_.skip(root.length + 1)) )
+
+      . assert(_ == (Nil, List(t"b.scala", t"c.scala", t"d.scala")))
+
+      test(m"the directories listened to are those of the files and of the globs, which exist"):
+        val root = scratch()
+        write(t"$root/src/core/a.scala", t"a")
+        java.nio.file.Files.createDirectories(java.nio.file.Paths.get(t"$root/src/test".s))
+
+        val inputs =
+          Rebuilding.inputs
+            ( root, List(t"$root/src/core/a.scala", t"$root/src/core/a.scala"),
+              List(t"src/core/*.scala", t"src/test/**", t"doc/*.md", t"*.tel") )
+
+        ( inputs.files.map(_.skip(root.length + 1)),
+          inputs.directories.map { directory => if directory == root then t"." else directory.skip(root.length + 1) } )
+
+      . assert(_ == (List(t"src/core/a.scala"), List(t".", t"src/core", t"src/test")))
+
+      test(m"a plan is made from the sources of each of its steps, as its options are chosen"):
+        val root = scratch()
+
+        List(t"yorick/Skull", t"hamlet/Prince", t"sanity/Reason", t"ghost/Father").each: name =>
+          write(t"$root/src/$name.scala", name)
+
+        val build =
+          decoded:
+            List
+              ( t"tel 1.0", t"", t"project plays", t"  module yorick",
+                t"    source src/yorick/*.scala", t"  module hamlet", t"    source src/hamlet/*.scala",
+                t"    include yorick", t"    option mood", t"      case antic", t"      case sane",
+                t"        source src/sanity/*.scala", t"  module ghost",
+                t"    source src/ghost/*.scala", t"" )
+            . join(t"\n").read[Tel]
+
+        List(Recipe.Choices(), Recipe.Choices(everywhere = Map(t"mood" -> t"sane"))).map: choices =>
+          Rebuilding.sources(build, List(t"plays/hamlet"), Plan.jvm, choices, root)(0)
+          . map(_.skip(root.length + 1)).order(_.s)
+
+      . assert:
+          _ == List
+                ( List(t"src/hamlet/Prince.scala", t"src/yorick/Skull.scala"),
+                  List(t"src/hamlet/Prince.scala", t"src/sanity/Reason.scala", t"src/yorick/Skull.scala") )
+
+      test(m"two builds which give the compiler of one step different things are found, and no others"):
+        def told(options: List[Text]): Rebuilding.Told = Rebuilding.Told(t"key", options)
+
+        val mine: Map[Text, Rebuilding.Told] =
+          Map
+            ( t"plays/hamlet for jvm" -> told(List(t"-deprecation", t"-Wunused:all")),
+              t"plays/yorick for jvm" -> told(List(t"-deprecation")),
+              t"plays/lear for jvm"   -> told(List(t"-feature")) )
+
+        val theirs: Map[Text, Rebuilding.Told] =
+          Map
+            ( t"plays/hamlet for jvm"   -> told(List(t"-Yexplicit-nulls", t"-deprecation")),
+              t"plays/yorick for jvm"   -> told(List(t"-deprecation")),
+              t"plays/hamlet for sjsir" -> told(List(t"-scalajs")) )
+
+        Rebuilding.differences(t"the editor", mine, List((t"command dev", theirs))).map: difference =>
+          (difference.step, difference.other, difference.mine, difference.theirs)
+
+      . assert:
+          _ == List
+                ( ( t"plays/hamlet for jvm", t"command dev", List(t"-Wunused:all"),
+                    List(t"-Yexplicit-nulls") ) )
+
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):
         SchemaError(SchemaError.Reason.Absent(t"none.schema.tel")).bolt.text

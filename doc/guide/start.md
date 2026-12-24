@@ -143,8 +143,8 @@ The first line names the compiler, which is the one Fury was built with.
 On a terminal the build is shown on a board which fills the screen: the same report, above
 a bar for each step being compiled, which says how far its compiler has got, and one for
 the build as a whole. When the build ends the board closes and the whole report is printed.
-Escape or Ctrl+C abandons a build: no further step is started, and those being compiled are
-waited for.
+Escape or Ctrl+C [stops a build](commands.md#stopping-a-build): no further step is started,
+the compilers of those being compiled are stopped, and the status is 130.
 
 A step which fails is shown with its errors, each with its source lines; the steps which
 need it are not attempted, and the status is 5.

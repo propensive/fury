@@ -45,9 +45,15 @@ object Unfinished extends Status(7, t"the command has steps which nothing carrie
 // argument at all: a command takes nothing it does not say it takes (fury.md §12).
 //
 // A command is carried out as far as Fury can yet carry anything out: the modules it builds,
-// and those it runs, are built together, as one plan. Nothing runs a module yet, extracts from
-// the store or watches a file, and a step's choice of option changes nothing, so each of
+// and those it runs, are built together, as one plan. A `set` line beneath a module chooses a
+// case of an option of that module, and so does an argument which names an option, which
+// stands over the line. Nothing runs a module yet, or extracts from the store, so each of
 // these is said, and a command with a `run` or an `extract` does not succeed.
+//
+// A command with a `watch` line is kept up (`Rebuilding`): it is carried out, and again
+// whenever a file its `watch` lines name changes, until Ctrl+C. A `watch` line names files by
+// a glob from the root of the build, as a `source` line does; and `watch *` is every file the
+// command is built from, with the build file itself.
 //
 // Fury's own subcommands are not to be had: a command with the name of one is an error of the
 // build file, and is never run.
@@ -56,7 +62,9 @@ object Commanding:
 
   // The subcommands which are Fury's own, or Pyrocosm's for every tool.
   val reserved: Set[Text] =
-    Set(t"check", t"build", t"edit", t"about", t"install", t"quit", t"upgrade", t"swarm", t"serve", t"stop")
+    Set
+      ( t"check", t"build", t"cancel", t"edit", t"editor", t"cache", t"about", t"install", t"quit",
+        t"upgrade", t"swarm", t"serve", t"stop" )
 
   // The commands of the build file at or above a directory, but for any with a name of Fury's
   // own, which `fury check` refuses.
@@ -147,36 +155,26 @@ object Commanding:
 
     recur(arguments, false)
 
-  def run(directory: Text, command: Model.Command, words: List[Text], width: Int)
-    ( using Stdio, Console, Environment, Monitor, Resident )
-  :   Outcome =
+  // What a command builds: its modules, each once, where it is first named; the universes
+  // they are built for; the artifacts each chooses; and the cases each chooses of its options.
+  case class Scope
+    ( modules: List[Text],
+      realms:  List[Text],
+      chosen:  Map[Text, List[Text]],
+      choices: Recipe.Choices )
 
-    Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
-      reading.build.lay[Outcome](Check.failed(reading, width)): build =>
-        if !Check.report(reading, width) then CheckFailed else
-          val (values, faults) = read(command, words)
+  // The modules of a build, by their names.
+  private def modules(build: Model.Build): Map[Text, Model.Module] = Map.build: modules =>
+    build.project.each: project =>
+      project.module.each: module =>
+        val name: Text = t"${project.id}/${module.name}"
+        if !modules.defines(name) then modules(name) = module
 
-          if !faults.nil then
-            val label: Text = FuryBolts(FuryBolts.core, 19).label
-            faults.each { fault => Out.println(t"fury: $label $fault") }
-            usage(command)
-            Misused
-          else
-            val root: Text = reading.file.parent.let(_.encode).or(t"/")
-            carry(build, command, values, root, width)
+  // The options of a module: its own, and those of its universes' blocks.
+  private def options(module: Model.Module): List[Model.Axis] =
+    module.option + module.universe.bind(_.option)
 
-  // How a command is given its arguments.
-  private def usage(command: Model.Command)(using Stdio): Unit =
-    val arguments: List[Text] = command.argument.map { argument => t"[${argument.name} <value>]" }
-    Out.println(t"usage: fury ${(command.name :: arguments).join(t" ")}")
-
-  private def carry
-    ( build: Model.Build, command: Model.Command, values: Map[Text, Text], root: Text, width: Int )
-    ( using Stdio, Console, Environment, Monitor, Resident )
-  :   Outcome =
-
-    val label: Text = FuryBolts(FuryBolts.core, 20).label
-
+  def scope(build: Model.Build, command: Model.Command, values: Map[Text, Text]): Scope =
     // Each module once, where it is first named: those to build, then those to run.
     val modules: List[Text] = List.build: modules =>
       val seen: Set[Text] = Set.build: seen =>
@@ -194,29 +192,6 @@ object Commanding:
       command.build.each: step =>
         if !step.artifact.nil then chosen(step.module) = step.artifact
 
-    // What the command says which changes nothing yet.
-    val ignored: List[Text] = List.build: ignored =>
-      if !command.watch.nil then ignored.add(t"it is built once: nothing watches a file yet")
-
-      command.build.each: step =>
-        if !step.set.nil
-        then ignored.add(t"build ${step.module}: its options are not chosen yet")
-
-
-    // What the command says which is not done at all.
-    val undone: List[Text] = List.build: undone =>
-      command.run.each: step =>
-        val told: List[Text] = step.argument.map: argument =>
-          if argument.starts(t"$$") then values.at(argument.skip(1)).or(t"") else argument
-
-        val line: Text = (step.module :: told).join(t" ")
-        undone.add(t"run $line: nothing runs a module yet")
-
-      command.extract.each: step =>
-        undone.add(t"extract ${step.module} ${step.entry}: nothing is extracted yet")
-
-    ignored.each { message => Out.println(t"fury: command ${command.name}: $message") }
-
     // The universes to build for, which is the one, unless the modules are crates: a crate is
     // built for the platform of each executable of it which is to be made.
     val realms: List[Text] = if universe != Rust.universe then List(universe) else
@@ -233,6 +208,146 @@ object Commanding:
                       seen.add(realm)
                       realms.add(realm)
 
+    // The case each module chooses of each of its options: what its lines say, and over that
+    // what an argument which names an option was given, for each module which has the option.
+    val declared: Map[Text, Model.Module] = this.modules(build)
+
+    val selected: List[(Text, Model.Selection)] =
+      command.build.bind { step => step.set.map((step.module, _)) } +
+        command.run.bind { step => step.set.map((step.module, _)) }
+
+    val argued: List[(Text, Text)] = command.argument.bind: argument =>
+      argument.option.lay(List[(Text, Text)]()): option =>
+        values.at(argument.key).lay(List[(Text, Text)]()) { value => List((option, value)) }
+
+    val choices: Map[Text, Map[Text, Text]] = Map.build: choices =>
+      modules.each: module =>
+        val own: Map[Text, Text] = Map.build: own =>
+          selected.each { (name, selection) => if name == module then own(selection.option) = selection.`case` }
+
+          argued.each: (option, value) =>
+            if declared.at(module).lay(false)(options(_).exists(_.name == option)) then own(option) = value
+
+        if !own.nil then choices(module) = own
+
+    Scope(modules, realms, chosen, Recipe.Choices(modules = choices))
+
+  // What is wrong with the cases a command's arguments choose: an argument which names an
+  // option is given a case, and a module of the command which has that option has that case.
+  def unchosen(build: Model.Build, command: Model.Command, values: Map[Text, Text])
+  :   List[Text] =
+
+    val declared: Map[Text, Model.Module] = modules(build)
+
+    command.argument.bind: argument =>
+      argument.option.lay(List[Text]()): option =>
+        values.at(argument.key).lay(List[Text]()): value =>
+          (command.build.map(_.module) + command.run.map(_.module)).bind: module =>
+            declared.at(module).lay(List[Text]()): found =>
+              options(found).filter(_.name == option).bind: axis =>
+                if axis.`case`.exists(_.name == value) then Nil
+                else List(t"${argument.name} $value: option $option of $module has no case $value")
+
+  // The files whose changes carry a command out again: those its `watch` lines name, each a
+  // glob from the root, where `*` is every file the command is built from and the build file.
+  // A build file which cannot be read is watched alone, until it can.
+  private def watched(directory: Text, name: Text, words: List[Text], root: Text): Rebuilding.Inputs =
+    val file: List[Text] = Buildfile.locate(directory).lay(List[Text]()) { path => List(path.encode) }
+
+    val found: Optional[(List[Text], List[Text])] =
+      Buildfile.in(directory).let(_.build).let: build =>
+        build.command.seek(_.name == name).let: command =>
+          val scope: Scope = this.scope(build, command, read(command, words)(0))
+
+          val all: List[(List[Text], List[Text])] = scope.realms.map: realm =>
+            Rebuilding.sources(build, scope.modules, realm, scope.choices, root)
+
+          val named: List[Text] = command.watch.map(_.pattern).filter(_ != t"*")
+          val every: Boolean = command.watch.exists(_.pattern == t"*")
+
+          ( (if every then file + all.bind(_(0)) else Nil) + named.bind(Construction.files(root, _)),
+            (if every then all.bind(_(1)) else Nil) + named )
+
+    found.lay(Rebuilding.inputs(root, file, Nil)) { (files, globs) => Rebuilding.inputs(root, files, globs) }
+
+  def run
+    ( directory: Text,
+      command:   Model.Command,
+      words:     List[Text],
+      width:     Int,
+      halt:      Halting.Halt = Halting.Halt() )
+    ( using Stdio, Console, Environment, Monitor, Resident, Watcher )
+  :   Outcome =
+
+    // The command as the build file has it now, which is not as it had it when a file of
+    // it has since changed.
+    def once(first: Boolean, record: Optional[Rebuilding.Account]): Outcome =
+      Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
+        reading.build.lay[Outcome](Check.failed(reading, width)): build =>
+          if !Check.report(reading, width) then CheckFailed else
+            val current: Model.Command = build.command.seek(_.name == command.name).or(command)
+            val (values, faults) = read(current, words)
+            val wrong: List[Text] = faults + (if faults.nil then unchosen(build, current, values) else Nil)
+
+            if !wrong.nil then
+              val label: Text = FuryBolts(FuryBolts.core, 19).label
+              wrong.each { fault => Out.println(t"fury: $label $fault") }
+              usage(current)
+              Misused
+            else
+              val root: Text = reading.file.parent.let(_.encode).or(t"/")
+              carry(build, current, values, root, width, first, record, halt)
+
+    if command.watch.nil then once(true, Unset) else
+      Buildfile.locate(directory).lay[Outcome](Check.missing(directory)): file =>
+        val root: Text = file.parent.let(_.encode).or(t"/")
+
+        // What is carried out holds the monitor and the resident which `keep` is given too,
+        // which the two do not contend for; it is vouched pure, as the work of a board is.
+        val files: () -> Rebuilding.Inputs =
+          scala.caps.unsafe.unsafeAssumePure(() => watched(directory, command.name, words, root))
+
+        val again: (Boolean, Rebuilding.Account) -> Outcome =
+          scala.caps.unsafe.unsafeAssumePure: (first: Boolean, record: Rebuilding.Account) =>
+            once(first, record)
+
+        Rebuilding.keep[Outcome](t"command ${command.name}", root, halt)(files)(again)
+
+  // How a command is given its arguments.
+  private def usage(command: Model.Command)(using Stdio): Unit =
+    val arguments: List[Text] = command.argument.map { argument => t"[${argument.name} <value>]" }
+    Out.println(t"usage: fury ${(command.name :: arguments).join(t" ")}")
+
+  private def carry
+    ( build:   Model.Build,
+      command: Model.Command,
+      values:  Map[Text, Text],
+      root:    Text,
+      width:   Int,
+      first:   Boolean                       = true,
+      record:  Optional[Rebuilding.Account]  = Unset,
+      halt:    Halting.Halt                  = Halting.Halt() )
+    ( using Stdio, Console, Environment, Monitor, Resident )
+  :   Outcome =
+
+    val label: Text = FuryBolts(FuryBolts.core, 20).label
+    val scope: Scope = this.scope(build, command, values)
+    val modules: List[Text] = scope.modules
+    val realms: List[Text] = scope.realms
+    val chosen: Map[Text, List[Text]] = scope.chosen
+
+    // What the command says which is not done at all.
+    val undone: List[Text] = List.build: undone =>
+      command.run.each: step =>
+        val told: List[Text] = step.argument.map: argument =>
+          if argument.starts(t"$$") then values.at(argument.skip(1)).or(t"") else argument
+
+        val line: Text = (step.module :: told).join(t" ")
+        undone.add(t"run $line: nothing runs a module yet")
+
+      command.extract.each: step =>
+        undone.add(t"extract ${step.module} ${step.entry}: nothing is extracted yet")
+
     def made(universe: Text): Building.Outcome =
       Plan.of(build, modules, universe) match
         case fault: Plan.Fault =>
@@ -241,14 +356,20 @@ object Commanding:
 
         case plan: Plan.Planned =>
           if realms.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
-          Building.show(plan, width)
-          Out.println(t"")
-          Construction.run(build, plan, root, width, chosen)
+
+          // A command which is kept up shows its plan once, and not each time it is built.
+          if first then
+            Building.show(plan, width)
+            Out.println(t"")
+
+          Construction.run
+            ( build, plan, root, width, chosen, choices = scope.choices, record = record,
+              halt = halt )
 
     val built: Building.Outcome =
       if modules.nil then Exit.Ok else
         var outcome: Building.Outcome = Exit.Ok
-        realms.each { realm => if outcome == Exit.Ok then outcome = made(realm) }
+        realms.each { realm => if outcome == Exit.Ok && !halt.stopped then outcome = made(realm) }
         outcome
 
     if built != Exit.Ok then built

@@ -81,6 +81,24 @@ object Recipe:
   // A step which is had for another universe than the one its includer is built for.
   case class Crossing(universe: Text, step: Plan.Step)
 
+  // The cases which are chosen of the options modules declare (`set <option> <case>`): those
+  // chosen of every module which has the option, as an editor chooses, and those chosen of
+  // one module alone, as a command's `build` line does, which stand over them. An option of
+  // which nothing is chosen has its first case, and so has one of which a case is chosen
+  // which it does not have.
+  case class Choices
+    ( everywhere: Map[Text, Text] = Map(), modules: Map[Text, Map[Text, Text]] = Map() ):
+
+    def chosen(step: Plan.Step, option: Text): Optional[Text] =
+      modules.at(step.reference).let(_.at(option)).or(everywhere.at(option))
+
+    // The case of an option which stands for a step.
+    def standing(step: Plan.Step, axis: Model.Axis): Optional[Model.Case] =
+      chosen(step, axis.name).let { name => axis.`case`.seek(_.name == name) }
+      . or(axis.`case`.seek { _ => true })
+
+    def nil: Boolean = everywhere.nil && modules.nil
+
   private val compiler: Text = t"scalac"
 
   // Each of some texts once, where it first is.
@@ -182,7 +200,9 @@ object Recipe:
   private def scala(glob: Text): Boolean = glob.ends(t".scala")
   private def java(glob: Text): Boolean = glob.ends(t".java")
 
-  def apply(build: Model.Build, universe: Text = Plan.jvm): Map[Plan.Step, Recipe] =
+  def apply(build: Model.Build, universe: Text = Plan.jvm, choices: Choices = Choices())
+  :   Map[Plan.Step, Recipe] =
+
     val toolchains: Map[Text, Model.Toolchain] = Inheritance.declared(build)
     val descriptor: Optional[Builtins.Tool] = Builtins.tools.at(compiler)
 
@@ -194,13 +214,25 @@ object Recipe:
         project.module.each: module =>
           val step = Plan.Step(project.id, module.name)
           val own: Optional[Model.Universe] = module.within(universe)
+
+          // The case which stands of each option the module has, or has in this universe.
+          // An option's case says how the module is compiled and of which sources, and
+          // nothing of what it is compiled against: an option is not seen from outside.
+          val cases: List[Model.Case] =
+            (module.option + own.lay(List[Model.Axis]())(_.option)).bind: axis =>
+              choices.standing(step, axis).lay(List[Model.Case]())(List(_))
+
           val omitted: Set[Text] = own.lay(List[Text]())(_.omit).to[Set]
+          val dropped: Set[Text] = cases.bind(_.omit).to[Set]
           val excluded: Set[Text] = own.lay(List[Text]())(_.exclude).to[Set]
           val obviated: Set[Text] = own.lay(List[Text]())(_.obviate).to[Set]
 
+          // A universe leaves out sources of the module, and a case of the module or of its
+          // universe.
           val written: List[Model.Source] =
-            module.source.filter { source => !omitted.has(source.glob) } +
-              own.lay(List[Model.Source]())(_.source)
+            ( module.source.filter { source => !omitted.has(source.glob) } +
+                own.lay(List[Model.Source]())(_.source) )
+            . filter { source => !dropped.has(source.glob) } + cases.bind(_.source)
 
           val included: List[Model.Dependency] =
             module.include.filter { include => !excluded.has(include.module) } +
@@ -214,7 +246,7 @@ object Recipe:
 
           val told: List[Model.Tool] =
             Inheritance.deltas(toolchains, module.used(project)) + module.tool +
-              own.lay(List[Model.Tool]())(_.tool)
+              own.lay(List[Model.Tool]())(_.tool) + cases.bind(_.tool)
 
           val deltas: List[Model.Tool] = told.filter(_.name == compiler)
 

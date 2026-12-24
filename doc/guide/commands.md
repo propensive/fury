@@ -17,7 +17,8 @@ column  Option
 column  What it does
 row  `--universe <name>`  builds for that universe, where the JVM is otherwise built for
 row  `--artifact <path>`  makes only the artifact at that path; may be repeated
-row  `--no-cache`         compiles every step, using nothing which is kept, and keeps what it makes in its place
+row  `--force`, `-f`      compiles every step, using nothing which is kept, and keeps what it makes in its place
+row  `--background`       starts the build and returns at once, showing nothing of it
 ```
 
 An option's value may follow it after a space or an `=`, so `--universe sjsir` and
@@ -31,7 +32,76 @@ row  1  the build file has errors
 row  3  there is no `build.tel` at or above the directory
 row  4  no plan could be made: a module is not in the build, or modules need each other
 row  5  a step failed, or an artifact was not made
+row  130  the build was stopped
 ```
+
+### Stopping a build
+
+Ctrl+C stops a build, as Escape does on its board, and as `fury cancel` does from another
+shell:
+
+```sh
+fury cancel
+```
+
+```
+fury: cancelled the build of plays/hamlet
+```
+
+`fury cancel` stops every build the daemon is running, whatever started it: a build in
+another terminal, one [in the background](#a-build-in-the-background), a command which
+[watches](#running-a-command-again-as-files-change), and [`fury editor`](#fury-editor).
+With none it says that no build is under way.
+
+A build which is stopped starts no further step and no link, and stops the compiler of
+each step being compiled. Those steps are listed as cancelled, and the status is 130:
+
+```
+  - plays/yorick: cancelled
+
+fury: the build of plays/hamlet was cancelled: 0 of 2 steps were built, in 4.0s
+```
+
+Nothing of a step which was stopped is kept. Its compiler writes to a directory which
+nothing reads, and that is deleted: the step is not in the [cache](cache.md), is not
+remembered as one which failed, and is compiled afresh by the next build which wants it.
+A step which was built before the build was stopped is kept as any other is.
+
+A compiler is stopped only if no build wants what it is making. Where another build
+[waits for the same step](#two-builds-at-once), the build which is stopped leaves at
+once, and the compiler goes on for the other.
+
+A Scala compiler stops when it next says how far it has got, which is between one phase
+of one source and the next, and `rustc` is killed. A build waits two seconds for its
+compilers to stop and then ends regardless; a compiler which has not stopped by then
+goes on in the daemon, and what it makes is thrown away. That is so of `javac`, which
+cannot be stopped once it has started, and of a link, which is finished. It is also so
+of every Scala compiler while Fury is built on Soundness 0.85.0, whose compiler driver
+does not pass the request on. A step which is being compiled on
+[another machine](swarm.md) is not stopped there.
+
+### A build in the background
+
+`--background` starts a build and returns to the shell at once, with nothing printed and
+the status 0:
+
+```sh
+fury build --background plays/hamlet
+```
+
+The build goes on in the daemon, and keeps what it makes as any build does. A build file
+which is missing or has errors is still reported before the shell is returned to, with
+its status. Nothing else of the build is shown in the terminal: [`fury serve`](swarm.md)
+shows it as it runs, and the same build without `--background` waits for whatever of it
+is still being compiled and reports the rest as compiled before, or as having failed.
+`fury cancel` stops it:
+
+```
+fury: cancelled the build of plays/hamlet, which was in the background
+```
+
+`--background` is an option of `fury build` alone: neither a command of the build file
+nor `fury editor` has it.
 
 ## Commands of the build file
 
@@ -82,15 +152,146 @@ command test
 That is run as `fury test --only Hamlet` or `fury test --only=Hamlet`. A word which is not
 a declared argument is an error.
 
+### Choosing the cases of options
+
+A module may vary along an `option`, which has a `case` for each way it may be compiled. A
+case may give the module's compiler options of its own (`tool`), add sources (`source`) and
+take sources away (`omit`). The first case of an option is the one a module is compiled
+with, unless another is chosen. A `set` line beneath a `build` or a `run` chooses one for
+that module, and an argument which names an `option` chooses the case it is given, over
+whatever the line says:
+
+```tel fuel
+highlight  set speed thorough  the case this command compiles the module with
+highlight  option speed  the argument's value is a case of this option
+##
+command audit
+  build plays/hamlet
+    set speed thorough
+
+command link
+  argument --speed quick
+    option speed
+  build plays/hamlet
+
+project plays
+  module hamlet
+    source src/hamlet/*.scala
+    option speed
+      case quick
+      case thorough
+        tool scalac
+          set explicit-nulls
+```
+
+`fury audit` compiles `plays/hamlet` with the case `thorough`. `fury link` compiles it with
+`quick`, the argument's default, and `fury link --speed thorough` with `thorough`. A case
+which the option does not have is an error. What a case includes, requires, excludes or
+obviates is not yet acted on.
+
+### Running a command again as files change
+
+A command with a `watch` line is carried out, and then again whenever a file it watches
+changes, until Ctrl+C or [`fury cancel`](#stopping-a-build):
+
+```tel fuel
+highlight  watch *  every file the command is built from
+##
+command dev
+  watch *
+  build plays/hamlet
+```
+
+```
+fury: command dev is built again when any of 4 files changes; Ctrl+C stops
+
+fury: src/hamlet/plays.Hamlet.scala changed
+```
+
+`watch *` watches every source the command's modules are made from, and those of every
+module they need, with the build file. Any other pattern is a glob from the root of the
+build, and watches the files it matches: `watch doc/*.md`. The build file is read again
+each time, so a change to it is a change to what is built. A file which is made or deleted
+is a change, as one which is written is. A build which is under way when a file changes is
+finished before the next begins: only stopping the command stops it.
+
+### Two builds at once
+
+A step is compiled once, however many builds want it. Where two builds running at the same
+time, such as a command which watches and `fury editor`, need the same module compiled
+from the same sources with the same options, the second waits for the first and is given
+what it made and what its compiler said:
+
+```
+  ✓ plays/yorick: 1 file in 5.7s, as it was compiled for another build, of plays/hamlet
+```
+
+Two builds which give a module's compiler different options compile it apart. A build
+which is kept up says so when another one is, since that is seldom meant:
+
+```
+fury: the editor and command audit compile plays/hamlet for jvm differently, so each compiles it for itself:
+        command audit alone gives its compiler -Yexplicit-nulls
+```
+
+A step which fails is remembered while the daemon runs, so a build of the same sources
+with the same options reports what the compiler said without compiling them again:
+
+```
+  ✗ plays/yorick: failed in 35.4s, as when it was last compiled
+```
+
+`fury build --force` compiles them regardless.
+
 ### What a command cannot do yet
 
 The modules a command builds, and those it runs, are built together. That is as far as a
-command is carried out today. A `run` line does not yet run its module, `watch` does not
-watch, and `extract` copies nothing out; each says so, and a command with a `run` or an
-`extract` ends with status 7.
+command is carried out today. A `run` line does not yet run its module, and `extract`
+copies nothing out; each says so, and a command with a `run` or an `extract` ends with
+status 7.
 
 A command may not have the name of one of Fury's own subcommands: `command build` is an
 error, which `fury check` reports.
+
+## `fury editor`
+
+A source file may be compiled in more than one way: for each [universe](universes.md) its
+module is built for, and with each case of each option its module has. Someone reading
+the file in an editor wants one of them, and the same one whatever else is being built.
+The `editor` block of the build file says which:
+
+```tel fuel
+highlight  universe jvm sjsir  the universes an editor prefers, the first before the second
+highlight  set optimization debug  the case of an option, for every module which has it
+##
+editor
+  universe jvm sjsir
+  module plays/hamlet
+  module plays/macbeth
+  set optimization debug
+```
+
+```tabular
+column  Keyword
+column  What it says
+row  `universe`  universes, on one line: a module is compiled for the first of them it is built for
+row  `module`    a module an editor is shown; with none, it is shown every module
+row  `set`       an option and its case, chosen for every module which has the option
+```
+
+A module which is built for none of the universes the block prefers is compiled for the
+one it would be built for alone, and so is every module where there is no `editor` block.
+The block chooses from what the build file says, and adds nothing to it.
+
+```sh
+fury editor
+```
+
+`fury editor` compiles what an editor is shown, from the files as they are saved, and
+again whenever one of them or the build file changes, until Ctrl+C or `fury cancel`.
+Nothing is linked: an editor is shown what compilers say, and not what is made. `fury
+editor --once` compiles it once and ends, with the statuses of `fury build`. A crate is
+not compiled for an editor yet.
 
 ## Editing the build file
 

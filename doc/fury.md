@@ -136,7 +136,12 @@ for a project that wants its outputs beside its sources. That setting is a machi
    **cost-weighted budget**: the daemon reads OS metrics (load average, memory, cores),
    each swarm member advertises its load, and the run log's per-step statistics feed a
    heuristic — developed iteratively, greedy at first — for when and where to start each
-   step. Priority follows the longest remaining path.
+   step. Priority follows the longest remaining path. As built so far, the deduplication
+   stands without the scheduler: a build claims a step's key before compiling it, and one
+   which finds the key claimed waits for the claimant and is given what it made and what
+   its compiler said (`Underway`). A failure is remembered by its key for as long as the
+   daemon runs, since the cache keeps nothing of a step which did not compile. Linking is
+   serialized by key. A step compiled for another machine is not yet deduplicated.
 4. **Workers** (§3) run admitted steps; the engine materializes workspaces for local
    workers and sends only hashes to remote ones.
 5. **Events**: every state change — planned, memo hit, admitted, dispatched to, started,
@@ -153,11 +158,28 @@ for a project that wants its outputs beside its sources. That setting is a machi
 6. **Failure**: a failed step skips its dependants; independent steps continue, so one
    build reports every failure it can. Fail-fast is an occasion-class flag. There are **no
    step timeouts** — a run is cancelled explicitly or not at all, and the interface shows
-   elapsed time.
+   elapsed time. As built, a build is cancelled by Ctrl+C (as a signal, or as the key a
+   terminal in raw mode sends), by leaving its board, or by `fury cancel`, which stops
+   every build the daemon runs (`Halting`). A cancelled build starts nothing further and
+   leaves each step it is waiting on; a step's compiler is stopped when every build which
+   wanted it has left (`Underway` counts them), so a cancelled leader does not take a
+   follower's compilation with it. A stopped step keeps nothing, lands nothing and is not
+   remembered as a failure. The build waits two seconds for its compilers and then ends
+   with status 130 whether or not they have: `javac` cannot be stopped, a link is
+   finished, a remote step is not yet cancelled over the protocol, and Anthology's driver
+   in Soundness 0.85.0 does not record the compiler's `cancel()`, so a Scala compiler
+   runs to its end there and its output is discarded. `fury build --background` runs a
+   build in the daemon with no terminal, and is stopped the same way.
 7. **`fury watch`** re-runs the command on source change: the daemon recomputes the DAG,
    cancels running steps whose identity changed, keeps the rest, and starts a new run.
    Cancellation reaches remote workers through the protocol. Watching starts only with an
-   explicit `watch` invocation in a project root; a build alone never starts one.
+   explicit `watch` invocation in a project root; a build alone never starts one. As
+   built so far, watching belongs to a command with `watch` lines, and to `fury editor`
+   (§12): the build is carried out again, from the build file as it then is, whenever a
+   watched file changes, until Ctrl+C (`Rebuilding`). A build which is under way is
+   finished first; a changed file cancels nothing yet, though the user may (item 6). Two
+   builds which are kept up at once and compile one step differently say so, since each
+   then compiles it for itself.
 
 ## 6. Tools and plugins
 
@@ -453,6 +475,17 @@ specimen: at the self-hosting step it moves beside the specimen `build.tel` unde
   occasion-class and enter no identity unless declared `arg <name> option <axis>`, which
   makes them a selection with a CLI `set`'s standing.
 - **Registry layers**: `registry <coordinate> <selector>` at the document level (§7).
+- **The `editor` block** says what an editor is shown of the build: `universe` names the
+  universes it prefers, in order; `module` lines the modules it is shown, which are all of
+  them where there are none; and `set` lines the cases of options, each for every module
+  which has the option. It is a selection of what the build file already says, as a
+  command's is, and adds nothing. `fury editor` builds it from disk and keeps it up, and
+  links nothing. It is the one configuration a language server is given for a source
+  file, whatever else is being built (§13.17).
+- **Options are acted on in part**: the standing case of an option is its first, or the
+  one chosen by a `set` beneath a command's `build` or `run`, by an argument which names
+  the option, or by the `editor` block. Its `tool`, `source` and `omit` lines take effect;
+  what it includes, requires, excludes or obviates does not yet.
 
 ## 12a. Scripts: single-file builds
 
@@ -532,6 +565,7 @@ Kept here so they are not relitigated; the section that explains each is in brac
 9. One shared scheduler with a cost-weighted budget; failed steps skip dependants and
    independent steps continue; no timeouts (§5).
 10. `watch` is explicit; it re-runs and cancels invalidated steps; one watcher feeds sync (§5, §8).
+    Built so far without cancelling for a changed file; a user may cancel any build (§5).
 11. Plugins: one path for all tools; classloader per release; no trust act beyond
     signature, lock and loadability; local binaries deferred; Fever is an ordinary
     `lira-tool` release, one per Scala version (§6; fever.md).
@@ -548,14 +582,22 @@ Kept here so they are not relitigated; the section that explains each is in brac
     precedence order (§11); `local.tel` gitignored at self-hosting (§11).
 16. Named artifacts; stale-lock error; declared codegen, no same-form edges; declared
     command arguments (§12).
-17. The Fury–Fever relationship — how independently they run, over which channels — is
-    kept flexible; the LSP route is undecided by choice (fever.md §4–5).
+17. The LSP route: the language server's interface is in Pyrocosm's hub, which Fury,
+    Fever, Fuel and Fume each provide for. Fury builds from disk and is what compiles on
+    save, with every phase; Fever holds the presentation compiler's model. Each runs its
+    own compiler, and Fury gives Fever no more than the resolved configuration of a step,
+    as the `editor` block selects it (§12). Diagnostics on save come first; unsaved
+    buffers later. How independently Fury and Fever otherwise run is still kept flexible
+    (fever.md §4–5).
 18. Scripts: a single-file build is a TEL header, `##`, and a source body, compiled to a
     synthetic one-module build; runnables are cached by whole-file hash and by step
     identity; turning a source into a runnable is an optional capability a tool declares
     through a side-trait of the contract, which Fury never special-cases (§12a).
 19. `fury log` shows the instance's event log; a run's log is the part of it kept in the
     store (§5, §10).
+20. Two requests to compile the same thing are always one compilation: the second is
+    referred to the first. A build which is kept up warns when another compiles a step
+    differently (§5).
 
 ## 14. Layout
 
@@ -733,7 +775,7 @@ the `sjsir` and `nir` universes; the `scala` integration axis (builds.md §7.3, 
 atomization); `presume`/`guarantee` once `envvar/1` and `file/1` are specified (§12);
 `registry.tel` replacing the hardcoded registry (§7); the `run` settings model and the
 deployment round (builds.md §10); publishing; remote store sharing beyond the swarm; raw
-local binaries; same-form codegen edges; the LSP route; the multi-version Fever layout;
+local binaries; same-form codegen edges; the language server of §13.17; the multi-version Fever layout;
 mDNS discovery beyond invitations; incremental compilation if ever needed.
 
 ## 18. Milestone acceptance

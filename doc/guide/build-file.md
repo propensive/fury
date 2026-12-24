@@ -216,12 +216,16 @@ checked by `fury check`, and nothing more is done with them yet:
 column  Keyword
 column  What it is to mean
 row  `generate`                 a module whose sources a tool writes; such a module is reported as not built
-row  `option`, `integration`    axes along which a module varies, and the cases of each
+row  `integration`              an axis along which a module varies with what it is integrated with, and its cases
 row  `presume`, `guarantee`     what a module takes for granted of where it runs, and promises of what it makes
-row  `exclude`, `obviate`, `omit`  taking away, in one universe or case, what was included, required or a source
+row  `exclude`, `obviate`       taking away, in one universe or case, what was included or required
 row  `repository`, `registry`   where coordinates from beyond the build are to be resolved
 row  `topology`                 services and the environments they are deployed in
 ```
+
+A case of an [option](commands.md#choosing-the-cases-of-options) is acted on in part: the
+options it gives a compiler, the sources it adds and those it omits are; what it includes,
+requires, excludes, obviates, presumes or hosts is not.
 
 ## Checking a build file
 

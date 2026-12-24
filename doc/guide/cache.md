@@ -50,7 +50,7 @@ things its compiler had to say of it then:
   ✓ plays/hamlet: 1 file, as compiled before; its compiler had 2 things to say of it
 ```
 
-What they were is not kept. `--no-cache` compiles the step again to see them.
+What they were is not kept. `--force`, or `-f`, compiles the step again to see them.
 
 ## Where it is
 

@@ -61,6 +61,7 @@ val Fury: Tool =
 object ui:
   val Check = Subcommand("check", "parse and validate the build file")
   val Build = Subcommand("build", "build a module, and each module it needs")
+  val Cancel = Subcommand("cancel", "stop every build which is under way")
   val Edit = Subcommand("edit", "rewrite the build file, keeping what it says")
   val Reduce = Subcommand("reduce", "delete each dependency a module has anyway")
   val Hash = Subcommand("hash", "fetch each file named by its address, and write its hash")
@@ -89,7 +90,24 @@ object Client uses parasite.threads, surveillance.Watcher:
 // The dispatch is a method rather than the body of the `cli` block: that block runs on a
 // connection's task and may retain only what is durable, a rule the inline body's closures fail
 // under, where a method's are typed on their own.
-private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, Configurator)
+//
+// It is given the `Watcher` which a build that is kept up listens to its directories with:
+// a top-level definition can carry no `uses` clause, so `Client`, which has one, gives it.
+// What stops the builds of this invocation (`Halting`), which Ctrl+C does: the signal, where
+// the terminal sends one. `fury cancel` may stop it too, between its being opened and closed,
+// which is while the command runs: a command line which is only being completed opens nothing.
+private def halting(label: Text, directory: Text)(using Cli): Halting.Halt =
+  val halt: Halting.Halt = Halting.Halt(label, directory)
+
+  trap:
+    case profanity.Signal(Interrupt.Int, _, _, _) =>
+      halt.stop()
+      Signal.Response.Accept
+
+  halt
+
+private def dispatch()
+  ( using Cli, Resident, Monitor, Environment, Interpreter, Configurator, Watcher )
 :   Execution =
 
   val width: Int = Fury.columns
@@ -111,10 +129,59 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
 
       Building.suggest(rest, directory)
 
+      // A build in the background is not this invocation's to stop: only `fury cancel` does.
+      if asked.background then
+        ambient:
+          Building.background
+            ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
+              asked.artifacts, asked.fresh )
+      else
+        val halt: Halting.Halt = halting(Building.label(targets), directory)
+
+        ambient:
+          try
+            halt.open()
+
+            Building.run
+              ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
+                asked.artifacts, asked.fresh, halt )
+
+          finally halt.close()
+
+    case ui.Cancel() :: _ =>
       ambient:
-        Building.run
-          ( summon[WorkingDirectory].directory(), targets, asked.universe, width, asked.artifacts,
-            asked.fresh )
+        val stopped: List[Halting.Halt] = Halting.cancel()
+
+        if stopped.nil then Out.println(t"fury: no build is under way") else stopped.each: halt =>
+          val where: Text = if halt.background then t", which was in the background" else t""
+          Out.println(t"fury: cancelled ${halt.label}$where")
+
+        Exit.Ok
+
+    case Editing.ui.Editor() :: rest =>
+      val words: List[Text] = rest.map { (argument: Argument) => argument() }
+      val halt: Halting.Halt = halting(Editing.label, summon[Cli].workingDirectory.directory())
+
+      // A build which is kept up waits on the command line for Ctrl+C, so it holds the `Cli`
+      // which `ambient` is given too, and separation checking refuses that. It is vouched
+      // pure, since the two do not contend for it: `ambient` does no more than call it.
+      val work: (Stdio, Console, Environment, Text) -> Building.Outcome =
+        scala.caps.unsafe.unsafeAssumePure:
+          (stdio: Stdio, console: Console, environment: Environment, directory: Text) =>
+            given Stdio = stdio
+            given Console = console
+            given Environment = environment
+            Editing.run(directory, width, !words.has(Editing.once), halt)
+
+      ambient:
+        try
+          halt.open()
+
+          work
+            ( summon[Stdio], summon[Console], summon[Environment],
+              summon[WorkingDirectory].directory() )
+
+        finally halt.close()
 
     case ui.Cache() :: ui.Clear() :: _ =>
       ambient:
@@ -170,12 +237,29 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
         case command: Model.Command =>
           Commanding.suggest(command, rest)
           val words: List[Text] = rest.map { (argument: Argument) => argument() }
+          val halt: Halting.Halt = halting(t"command ${command.name}", directory)
+
+          // As `fury editor` is, since a command may be kept up too.
+          val work: (Stdio, Console, Environment, Text) -> Commanding.Outcome =
+            scala.caps.unsafe.unsafeAssumePure:
+              (stdio: Stdio, console: Console, environment: Environment, directory: Text) =>
+                given Stdio = stdio
+                given Console = console
+                given Environment = environment
+                Commanding.run(directory, command, words, width, halt)
 
           ambient:
-            Commanding.run(summon[WorkingDirectory].directory(), command, words, width)
+            try
+              halt.open()
+
+              work
+                ( summon[Stdio], summon[Console], summon[Environment],
+                  summon[WorkingDirectory].directory() )
+
+            finally halt.close()
 
         case _ =>
-          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Edit) + subcommands))
+          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, Editing.ui.Editor, ui.Edit) + subcommands))
 
     case _ =>
       val directory: Text = summon[Cli].workingDirectory.directory()
@@ -183,4 +267,4 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
       val subcommands: List[Subcommand] =
         Commanding.declared(directory).map(Commanding.subcommand(_))
 
-      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Edit) + subcommands))
+      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, Editing.ui.Editor, ui.Edit) + subcommands))

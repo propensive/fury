@@ -32,6 +32,7 @@
                                                                                                   */
 package fury
 
+import java.util.concurrent as juc
 import java.util.concurrent.atomic as juca
 
 import soundness.*
@@ -45,6 +46,7 @@ import pyrocosm.Boards.{show as showBoard}
 import pyrocosm.standardRendering.given
 
 object BuildFailed extends Status(5, t"the build failed")
+object BuildCancelled extends Status(130, t"the build was cancelled")
 
 // The plan, carried out, for the JVM, Scala.js or Scala Native (`Backend`): each step's
 // sources compiled against the output of the steps it includes, a step as soon as those it
@@ -66,25 +68,37 @@ object BuildFailed extends Status(5, t"the build failed")
 // is there from when its compiler starts until a moment after it ends, so the band of gauges
 // grows at once and shrinks slowly (`Band`). The same is printed once the board has closed,
 // so that it is there to scroll back to. Where the input or the output is not a terminal there is no board,
-// and each step is printed as it ends. Leaving the board (Escape, Ctrl+C) abandons the build:
-// no further step is started, and those being compiled are waited for.
+// and each step is printed as it ends.
+//
+// A build is cancelled by leaving its board (Escape, Ctrl+C), by Ctrl+C where there is no
+// board, or by `fury cancel` (`Halting`). No further step is then started, and each compiler
+// the build was waiting on is told that the build no longer wants its step: one which nothing
+// else wants is stopped, and whatever it had made is thrown away. The build waits a moment
+// for them to stop, and no longer: a compiler which cannot be stopped, or which another
+// build still wants, ends in its own time, and clears up after itself when it does.
 object Construction:
   enum Verdict:
-    case Compiled(notices: List[Compiler.Notice], sources: Int, millis: Long)
-    case Failed(notices: List[Compiler.Notice], millis: Long)
+    case Compiled
+      ( notices: List[Compiler.Notice], sources: Int, millis: Long, origin: Optional[Text] = Unset )
+
+    case Failed(notices: List[Compiler.Notice], millis: Long, origin: Optional[Text] = Unset)
     case Crashed(trace: Optional[StackTrace])
+    case Cancelled
     case Vacant
     case Reused(entry: Caching.Entry)
     case Obstructed(reasons: List[Text])
     case Unreached(need: Plan.Step)
 
     def done: Boolean = this match
-      case Compiled(_, _, _) | Vacant | Reused(_) => true
-      case _                          => false
+      case Compiled(_, _, _, _) | Vacant | Reused(_) => true
+      case _                                         => false
 
   // How many steps are compiled at once: each is a compiler in this JVM, and they share its
   // heap.
   private val width: Int = 4
+
+  // How long a build which was cancelled waits for its compilers to stop, in milliseconds.
+  private val grace: Long = 2000L
 
   // What Fury asks of the compiler for its own sake, neither of which changes anything that is
   // compiled: the code of each diagnostic, and its message with its markup.
@@ -129,7 +143,7 @@ object Construction:
 
   // The files a glob names, beneath `root`: those of a directory with one ending
   // (`dir/*.scala`), everything beneath a directory (`dir/**`), or one file.
-  private def files(root: Text, glob: Text): List[Text] =
+  def files(root: Text, glob: Text): List[Text] =
     val whole: Text = t"$root/$glob"
 
     if whole.ends(t"/**") then
@@ -180,7 +194,23 @@ object Construction:
     def replay(): Unit = kept.to[List].each(print(_))
 
   // A step being compiled: where its compiler writes, which nothing reads until it is done.
-  private case class Running(step: Plan.Step, task: Task[Dotty.Run], sources: Int, pending: Text)
+  // One which another build is compiling (`Underway`) has nowhere of its own, and is followed.
+  // `over` is released when its task has ended, and `leave` says that this build no longer
+  // wants it, which stops its compiler if nothing else does: its answer is whether it did.
+  private case class Running
+    ( step:    Plan.Step,
+      task:    Task[Dotty.Run],
+      sources: Int,
+      pending: Optional[Text],
+      over:    juc.CountDownLatch,
+      leave:   () -> Boolean,
+      follow:  Optional[Underway.Follow] = Unset )
+
+  // A notice of a step which was compiled for a build with another root, as this build has
+  // its sources: the same file, beneath this build's root.
+  private def rebased(notice: Compiler.Notice, from: Text, to: Text): Compiler.Notice =
+    if from == to || !notice.file.starts(t"$from/") then notice
+    else notice.copy(file = t"$to/${notice.file.skip(from.length + 1)}")
 
   // A notice about more lines than a reader wants to be shown is about the first of them.
   private val tall: Int = 12
@@ -232,11 +262,15 @@ object Construction:
       chosen:  Map[Text, List[Text]] = Map(),
       asked:   Optional[Text]        = Unset,
       fresh:   Boolean               = false,
-      ledger:  Optional[Ledger]      = Unset )
+      ledger:  Optional[Ledger]      = Unset,
+      choices: Recipe.Choices        = Recipe.Choices(),
+      record:  Optional[Rebuilding.Account] = Unset,
+      halt:    Halting.Halt          = Halting.Halt(),
+      quiet:   Boolean               = false )
     ( using Stdio, Console, Environment, Monitor, Resident )
-  :   Exit | BuildFailed.type =
+  :   Exit | BuildFailed.type | BuildCancelled.type =
 
-    val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe)
+    val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe, choices)
     val order: List[Plan.Step] = plan.steps.linearized
     val store: Text = this.store
     val home: Text = this.home(root)
@@ -517,8 +551,36 @@ object Construction:
             if hash == actual then Nil
             else List(t"${need.module} has the hash $actual, and not $hash which the build file gives")
 
-    val board: Optional[Board] = Boards.board(t"fury: build ${plan.label}")
+    // A build in the background has no terminal, and so no board.
+    val board: Optional[Board] = if quiet then Unset else Boards.board(t"fury: build ${plan.label}")
     val journal: Journal = Journal(board, columns)
+
+    // Whether the build has been cancelled: by its board, or by whatever stops its invocation.
+    def cancelled: Boolean = halt.stopped || board.let(_.aborted).or(false)
+
+    // The steps this build is waiting on, each by its name; and when the build was first
+    // seen to be cancelled, which is 0 until it is.
+    val current: juc.ConcurrentHashMap[Text, Running] = juc.ConcurrentHashMap()
+    val halted: juca.AtomicLong = juca.AtomicLong(0L)
+
+    def enrolled(running: Running): Running =
+      current.put(running.step.reference, running)
+      running
+
+    // A build which is cancelled leaves every step it is waiting on, and is overdue once it
+    // has waited as long as it will for them to end: which is no time at all where none of
+    // them is being stopped, each being wanted by another build.
+    def overdue(): Boolean =
+      if board.absent && !quiet then Halting.keys(halt)
+
+      if !cancelled then false else
+        halted.compareAndSet(0L, now())
+        val stopping: juca.AtomicBoolean = juca.AtomicBoolean(false)
+
+        current.values.nn.forEach: running =>
+          if running != null && running.leave() then stopping.set(true)
+
+        !stopping.get || now() - halted.get >= grace
 
     // The artifacts to make once their module is built: those of each module the build is of
     // which are made from the universe it is for, or of them the ones which were chosen for
@@ -797,6 +859,58 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         val base: Text = if glob.ends(t"/**") then t"$root/${glob.skip(3, Rtl)}" else root
         files(root, glob).map { file => (file, Filing.relative(base, file)) }
 
+    // A step which another build of this daemon is compiling, or which is remembered to have
+    // failed, is not compiled (`Underway`): it has a gauge, which is the leader's, and when
+    // the leader has ended it has what the leader made and what its compiler said.
+    def followed(step: Plan.Step, follow: Underway.Follow, count: Int): Running | Verdict =
+      val advance: Advance = begun(step)
+
+      val progress: Compiler.Progress -> Unit =
+        scala.caps.unsafe.unsafeAssumePure: (progress: Compiler.Progress) =>
+          advance.state.set(progress)
+          watch.advance(step.reference, progress.complete)
+          gauge()
+
+      follow.heed(progress)
+      val over: juc.CountDownLatch = juc.CountDownLatch(1)
+
+      val task: Task[Dotty.Run] =
+        scala.caps.unsafe.unsafeAssumePure:
+          async:
+            try
+              follow.await().lay(Dotty.Run(Compiler.Result.Failure, Nil, 0L)): landed =>
+                landed.entry.let(place(step, _))
+                landed.run.copy(notices = landed.run.notices.map(rebased(_, landed.root, root)))
+
+            finally
+              band.end(advance, now())
+              gauge()
+              over.countDown()
+
+      enrolled(Running(step, task, count, Unset, over, () => follow.leave(), follow))
+
+    // A step this build is to compile, since no other is: unless another compiled it between
+    // this build's looking for it and its claiming it, when it is there to be had. A leader
+    // which does not get as far as compiling says so, so that nothing waits on it.
+    def leading(lead: Underway.Lead, key: Text)
+      ( reused: Caching.Entry => Running | Verdict )
+      ( led: => Running | Verdict )
+    :   Running | Verdict =
+
+      val late: Optional[Caching.Entry] = if fresh then Unset else Caching.lookup(key)
+
+      val begun: Running | Verdict =
+        try late.lay(led)(reused(_))
+        catch case error: Throwable =>
+          lead.abandon()
+          throw error
+
+      begun match
+        case _: Verdict => lead.abandon()
+        case _          => ()
+
+      begun
+
     // A crate is given its key, which is every byte it is made from: its own, its
     // compiler's and those of each crate it is compiled against, since what Rust makes of a
     // crate has in it whatever it took from another.
@@ -838,6 +952,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                   closure.map { need => t"step ${need.reference} content ${entry(need).lay(t"absent")(_.content)}" } )
 
           val count: Int = if files.nil then 1 else files.count { _ => true }
+          record.let(_.note(step.reference, realm(step), key, recipe.rustc))
 
           def stamp(pending: Text, warnings: Int, millis: Long): Caching.Entry =
             val content: Text = Caching.content(t"$pending/classes")
@@ -856,8 +971,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             if entry.unfiled then Caching.file(entry, step.reference, realm(step), Liras.Atoms.Opaque)
             Verdict.Reused(entry)
 
-          if found.present then found.lay(unstarted)(reused(_))
-          else Caching.pending().lay(unstarted): pending =>
+          def led(lead: Optional[Underway.Lead]): Running | Verdict = Caching.pending().lay(unstarted): pending =>
             val directory: Text = t"$pending/classes"
             Caching.ensure(directory)
             val scripts: Text = t"$home/rust"
@@ -887,25 +1001,42 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
             val advance: Advance = begun(step)
             locals.incrementAndGet()
+            val over: juc.CountDownLatch = juc.CountDownLatch(1)
+            val stop: Halting.Stop = lead.lay(Halting.Stop())(_.stop)
+            val leave: () -> Boolean =
+              lead.lay[() -> Boolean] { () => stop.stop(); true } { lead => () => lead.leave() }
 
+            // A compiler which was stopped has made nothing which is kept, and is not said
+            // to have failed: its leader gives the step up, as if it had not been started.
             val task: Task[Dotty.Run] =
               scala.caps.unsafe.unsafeAssumePure:
                 async:
                   try
-                    val run: Dotty.Run = Rust.compile(job)
+                    val run: Dotty.Run = Rust.compile(job, stop)
 
-                    if run.result == Compiler.Result.Success
-                    then stamp(pending, run.notices.count { _ => true }, run.millis)
-                    else Caching.discard(pending)
+                    val kept: Optional[Caching.Entry] =
+                      if run.result == Compiler.Result.Success && !run.cancelled
+                      then stamp(pending, run.notices.count { _ => true }, run.millis)
+                      else
+                        Caching.discard(pending)
+                        Unset
 
+                    if !run.cancelled then lead.let(_.land(run, kept, root))
                     run
 
                   finally
+                    lead.let(_.abandon())
                     locals.decrementAndGet()
                     band.end(advance, now())
                     gauge()
+                    over.countDown()
 
-            Running(step, task, count, pending)
+            enrolled(Running(step, task, count, pending, over, leave))
+
+          if found.present then found.lay(unstarted)(reused(_))
+          else Underway.claim(key, plan.label, fresh) match
+            case follow: Underway.Follow => if fresh then led(Unset) else followed(step, follow, count)
+            case lead: Underway.Lead     => leading(lead, key)(reused(_))(led(lead))
 
     def start(recipe: Recipe): Running | Verdict =
       if crate(recipe) then forged(recipe) else compiled(recipe)
@@ -916,6 +1047,13 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       val key: Text = keyed(recipe, files, javas)
       val found: Optional[Caching.Entry] = if fresh then Unset else Caching.lookup(key)
       val unstarted: Running | Verdict = Verdict.Crashed(Unset)
+
+      // What this build chose of how the step is compiled, for whatever keeps the build up.
+      record.let: record =>
+        val chose: List[Text] =
+          backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_)) + recipe.options
+
+        record.note(recipe.step.reference, realm(recipe.step), key, chose)
 
       def reused(entry: Caching.Entry): Running | Verdict =
         place(recipe.step, entry)
@@ -928,8 +1066,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
         if entry.sources == 0 then Verdict.Vacant else Verdict.Reused(entry)
 
-      if found.present then found.lay(unstarted)(reused(_))
-      else Caching.pending().lay(unstarted): pending =>
+      def led(lead: Optional[Underway.Lead]): Running | Verdict = Caching.pending().lay(unstarted): pending =>
        val directory: Text = t"$pending/classes"
 
        path(directory).lay(unstarted): target =>
@@ -988,7 +1125,13 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             scala.caps.unsafe.unsafeAssumePure: (progress: Compiler.Progress) =>
               advance.state.set(progress)
               watch.advance(recipe.step.reference, progress.complete)
+              lead.let(_.advance(progress))
               gauge()
+
+          val over: juc.CountDownLatch = juc.CountDownLatch(1)
+          val stop: Halting.Stop = lead.lay(Halting.Stop())(_.stop)
+          val leave: () -> Boolean =
+            lead.lay[() -> Boolean] { () => stop.stop(); true } { lead => () => lead.leave() }
 
           val task: Task[Dotty.Run] =
             scala.caps.unsafe.unsafeAssumePure:
@@ -1001,7 +1144,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                   Dotty.both
                     ( options, entries, read(files + javas), read(javas), !files.nil, target,
                       directory, recipe.stack.or(Dotty.stack), recipe.javaStack.or(Dotty.stack) )
-                    ( progress )
+                    ( progress, stop )
 
                 val count: Int = (files + javas).count { _ => true }
                 val here: juca.AtomicBoolean = juca.AtomicBoolean(seat.absent)
@@ -1010,47 +1153,99 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                 // whatever is compiled against it finds it where it is kept; and what was
                 // not is thrown away. A step which another machine was given, and did not
                 // compile or fail to, is compiled here as if it had never been given.
+                //
+                // A compiler which was stopped may have written some of the step's classes
+                // and not the rest, and what it says its result was means nothing: so where
+                // it wrote is thrown away, nothing of it is kept, and its leader gives the
+                // step up without saying how it ended, so that it is not remembered to have
+                // failed and whatever follows it compiles the step for itself.
                 try
                   seat.let(Farm.compile(_, job)(progress)) match
                     case result: Farm.Result =>
-                      if result.run.result == Compiler.Result.Success
-                      then take(recipe, pending, key, count, result)
-                      else Caching.discard(pending)
+                      val kept: Optional[Caching.Entry] =
+                        if result.run.result == Compiler.Result.Success
+                        then take(recipe, pending, key, count, result)
+                        else
+                          Caching.discard(pending)
+                          Unset
 
+                      lead.let(_.land(result.run, kept, root))
                       result.run
 
                     case _ =>
                       if !here.getAndSet(true) then locals.incrementAndGet()
                       val run: Dotty.Run = both()
 
-                      if run.result == Compiler.Result.Success
-                      then seal(recipe, pending, key, count, run.notices.count { _ => true }, run.millis)
-                      else Caching.discard(pending)
+                      val kept: Optional[Caching.Entry] =
+                        if run.result == Compiler.Result.Success && !run.cancelled
+                        then seal(recipe, pending, key, count, run.notices.count { _ => true }, run.millis)
+                        else
+                          Caching.discard(pending)
+                          Unset
 
+                      if !run.cancelled then lead.let(_.land(run, kept, root))
                       run
 
                 finally
+                  lead.let(_.abandon())
                   if here.get then locals.decrementAndGet()
                   band.end(advance, now())
                   gauge()
+                  over.countDown()
 
-          Running(recipe.step, task, (files + javas).count { _ => true }, pending)
+          enrolled(Running(recipe.step, task, (files + javas).count { _ => true }, pending, over, leave))
+
+      // A step with nothing to compile is made at once, and is not worth waiting on another for.
+      if found.present then found.lay(unstarted)(reused(_))
+      else if files.nil && javas.nil then led(Unset)
+      else Underway.claim(key, plan.label, fresh) match
+        case follow: Underway.Follow =>
+          if fresh then led(Unset) else followed(recipe.step, follow, (files + javas).count { _ => true })
+
+        case lead: Underway.Lead =>
+          leading(lead, key)(reused(_))(led(lead))
 
     def finish(running: Running): Verdict =
       def crashed: Verdict =
-        Caching.discard(running.pending)
+        running.pending.let(Caching.discard(_))
         Verdict.Crashed(Unset)
 
-      safely(running.task.await()).lay[Verdict](crashed): run =>
-        run.result match
+      // The step, started again: by a build whose leader gave up, which now leads or finds
+      // another to follow.
+      def again: Verdict =
+        recipes.at(running.step).lay[Running | Verdict](Verdict.Vacant)(start(_)) match
+          case verdict: Verdict => verdict
+          case started: Running => finish(started)
+
+      // Where what is said of the step is from, if this build did not compile it.
+      val origin: Optional[Text] = running.follow.let: follow =>
+        if follow.settled then t"as when it was last compiled"
+        else t"as it was compiled for another build, of ${follow.by}"
+
+      // The step is waited for until it ends, or until the build has been cancelled for
+      // as long as it will wait. A step which has not ended by then is left: whatever is
+      // compiling it clears up after it, when it ends.
+      var ended: Boolean = false
+      var left: Boolean = false
+
+      while !ended && !left do
+        ended = running.over.await(50L, juc.TimeUnit.MILLISECONDS)
+        if !ended then left = overdue()
+
+      current.remove(running.step.reference)
+
+      if !ended then Verdict.Cancelled else safely(running.task.await()).lay[Verdict](crashed): run =>
+        if run.cancelled then Verdict.Cancelled
+        else if running.follow.lay(false)(_.outcome.absent) then (if cancelled then Verdict.Cancelled else again)
+        else run.result match
           case Compiler.Result.Success =>
-            Verdict.Compiled(run.notices, running.sources, run.millis)
+            Verdict.Compiled(run.notices, running.sources, run.millis, origin)
 
           case Compiler.Result.Failure =>
-            Verdict.Failed(run.notices, run.millis)
+            Verdict.Failed(run.notices, run.millis, origin)
 
           case Compiler.Result.Crash(trace) =>
-            Verdict.Crashed(trace)
+            if running.follow.present then again else Verdict.Crashed(trace)
 
     def seconds(millis: Long): Text =
       val tenths: Long = millis/100
@@ -1069,24 +1264,29 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       watch.end
         ( step.reference,
           verdict match
-            case Verdict.Unreached(_) => Builds.Standing.Skipped
-            case verdict              => if verdict.done then Builds.Standing.Done else Builds.Standing.Failed )
+            case Verdict.Unreached(_) | Verdict.Cancelled => Builds.Standing.Skipped
+            case verdict => if verdict.done then Builds.Standing.Done else Builds.Standing.Failed )
 
       said(step, verdict)
 
     def said(step: Plan.Step, verdict: Verdict): Unit = verdict match
-      case Verdict.Compiled(found, sources, millis) =>
+      case Verdict.Compiled(found, sources, millis, origin) =>
         val files: Text = if sources == 1 then t"1 file" else t"$sources files"
-        journal.line(t"  ✓ ${step.reference}: $files in ${seconds(millis)}")
+        val from: Text = origin.lay(t"") { origin => t", $origin" }
+        journal.line(t"  ✓ ${step.reference}: $files in ${seconds(millis)}$from")
         notices(found)
 
-      case Verdict.Failed(found, millis) =>
-        journal.line(t"  ✗ ${step.reference}: failed in ${seconds(millis)}")
+      case Verdict.Failed(found, millis, origin) =>
+        val from: Text = origin.lay(t"") { origin => t", $origin" }
+        journal.line(t"  ✗ ${step.reference}: failed in ${seconds(millis)}$from")
         notices(found)
 
       case Verdict.Crashed(trace) =>
         journal.line(t"  ✗ ${step.reference}: the compiler crashed")
         trace.let { trace => journal.blocks(List(Block.Trace.of(trace))) }
+
+      case Verdict.Cancelled =>
+        journal.line(t"  - ${step.reference}: cancelled")
 
       case Verdict.Vacant =>
         journal.line(t"  · ${step.reference}: nothing to compile")
@@ -1118,7 +1318,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       def settled(step: Plan.Step): Boolean =
         plan.steps.successors(step).to[List].exists { need => !verdicts.defines(need) } == false
 
-      val abandoned: Boolean = board.let(_.aborted).or(false)
+      val abandoned: Boolean = cancelled
 
       val ready: Optional[Plan.Step] =
         if abandoned || (locals.get >= width && Farm.spare == 0) then Unset
@@ -1173,7 +1373,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     def link(verdicts: Map[Plan.Step, Verdict]): Unit = products.each: (step, product) =>
       val name: Text = t"${step.reference} ${product.path}"
-      val abandoned: Boolean = board.let(_.aborted).or(false)
+      val abandoned: Boolean = cancelled
 
       // Where an artifact is, which is by the universe it is made from.
       def place(step: Plan.Step, product: Model.Product): Text =
@@ -1185,9 +1385,12 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             val glob: Text = source.glob
             t"$root/${if glob.ends(t"/**") then glob.skip(3, Rtl) else glob}"
 
-      if !verdicts.at(step).let(_.done).or(false) || abandoned then
+      if !verdicts.at(step).let(_.done).or(false) then
         unlinked.incrementAndGet()
         journal.line(t"  - $name: not made, since ${step.reference} was not built")
+      else if abandoned then
+        unlinked.incrementAndGet()
+        journal.line(t"  - $name: not made, since the build was cancelled")
       else
         linking.set(name)
         gauge()
@@ -1277,9 +1480,17 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         // One which is kept is copied to where the build has its artifacts, and not linked.
         val again: Boolean = had.lay(false)(Caching.deliver(_, t"${kept(step)}/artifacts"))
 
+        // One which another build is linking is waited for, and is then kept (`Underway`).
+        def alone(): Linking.Linked = Underway.alone(key):
+          val late: Optional[Text] = if fresh || !native(1).nil then Unset else Caching.artifact(key)
+
+          if late.lay(false)(Caching.deliver(_, t"${kept(step)}/artifacts"))
+          then Linking.Linked.Done(file, Caching.size(file), now() - began, List(t"as linked before"))
+          else linked()
+
         val result: Linking.Linked =
           if again then Linking.Linked.Done(file, Caching.size(file), now() - began, List(t"as linked before"))
-          else linked()
+          else alone()
 
         linking.set(t"")
 
@@ -1339,22 +1550,31 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     val steps: Int = order.count { _ => true }
     val built: Int = order.count { step => verdicts.at(step).let(_.done).or(false) }
 
+    // A board which was left stops the invocation, whatever else it was to build.
+    val stopped: Boolean = cancelled
+
+    if stopped then
+      halt.stop()
+      record.let(_.abandoned.set(true))
+
     watch.close:
-      if board.let(_.aborted).or(false) then Builds.abandoned
+      if stopped then Builds.abandoned
       else if built < steps || unlinked.get > 0 then Builds.failed
       else Builds.built
     val links: Int = products.count { _ => true }
 
     journal.replay()
     Out.println(t"")
-    if board.let(_.aborted).or(false) then Out.println(t"fury: the build was abandoned")
-
     val time: Text = seconds(now() - began)
 
     val artifacts: Text =
       if links == 0 then t"" else if links == 1 then t" and 1 artifact" else t" and $links artifacts"
 
-    if built < steps then
+    if stopped && (built < steps || unlinked.get > 0) then
+      val target: Text = plan.label
+      Out.println(t"fury: the build of $target was cancelled: $built of $steps steps were built, in $time")
+      BuildCancelled
+    else if built < steps then
       val target: Text = plan.label
       Out.println(t"fury: $target was not built: $built of $steps steps were, in $time")
       BuildFailed

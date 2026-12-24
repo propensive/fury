@@ -197,6 +197,30 @@ record Command
   field watch Watch optional repeatable
   field extract Extract optional repeatable
 
+# Universes by name, on one line, the one which is preferred first: `universe jvm sjsir`.
+record Realms
+  description  Universes, each by its name, in the order they are preferred
+
+  field universe Realm repeatable
+
+# What an editor is shown of the build. A source file may be compiled in more than one way:
+# for each universe its module is built for, and with each case of each option its module
+# has. Whoever reads the file in an editor is shown it compiled in one way, whatever else is
+# being built, and this says which: the modules the editor is shown, the universe each is
+# compiled for, and the cases of their options. It is a selection, as a command's is, and
+# changes nothing of what the build makes.
+#
+# With no `module` line the editor is shown every module. A module is compiled for the first
+# universe of the `universe` line which it is built for, and where there is none, or no such
+# line, for the universe it would be built for alone. A `set` line chooses a case of an
+# option for every module which has that option.
+record Editor
+  description  What an editor is shown of the build: its modules, their universe and the cases of their options
+
+  field universe Realms optional
+  field module ModuleRef optional repeatable
+  field set Selection optional repeatable
+
 record Repository
   description  Transport and scope for source dependencies; never identity or version authority
 
@@ -421,6 +445,7 @@ record Topology
 document
   field registry Registry optional repeatable
   field command Command optional repeatable
+  field editor Editor optional
   field toolchain Toolchain optional repeatable
   field repository Repository optional repeatable
   field project Project optional repeatable

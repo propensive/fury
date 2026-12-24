@@ -75,6 +75,7 @@ row  `assemble`     a module                the module whose artifact this one p
 row  `universe`     universes               that it is built for them, and what is so in them alone
 row  `host`         a name, a release       something its code runs on; `interface` lines beneath name what it uses
 row  `tool`         a name                  options of its own, over its toolchains'
+row  `option`       a name                  a way it varies; each `case` beneath may have `tool`, `source` and `omit` lines, and the first is had unless another is chosen
 ```
 
 Beneath an `include`:
@@ -96,11 +97,22 @@ In a `command`:
 column  Keyword
 column  Values
 column  What it says
-row  `argument`  a name with its dashes, perhaps a default  an argument the command takes
-row  `build`     a module                                   a module it builds; `artifact` lines beneath choose which artifacts
+row  `argument`  a name with its dashes, perhaps a default  an argument the command takes; `option` beneath names an option whose case it chooses
+row  `build`     a module                                   a module it builds; `artifact` lines beneath choose which artifacts, and `set` lines the cases of its options
 row  `run`       a module, and arguments                    a module it runs (not yet carried out)
-row  `watch`     a glob                                     files whose changes run it again (not yet carried out)
+row  `watch`     a glob, or `*`                             files whose changes run it again; `*` is every file it is built from
 row  `extract`   a module, an entry, a path                 something it copies out (not yet carried out)
+```
+
+In the `editor` block:
+
+```tabular
+column  Keyword
+column  Values
+column  What it says
+row  `universe`  universes            those an editor prefers, the first before the next
+row  `module`    a module             a module an editor is shown; with none, every module
+row  `set`       an option, a case    the case of that option, for every module which has it
 ```
 
 The keywords Fury reads without yet acting on are listed in [the build
@@ -142,8 +154,10 @@ row  `stack`        the stack of the thread the compiler runs on, as `256M`
 column  Subcommand
 column  What it does
 row  `fury check`                   reads the build file, and reports what is wrong with it
-row  `fury build <module>…`         builds modules, and all they need
+row  `fury build <module>…`         builds modules, and all they need; `--background` leaves it running and returns
+row  `fury cancel`                  stops every build which is under way
 row  `fury <command>`               runs a command the build file declares
+row  `fury editor`                  builds what an editor is shown, and again as its files change; `--once` builds it once
 row  `fury edit hash`               writes the hash of each file named by its address
 row  `fury edit reduce`             deletes each dependency a module has anyway
 row  `fury cache`                   says what is kept, and how large it is
@@ -168,6 +182,7 @@ row  3  there is no `build.tel` at or above the directory
 row  4  no plan could be made
 row  5  a step failed, or an artifact was not made
 row  7  a command names a `run` or an `extract`, which nothing carries out yet
+row  130  the build was stopped, by Ctrl+C or `fury cancel`
 ```
 
 ## The build manifest

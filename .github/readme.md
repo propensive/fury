@@ -19,10 +19,13 @@ reach another on a different machine; it cannot yet build.
 
 ```sh
 fury check                    # read build.tel, and report its errors and what it names but does not declare
-fury build gossamer/core      # build a module, and each module it needs
+fury build gossamer/core      # build a module, and each module it needs; --force, or -f, uses nothing
+                              # which is kept, and --background returns at once and shows nothing
+fury cancel                   # stop every build which is under way, as Ctrl+C stops the one it is typed at
 fury edit reduce              # delete each dependency of the build file which a module has anyway
 fury edit hash                # fetch each file the build names by its address, and write its hash
 fury test --only Foo          # run a `command` of build.tel by its name, with its arguments
+fury editor                   # build what the `editor` block shows an editor, and again as files change
 fury log                      # what this instance has been doing; --follow keeps showing it until
                               # Ctrl+C, and --log-level fine or warn shows more or less
 fury swarm                    # the connections this daemon keeps, and the callers keeping one to it
@@ -342,9 +345,12 @@ as each step ends, above a bar which fills as the steps are done and says how ma
 that bar is one for each step being compiled, which fills as its compiler goes and names the
 phase it is at: it is there from when the compiler starts until it ends, so the report has
 the rows these bars leave it. When the build ends the board closes and the whole report is printed,
-to scroll back to. Escape or Ctrl+C abandons the build: no further step is started, and those
-being compiled are waited for. Where the input or the output is not a terminal there is no
-board, and each step is printed as it ends.
+to scroll back to. Escape or Ctrl+C stops the build, as `fury cancel` stops every build the
+daemon is running: no further step is started, the compiler of each step being compiled is
+stopped unless another build wants what it is making, nothing of a stopped step is kept, and
+the status is 130. Where the input or the output is not a terminal there is no board, and each
+step is printed as it ends. `fury build --background` starts a build and returns at once,
+showing nothing: it goes on in the daemon until it ends or is cancelled.
 
 A step which fails is shown with its errors, each with the lines of its source highlighted; the
 steps which need it are not attempted, and the status is 5. The options a step is compiled with
@@ -712,7 +718,7 @@ thing, the first stands. An entry is never changed afterwards.
   long the files took to make beside how long their steps took to compile, and how many have
   no atoms.
 - `fury cache clear` deletes them all. Nothing else ever does: the store only grows.
-- `fury build --no-cache` uses nothing which is kept, and what it makes stands in its place.
+- `fury build --force`, or `-f`, uses nothing which is kept, and what it makes stands in its place.
 
 A step which is not compiled again is listed as it was compiled before, with how many things
 its compiler had to say of it then; what they were is not kept, and is seen by compiling it
