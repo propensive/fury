@@ -120,6 +120,12 @@ object Telemetry:
     private val ended: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
     private val others: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.0))
 
+    // The system's CPU use and this process's, each from 0 to 1 of every core, as they were
+    // over the last second: the system's is asked for once a second and in one place, since
+    // what is asked is the use since it was last asked.
+    private val whole: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.0))
+    private val own: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.0))
+
     // How many cores other programs keep busy, smoothed over a few seconds.
     def outside: Double = others.get.nn.doubleValue
 
@@ -141,10 +147,10 @@ object Telemetry:
 
       val now: Long = java.lang.System.currentTimeMillis - began
       moments.add((now, locals.get))
-      val load: String = s"${system.getCpuLoad}\t${system.getProcessCpuLoad}\t${system.getSystemLoadAverage}"
+      val load: String = s"${whole.get}\t${own.get}\t${system.getSystemLoadAverage}"
       val memory: String = s"${heap.getUsed}\t${heap.getCommitted}\t$count\t$millis\t${allocated()}"
       val process: String = s"${system.getProcessCpuTime}\t${jit()}\t${system.getFreeMemorySize}"
-      s"$now\t${locals.get}\t${waited.get}\t$load\t$memory\t$process"
+      s"$now\t${locals.get}\t${waited.get}\t$load\t$memory\t$process\t$outside\t$pressure"
 
     private def write(line: String): Unit = synchronized:
       if open.get then
@@ -171,8 +177,16 @@ object Telemetry:
       write(s"end\t$id\t$step\t$where\t$outcome\t$millis\t${sample()}")
 
     def tick(): Unit =
-      val idle: Double = ((system.getCpuLoad - system.getProcessCpuLoad).max(0.0))*cores
-      others.set(java.lang.Double.valueOf(outside + 0.3*(idle - outside)))
+      val mine: Double = system.getProcessCpuLoad
+      val all: Double = system.getCpuLoad
+
+      // Where the system will not say, nothing is known of other programs, and none is assumed.
+      if all >= 0.0 && all <= 1.0 then
+        whole.set(java.lang.Double.valueOf(all))
+        own.set(java.lang.Double.valueOf(mine))
+        val idle: Double = (all - mine).max(0.0)*cores
+        others.set(java.lang.Double.valueOf(outside + 0.3*(idle - outside)))
+
       write(s"sample\t$id\t${sample()}")
 
     // Each step which was compiled here, with the seconds it spent among each number of steps.
