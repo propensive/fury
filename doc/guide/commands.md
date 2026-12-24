@@ -152,6 +152,35 @@ fury: builds on this machine record themselves in ~/.local/state/fury/telemetry/
 
 The record is not part of the [cache], and `fury cache clear` leaves it.
 
+### Pausing builds
+
+`fury engine pause` has every build of the daemon start nothing more, which leaves the
+machine quiet for something which needs it so, such as a benchmark:
+
+```sh
+fury engine pause
+```
+
+```
+fury: builds are paused; 2 steps are being compiled, and will go on to their end
+```
+
+A step which is being compiled is not interrupted, so the machine is quiet once those have
+ended; `fury engine` alone says how many still are. A build which is paused says so on its
+board and on the page [`fury serve`](swarm.md) serves, and waits; one which is started while builds are paused
+waits from the start. Nothing is linked either, and a machine of a [swarm](swarm.md) which
+is paused compiles nothing for the others, who compile it themselves.
+
+```sh
+fury engine resume
+```
+
+```
+fury: builds are resumed
+```
+
+A pause lasts until it is resumed, or the daemon stops: a daemon which starts is not paused.
+
 ### A build in the background
 
 `--background` starts a build and returns to the shell at once, with nothing printed and
@@ -314,6 +343,16 @@ with the same options reports what the compiler said without compiling them agai
 ```
 
 `fury build --force` compiles them regardless.
+
+Of builds running at the same time, the one which began first comes first: a build which
+began after another starts no step while the earlier one has a step ready and waiting. So
+the first of several builds is over as soon as it would be alone, or nearly, and the others
+have what room it leaves, where sharing the machine evenly would have them all end late
+together. A build which is waiting for that reason says so on its board:
+
+```
+214 of 351 steps done, behind an earlier build
+```
 
 ### What a command cannot do yet
 

@@ -698,7 +698,8 @@ object Farm:
           reply(entry, Nil, entry.millis)
 
         case _ =>
-          if served.incrementAndGet() > room.max(capacity) || Scheduling.active.get >= capacity then
+          if Scheduling.paused.get then unmade(t"it is paused")
+          else if served.incrementAndGet() > room.max(capacity) || Scheduling.active.get >= capacity then
             served.decrementAndGet()
             unmade(t"it is busy")
           else try compiled() finally served.decrementAndGet()

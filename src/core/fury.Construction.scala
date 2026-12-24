@@ -670,10 +670,17 @@ object Construction:
               pyrocosm.Status.Fraction(progress.complete),
               state = if stage == t"" then Nil else pyrocosm.Inline.text(stage) )
 
+      // A build which starts nothing says why: the daemon is paused, or a build which began
+      // before this one has steps waiting.
+      val standing: Text =
+        if Scheduling.paused.get then t", paused"
+        else if halt.wanting.get > 0 && Halting.elder(halt) > 0 then t", behind an earlier build"
+        else t""
+
       val whole: pyrocosm.Activity =
         pyrocosm.Activity
           ( t"progress",
-            pyrocosm.Inline.text(t"$count of $total steps done"),
+            pyrocosm.Inline.text(t"$count of $total steps done$standing"),
             pyrocosm.Status.Fraction(count.toDouble/total.max(1)) )
 
       // An artifact being linked has a row too, though a linker does not say how far it is.
@@ -1507,7 +1514,8 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             Scheduling.State
               ( locals.get, if policy == Scheduling.Policy.Learned then Farm.vacancies else Farm.spare,
                 running.count { _ => true }, Scheduling.active.get, telemetry.outside,
-                telemetry.pressure, if policy == Scheduling.Policy.Learned then aim() else 0 )
+                telemetry.pressure, if policy == Scheduling.Policy.Learned then aim() else 0,
+                Halting.elder(halt) )
 
           Scheduling.decide(policy, ready.map(tasked(_)), state).let: task =>
             ready.seek(_.reference == task.step)
@@ -1545,16 +1553,27 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         gauge()
         val ready: List[Plan.Step] = if cancelled then Nil else waiting.filter(settled(_))
         val light: Optional[Plan.Step] = ready.seek(!heavy(_))
-        val next: Optional[Plan.Step] = if light.present then light else choose(ready)
+        val held: Boolean = Scheduling.paused.get
+
+        val next: Optional[Plan.Step] =
+          if light.present then light else if held then Unset else choose(ready)
+
+        // What is ready and was not started is what this build would compile if it were
+        // let, which the builds that began after it wait for.
+        halt.wanting.set(if next.present then 0 else ready.count { _ => true })
 
         if next.present then next.let(begin(_)) else
           val ended: Optional[Running] = running.seek(_.over.getCount == 0L)
 
           if ended.present then ended.let(conclude(_))
           else if running.nil then
-            // Nothing is being compiled, so nothing will change: a step which was deferred
-            // is started whatever the scheduler said, and with none the build is over.
-            if ready.nil then over = true else ready.seek { _ => true }.let(begin(_))
+            // Nothing is being compiled for this build, so nothing of its own will change:
+            // a step which was deferred is started whatever the scheduler said, and with
+            // none the build is over. A build which is paused, or which waits for one that
+            // began before it, waits on.
+            if ready.nil then over = true
+            else if held || Halting.elder(halt) > 0 then pulse.tryAcquire(50L, juc.TimeUnit.MILLISECONDS)
+            else ready.seek { _ => true }.let(begin(_))
           else if overdue() then running.seek { _ => true }.let(conclude(_))
           else pulse.tryAcquire(50L, juc.TimeUnit.MILLISECONDS)
 
@@ -1589,6 +1608,11 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         unlinked.incrementAndGet()
         journal.line(t"  - $name: not made, since the build was cancelled")
       else
+        // Nothing is linked while the daemon is paused.
+        while Scheduling.paused.get && !cancelled do
+          gauge()
+          pulse.tryAcquire(200L, juc.TimeUnit.MILLISECONDS)
+
         linking.set(name)
         gauge()
 

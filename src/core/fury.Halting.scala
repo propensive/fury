@@ -81,11 +81,17 @@ object Halting:
     def stopped: Boolean = asked.get
     def stop(): Unit = asked.set(true)
 
+    // How many steps the invocation has ready and has not started: what it would compile
+    // now, if it were let.
+    val wanting: juca.AtomicInteger = juca.AtomicInteger(0)
+
     // The invocation is beginning, and `fury cancel` may stop it until it is closed.
     def open(): Unit = live.put(java.lang.Long.valueOf(id), this)
 
     // The invocation is over, and there is no longer anything of it to stop.
-    def close(): Unit = live.remove(java.lang.Long.valueOf(id))
+    def close(): Unit =
+      wanting.set(0)
+      live.remove(java.lang.Long.valueOf(id))
 
   private val serial: juca.AtomicLong = juca.AtomicLong(0L)
 
@@ -101,6 +107,17 @@ object Halting:
   // The invocations which are under way and have not been stopped, the oldest first.
   def under: List[Halt] = List.build[Halt]: halts =>
     live.values.nn.forEach { halt => if halt != null && !halt.stopped then halts.add(halt) }
+
+  // How many steps the invocations which began before one have ready and have not started.
+  // The build which began first has the machine first, so that of several builds one is
+  // over as soon as it can be, and not all of them late together.
+  def elder(halt: Halt): Int =
+    var count: Int = 0
+
+    live.headMap(java.lang.Long.valueOf(halt.id)).nn.values.nn.forEach: other =>
+      if other != null && !other.stopped then count += other.wanting.get
+
+    count
 
   // Every invocation under way is stopped; those which were are the result.
   def cancel(): List[Halt] =

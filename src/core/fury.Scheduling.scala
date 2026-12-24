@@ -143,7 +143,8 @@ object Scheduling:
   // `active` is how many steps the daemon is compiling for every build, `outside` how many
   // cores other programs are keeping busy, and `pressure` how full the heap was when it was
   // last collected, from 0 to 1. `aim` is how many steps at once the rest of the build is
-  // forecast to end soonest with, where that was worked out.
+  // forecast to end soonest with, where that was worked out. `elder` is how many steps the
+  // builds which began before this one have ready and have not started.
   case class State
     ( local:    Int,
       spare:    Int,
@@ -151,7 +152,13 @@ object Scheduling:
       active:   Int    = 0,
       outside:  Double = 0.0,
       pressure: Double = 0.0,
-      aim:      Int    = 0 )
+      aim:      Int    = 0,
+      elder:    Int    = 0 )
+
+  // Whether the daemon is paused: nothing new is compiled or linked, here or for another
+  // machine, until it is resumed. What is being compiled goes on to its end. It is not kept
+  // when the daemon stops: one which starts is not paused.
+  val paused: juca.AtomicBoolean = juca.AtomicBoolean(false)
 
   // How many steps the daemon is compiling, for whichever build.
   val active: juca.AtomicInteger = juca.AtomicInteger(0)
@@ -382,7 +389,11 @@ object Scheduling:
   val appetite: Double = 1.5
 
   // Of the steps which are ready, the one to start now, or none.
+  // A build which began after another starts nothing while that one has a step waiting.
   def decide(policy: Policy, ready: List[Task], state: State): Optional[Task] = policy match
+    case _ if state.elder > 0 =>
+      Unset
+
     case Policy.Learned =>
       decide(Model.here, ready, state)
 

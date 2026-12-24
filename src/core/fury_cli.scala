@@ -64,6 +64,9 @@ object ui:
   val Cancel = Subcommand("cancel", "stop every build which is under way")
   val Schedule = Subcommand("schedule", "say how builds decide when to compile each step, or change it")
   val Telemetry = Subcommand("telemetry", "say where builds record what they measure of themselves")
+  val Engine = Subcommand("engine", "say whether builds are paused, or pause or resume them")
+  val Pause = Subcommand("pause", "start no more steps, in any build, until resumed")
+  val Resume = Subcommand("resume", "let builds start steps again")
   val Edit = Subcommand("edit", "rewrite the build file, keeping what it says")
   val Reduce = Subcommand("reduce", "delete each dependency a module has anyway")
   val Hash = Subcommand("hash", "fetch each file named by its address, and write its hash")
@@ -175,6 +178,40 @@ private def dispatch()
         Out.println(t"Usage: fury schedule [fixed <count>|unbounded] [planned|critical|largest]")
         Tool.UsageError
 
+    // Every build of the daemon starts nothing new while it is paused, which leaves the
+    // machine quiet for as long as something else needs it so.
+    case ui.Engine() :: ui.Pause() :: _ =>
+      ambient:
+        val already: Boolean = Scheduling.paused.getAndSet(true)
+        val active: Int = Scheduling.active.get
+
+        val still: Text =
+          if active == 0 then t"nothing is being compiled"
+          else if active == 1 then t"1 step is being compiled, and will go on to its end"
+          else t"$active steps are being compiled, and will go on to their end"
+
+        Out.println(t"fury: builds ${if already then t"were paused already" else t"are paused"}; $still")
+        Exit.Ok
+
+    case ui.Engine() :: ui.Resume() :: _ =>
+      ambient:
+        val was: Boolean = Scheduling.paused.getAndSet(false)
+        Out.println(t"fury: builds ${if was then t"are resumed" else t"were not paused"}")
+        Exit.Ok
+
+    case ui.Engine() :: Nil =>
+      ambient:
+        val active: Int = Scheduling.active.get
+        val steps: Text = if active == 1 then t"1 step is" else t"$active steps are"
+        val state: Text = if Scheduling.paused.get then t"paused" else t"not paused"
+        Out.println(t"fury: builds are $state; $steps being compiled")
+        Exit.Ok
+
+    case ui.Engine() :: _ =>
+      ambient:
+        Out.println(t"Usage: fury engine [pause|resume]")
+        Tool.UsageError
+
     case ui.Telemetry() :: _ =>
       ambient:
         Out.println(t"fury: builds on this machine record themselves in ${Telemetry.file.toString.tt}")
@@ -281,7 +318,7 @@ private def dispatch()
             finally halt.close()
 
         case _ =>
-          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, ui.Schedule, Editing.ui.Editor, ui.Edit) + subcommands))
+          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, ui.Schedule, ui.Engine, Editing.ui.Editor, ui.Edit) + subcommands))
 
     case _ =>
       val directory: Text = summon[Cli].workingDirectory.directory()
@@ -289,4 +326,4 @@ private def dispatch()
       val subcommands: List[Subcommand] =
         Commanding.declared(directory).map(Commanding.subcommand(_))
 
-      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, ui.Schedule, Editing.ui.Editor, ui.Edit) + subcommands))
+      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, ui.Schedule, ui.Engine, Editing.ui.Editor, ui.Edit) + subcommands))

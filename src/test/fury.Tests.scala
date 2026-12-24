@@ -834,6 +834,30 @@ project plays
 
       . assert(_ == (false, true))
 
+      test(m"a build which began after another starts nothing while that one has a step waiting"):
+        val hamlet = task(t"hamlet", 4000L, 10.0)
+        val behind = Scheduling.State(0, 0, 0, 1, 0.0, 0.0, 0, 2)
+        val alone = Scheduling.State(0, 0, 0, 1, 0.0, 0.0, 0, 0)
+        val fixed = Scheduling.Policy.Fixed(4, Scheduling.Order.Planned)
+        (Scheduling.decide(fixed, List(hamlet), behind).absent, Scheduling.decide(fixed, List(hamlet), alone).present)
+
+      . assert(_ == (true, true))
+
+      test(m"the builds before one are those which began first, and only what they have waiting"):
+        val first = Halting.open(t"hamlet", t"/elsinore")
+        val second = Halting.open(t"lear", t"/dover")
+        val third = Halting.open(t"macbeth", t"/dunsinane")
+        first.wanting.set(3)
+        second.wanting.set(2)
+        val before = (Halting.elder(first), Halting.elder(second), Halting.elder(third))
+        first.close()
+        val after = Halting.elder(third)
+        second.close()
+        third.close()
+        (before, after)
+
+      . assert(_ == ((0, 3, 5), 2))
+
       test(m"a model is read as it was written"):
         val model = Scheduling.Model(8)
         model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0), (2, 4.0)))))
