@@ -85,12 +85,16 @@ object Halting:
     // now, if it were let.
     val wanting: juca.AtomicInteger = juca.AtomicInteger(0)
 
+    // How many steps are being compiled for the invocation on this machine.
+    val compiling: juca.AtomicInteger = juca.AtomicInteger(0)
+
     // The invocation is beginning, and `fury cancel` may stop it until it is closed.
     def open(): Unit = live.put(java.lang.Long.valueOf(id), this)
 
     // The invocation is over, and there is no longer anything of it to stop.
     def close(): Unit =
       wanting.set(0)
+      compiling.set(0)
       live.remove(java.lang.Long.valueOf(id))
 
   private val serial: juca.AtomicLong = juca.AtomicLong(0L)
@@ -116,6 +120,17 @@ object Halting:
 
     live.headMap(java.lang.Long.valueOf(halt.id)).nn.values.nn.forEach: other =>
       if other != null && !other.stopped then count += other.wanting.get
+
+    count
+
+  // How many steps are being compiled for the invocations which began after one. A build
+  // does not count them against itself: they had the room while it had nothing ready, and
+  // it does not wait for them to end before it starts what it now has.
+  def younger(halt: Halt): Int =
+    var count: Int = 0
+
+    live.tailMap(java.lang.Long.valueOf(halt.id), false).nn.values.nn.forEach: other =>
+      if other != null then count += other.compiling.get
 
     count
 

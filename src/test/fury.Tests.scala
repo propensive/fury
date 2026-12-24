@@ -849,14 +849,17 @@ project plays
         val third = Halting.open(t"macbeth", t"/dunsinane")
         first.wanting.set(3)
         second.wanting.set(2)
+        second.compiling.set(4)
+        third.compiling.set(1)
         val before = (Halting.elder(first), Halting.elder(second), Halting.elder(third))
+        val later = (Halting.younger(first), Halting.younger(second), Halting.younger(third))
         first.close()
         val after = Halting.elder(third)
         second.close()
         third.close()
-        (before, after)
+        (before, later, after)
 
-      . assert(_ == ((0, 3, 5), 2))
+      . assert(_ == ((0, 3, 5), (5, 1, 0), 2))
 
       test(m"a model is read as it was written"):
         val model = Scheduling.Model(8)

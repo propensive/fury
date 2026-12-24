@@ -1513,7 +1513,8 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           val state: Scheduling.State =
             Scheduling.State
               ( locals.get, if policy == Scheduling.Policy.Learned then Farm.vacancies else Farm.spare,
-                running.count { _ => true }, Scheduling.active.get, telemetry.outside,
+                running.count { _ => true }, (Scheduling.active.get - Halting.younger(halt)).max(locals.get),
+                telemetry.outside,
                 telemetry.pressure, if policy == Scheduling.Policy.Learned then aim() else 0,
                 Halting.elder(halt) )
 
@@ -1561,6 +1562,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         // What is ready and was not started is what this build would compile if it were
         // let, which the builds that began after it wait for.
         halt.wanting.set(if next.present then 0 else ready.count { _ => true })
+        halt.compiling.set(locals.get)
 
         if next.present then next.let(begin(_)) else
           val ended: Optional[Running] = running.seek(_.over.getCount == 0L)
