@@ -795,6 +795,24 @@ project plays
 
       . assert(_ == (5, List(true, true, false)))
 
+      test(m"a chain is compiled a step at a time, and a broad build many at once"):
+        val model = Scheduling.Model(8)
+        val chain = Scheduling.aim(model, 100.0, 100.0, 0.0)
+        val broad = Scheduling.aim(model, 1000.0, 10.0, 0.0)
+        val between = Scheduling.aim(model, 300.0, 100.0, 0.0)
+        (chain, broad > between, between > chain)
+
+      . assert(_ == (1, true, true))
+
+      test(m"a build with a chain to finish is not given more steps than help it"):
+        val model = Scheduling.Model(8)
+        model.read(t"seen\t2\t900")
+        val narrow = Scheduling.State(1, 0, 1, 1, 0.0, 0.0, 100.0, 100.0)
+        val broad = Scheduling.State(1, 0, 1, 1, 0.0, 0.0, 1000.0, 10.0)
+        (Scheduling.roomy(model, narrow), Scheduling.roomy(model, broad))
+
+      . assert(_ == (false, true))
+
       test(m"a model is read as it was written"):
         val model = Scheduling.Model(8)
         model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0), (2, 4.0)))))

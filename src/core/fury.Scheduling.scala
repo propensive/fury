@@ -133,21 +133,26 @@ object Scheduling:
 
   // What is known of a step before it is compiled: how many sources it has and how large
   // they are together, how many steps need it, and the weight of the heaviest chain of steps
-  // from it to a step nothing needs, itself included.
-  case class Task(step: Text, files: Int, bytes: Long, dependents: Int, chain: Double)
+  // from it to a step nothing needs, itself included. `work` is the seconds it is expected
+  // to take alone, where that is known.
+  case class Task(step: Text, files: Int, bytes: Long, dependents: Int, chain: Double, work: Double = 0.0)
 
   // What is happening as a decision is made: how many steps this machine is compiling, how
   // many more the links would take, and how many this build is waiting on wherever they are.
   // `active` is how many steps the daemon is compiling for every build, `outside` how many
   // cores other programs are keeping busy, and `pressure` how full the heap was when it was
-  // last collected, from 0 to 1.
+  // last collected, from 0 to 1. `remaining` is the work of every step the build has yet to
+  // finish, in seconds, and `chain` the heaviest chain among them: what the build has left
+  // however many steps are compiled at once.
   case class State
     ( local:    Int,
       spare:    Int,
       running:  Int,
       active:   Int    = 0,
       outside:  Double = 0.0,
-      pressure: Double = 0.0 )
+      pressure:  Double = 0.0,
+      remaining: Double = 0.0,
+      chain:     Double = 0.0 )
 
   // How many steps the daemon is compiling, for whichever build.
   val active: juca.AtomicInteger = juca.AtomicInteger(0)
@@ -413,10 +418,39 @@ object Scheduling:
 
     gain
 
-  // Whether this machine would do more, in all, with one more step than it is compiling.
+  // How many steps a build should have compiling at once to end soonest. Two things bound a
+  // build: all its work, which is done sooner the more a machine does in all, and its
+  // heaviest chain, whose steps come one after another and are each slower for every step
+  // compiled beside them. The more steps at once, the less the first takes and the more the
+  // second; the number sought is the least at which the greater of the two is as small as it
+  // gets. `beside` is how many steps' worth other programs are doing.
+  def aim(model: Model, remaining: Double, chain: Double, beside: Double): Int =
+    val most: Int = Telemetry.cores*2
+
+    def span(count: Int): Double =
+      val rate: Double = model.rate(count + beside).max(0.01)
+      (remaining/(count*rate)).max(chain/rate)
+
+    var least: Double = span(1)
+    var count: Int = 2
+
+    while count <= most do
+      least = least.min(span(count))
+      count += 1
+
+    count = 1
+    while count < most && span(count) > least*(1.0 + margin) do count += 1
+    count
+
+  // Whether this machine would do better with one more step than it is compiling: by what
+  // the build has left, where that is known, and otherwise by what the machine does in all.
   def roomy(model: Model, state: State): Boolean =
-    val busy: Double = state.active + state.outside/appetite
-    val gain: Boolean = ahead(model, busy.max(0.01))
+    val beside: Double = state.outside/appetite
+    val busy: Double = state.active + beside
+
+    val gain: Boolean =
+      if state.remaining > 0.0 then state.active < aim(model, state.remaining, state.chain, beside)
+      else ahead(model, busy.max(0.01))
 
     val trial: Boolean =
       state.outside < 0.5 && state.active < Telemetry.cores && model.exposure(state.active + 1) < untried
@@ -425,9 +459,16 @@ object Scheduling:
 
   // How many steps a machine would compile at once, when no other program is busy.
   def best(model: Model): Int =
-    var count: Int = 1
     val most: Int = Telemetry.cores*2
-    while count < most && ahead(model, count.toDouble) do count += 1
+    var peak: Double = 0.0
+    var count: Int = 1
+
+    while count <= most do
+      peak = peak.max(model.throughput(count.toDouble))
+      count += 1
+
+    count = 1
+    while count < most && model.throughput(count.toDouble)*(1.0 + margin) < peak do count += 1
     count
 
   // The step most waits on is started if this machine has room for it, or a link has.

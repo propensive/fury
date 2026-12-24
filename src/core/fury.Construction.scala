@@ -1410,17 +1410,21 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           // A chain is weighed in the seconds its steps take, where the policy has learned
           // them, and otherwise in the bytes of their sources.
           val own: Double = policy match
-            case Scheduling.Policy.Learned => Scheduling.Model.here.work(t"${plan.universe} $step", bytes)
+            case Scheduling.Policy.Learned => labour(step, bytes)
             case _                         => bytes.toDouble + 1.0
 
           chains.put(step, java.lang.Double.valueOf(own + most))
           own + most
 
+      def labour(step: Text, bytes: Long): Double =
+        Scheduling.Model.here.work(t"${plan.universe} $step", bytes)
+
       order.each: step =>
         val name: Text = step.reference
         val (files, bytes) = Optional(sizes.get(name)).or((0, 0L))
         val needed: Int = Optional(dependents.get(name)).or(Nil).count { _ => true }
-        val task: Scheduling.Task = Scheduling.Task(name, files, bytes, needed, chain(name))
+        val work: Double = if policy == Scheduling.Policy.Learned then labour(name, bytes) else 0.0
+        val task: Scheduling.Task = Scheduling.Task(name, files, bytes, needed, chain(name), work)
         tasks.put(name, task)
         telemetry.task(task, plan.steps.successors(step).to[List].map(_.reference))
 
@@ -1462,11 +1466,25 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
       def choose(ready: List[Plan.Step]): Optional[Plan.Step] =
         if ready.nil then Unset else
+          // What the build has left: the work of every step with no verdict, and the heaviest
+          // chain among them. A step which was compiled before is counted as if it were not.
+          var remaining: Double = 0.0
+          var chain: Double = 0.0
+
+          if policy == Scheduling.Policy.Learned then
+            def count(step: Plan.Step): Unit =
+              val task: Scheduling.Task = tasked(step)
+              remaining += task.work
+              chain = chain.max(task.chain)
+
+            waiting.each(count(_))
+            running.each { running => count(running.step) }
+
           val state: Scheduling.State =
             Scheduling.State
               ( locals.get, if policy == Scheduling.Policy.Learned then Farm.vacancies else Farm.spare,
                 running.count { _ => true }, Scheduling.active.get, telemetry.outside,
-                telemetry.pressure )
+                telemetry.pressure, remaining, chain )
 
           Scheduling.decide(policy, ready.map(tasked(_)), state).let: task =>
             ready.seek(_.reference == task.step)
