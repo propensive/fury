@@ -120,11 +120,12 @@ row  `largest`   the one with the most source of its own
 
 `learned` takes no order: it starts the step with the longest chain of work waiting on it,
 by how long each step of the chain took when it was last compiled, or by its size if it
-never was. It starts another only while that would end the build sooner. Two things bound a build: all
-its work, which is done sooner the more the machine does in all, and its longest chain,
-whose steps come one after another and are each slower for every step compiled beside them.
-So a build which is mostly one chain is compiled a step or two at a time, and a broad one
-as many at once as the machine gains by.
+never was. It starts another only while that would end the build sooner: more steps at once do more
+work in all, and make each step slower, and which matters more depends on the shape of what
+is left. So as a build goes on Fury forecasts the rest of it, playing it forward at the rates
+it has learned with each number of steps at once, and keeps to the least number whose
+forecast is as short as any. A build which is mostly one chain is compiled a step or two at
+a time, and a broad one as many at once as the machine gains by.
 What it knows of that it has from the builds this machine has run, under any schedule: how
 long each step takes alone, and how much slower each is for every other compiled beside it.
 A number of steps it has hardly seen it tries, which is how it finds where more stops

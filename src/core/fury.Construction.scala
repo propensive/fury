@@ -1443,6 +1443,10 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       var running: List[Running] = running0
       var verdicts: Map[Plan.Step, Verdict] = verdicts0
       var over: Boolean = false
+      var aimed: Int = 0
+      var aimedAt: Int = -1
+      var aimedWhen: Long = 0L
+      val begun0: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
 
       def settled(step: Plan.Step): Boolean =
         plan.steps.successors(step).to[List].exists { need => !verdicts.defines(need) } == false
@@ -1464,27 +1468,46 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       def tasked(step: Plan.Step): Scheduling.Task =
         Optional(tasks.get(step.reference)).or(Scheduling.Task(step.reference, 0, 0L, 0, 0.0))
 
+      // How many steps at once the rest of the build is forecast to end soonest with. It is
+      // worked out again when a step has ended or a second has passed, and not for every
+      // step which is offered. A step being compiled is taken to have left what it has not
+      // had time to do; one compiled before is counted as if it were not, until it is ready.
+      def aim(): Int =
+        val now: Long = java.lang.System.currentTimeMillis
+        val ended: Int = verdicts.size
+
+        if aimed > 0 && ended == aimedAt && now - aimedWhen < 1000L then aimed else
+          val model: Scheduling.Model = Scheduling.Model.here
+          val rate: Double = model.rate(Scheduling.active.get.max(1))
+          var pending: List[Scheduling.Pending] = Nil
+
+          def add(step: Plan.Step, begun: Boolean): Unit =
+            val task: Scheduling.Task = tasked(step)
+
+            val work: Double =
+              if !begun then task.work else
+                val since: Long = Optional(begun0.get(step.reference)).lay(now)(_.longValue)
+                (task.work - (now - since)/1000.0*rate).max(task.work*0.1)
+
+            val needs: List[Text] =
+              plan.steps.successors(step).to[List].filter { need => !verdicts.defines(need) }.map(_.reference)
+
+            pending = Scheduling.Pending(step.reference, work, task.chain, needs, begun) :: pending
+
+          waiting.each(add(_, false))
+          running.each { running => add(running.step, true) }
+          aimed = Scheduling.aim(model, pending, telemetry.outside/Scheduling.appetite)
+          aimedAt = ended
+          aimedWhen = now
+          aimed
+
       def choose(ready: List[Plan.Step]): Optional[Plan.Step] =
         if ready.nil then Unset else
-          // What the build has left: the work of every step with no verdict, and the heaviest
-          // chain among them. A step which was compiled before is counted as if it were not.
-          var remaining: Double = 0.0
-          var chain: Double = 0.0
-
-          if policy == Scheduling.Policy.Learned then
-            def count(step: Plan.Step): Unit =
-              val task: Scheduling.Task = tasked(step)
-              remaining += task.work
-              chain = chain.max(task.chain)
-
-            waiting.each(count(_))
-            running.each { running => count(running.step) }
-
           val state: Scheduling.State =
             Scheduling.State
               ( locals.get, if policy == Scheduling.Policy.Learned then Farm.vacancies else Farm.spare,
                 running.count { _ => true }, Scheduling.active.get, telemetry.outside,
-                telemetry.pressure, remaining, chain )
+                telemetry.pressure, if policy == Scheduling.Policy.Learned then aim() else 0 )
 
           Scheduling.decide(policy, ready.map(tasked(_)), state).let: task =>
             ready.seek(_.reference == task.step)
@@ -1509,6 +1532,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             verdicts = verdicts + Map(step -> verdict)
 
           case started: Running =>
+            begun0.put(step.reference, java.lang.Long.valueOf(java.lang.System.currentTimeMillis))
             running = running + List(started)
 
       def conclude(ended: Running): Unit =

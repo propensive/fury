@@ -795,21 +795,42 @@ project plays
 
       . assert(_ == (5, List(true, true, false)))
 
-      test(m"a chain is compiled a step at a time, and a broad build many at once"):
+      def play(name: Text, needs: List[Text]): Scheduling.Pending =
+        Scheduling.Pending(name, 10.0, 10.0, needs, false)
+
+      val chain = List(play(t"hamlet", Nil), play(t"lear", List(t"hamlet")), play(t"macbeth", List(t"lear")))
+      val broad = List.range(0, 40).map { index => play(t"sonnet$index", Nil) }
+
+      test(m"a forecast of a chain is the sum of its steps, however many may be compiled"):
         val model = Scheduling.Model(8)
-        val chain = Scheduling.aim(model, 100.0, 100.0, 0.0)
-        val broad = Scheduling.aim(model, 1000.0, 10.0, 0.0)
-        val between = Scheduling.aim(model, 300.0, 100.0, 0.0)
-        (chain, broad > between, between > chain)
+        val alone = Scheduling.forecast(model, chain, 1, 0.0)
+        val four = Scheduling.forecast(model, chain, 4, 0.0)
+        (java.lang.Math.round(alone*model.rate(1)), alone == four)
+
+      . assert(_ == (30L, true))
+
+      test(m"a forecast of a broad build is shorter with more steps at once"):
+        val model = Scheduling.Model(8)
+        val alone = Scheduling.forecast(model, broad, 1, 0.0)
+        val three = Scheduling.forecast(model, broad, 3, 0.0)
+        (java.lang.Math.round(alone*model.rate(1)), three < alone/1.5)
+
+      . assert(_ == (400L, true))
+
+      test(m"steps beside a chain are compiled no more at once than ends the build soonest"):
+        val model = Scheduling.Model(8)
+        val long = Scheduling.Pending(t"hamlet", 100.0, 100.0, Nil, false)
+        val beside = List.range(0, 4).map { index => Scheduling.Pending(t"sonnet$index", 5.0, 5.0, Nil, false) }
+        (Scheduling.aim(model, chain, 0.0), Scheduling.aim(model, long :: beside, 0.0) <= 2, Scheduling.aim(model, broad, 0.0) > 2)
 
       . assert(_ == (1, true, true))
 
-      test(m"a build with a chain to finish is not given more steps than help it"):
+      test(m"a build is given no more steps than it is forecast to gain by"):
         val model = Scheduling.Model(8)
-        model.read(t"seen\t2\t900")
-        val narrow = Scheduling.State(1, 0, 1, 1, 0.0, 0.0, 100.0, 100.0)
-        val broad = Scheduling.State(1, 0, 1, 1, 0.0, 0.0, 1000.0, 10.0)
-        (Scheduling.roomy(model, narrow), Scheduling.roomy(model, broad))
+        model.read(t"seen\t2\t900\nseen\t3\t900")
+        val narrow = Scheduling.State(1, 0, 1, 1, 0.0, 0.0, 1)
+        val wide = Scheduling.State(2, 0, 2, 2, 0.0, 0.0, 5)
+        (Scheduling.roomy(model, narrow), Scheduling.roomy(model, wide))
 
       . assert(_ == (false, true))
 

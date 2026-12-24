@@ -32,6 +32,7 @@
                                                                                                   */
 package fury
 
+import java.util as ju
 import java.util.concurrent as juc
 import java.util.concurrent.atomic as juca
 
@@ -141,18 +142,16 @@ object Scheduling:
   // many more the links would take, and how many this build is waiting on wherever they are.
   // `active` is how many steps the daemon is compiling for every build, `outside` how many
   // cores other programs are keeping busy, and `pressure` how full the heap was when it was
-  // last collected, from 0 to 1. `remaining` is the work of every step the build has yet to
-  // finish, in seconds, and `chain` the heaviest chain among them: what the build has left
-  // however many steps are compiled at once.
+  // last collected, from 0 to 1. `aim` is how many steps at once the rest of the build is
+  // forecast to end soonest with, where that was worked out.
   case class State
     ( local:    Int,
       spare:    Int,
       running:  Int,
       active:   Int    = 0,
       outside:  Double = 0.0,
-      pressure:  Double = 0.0,
-      remaining: Double = 0.0,
-      chain:     Double = 0.0 )
+      pressure: Double = 0.0,
+      aim:      Int    = 0 )
 
   // How many steps the daemon is compiling, for whichever build.
   val active: juca.AtomicInteger = juca.AtomicInteger(0)
@@ -418,28 +417,115 @@ object Scheduling:
 
     gain
 
-  // How many steps a build should have compiling at once to end soonest. Two things bound a
-  // build: all its work, which is done sooner the more a machine does in all, and its
-  // heaviest chain, whose steps come one after another and are each slower for every step
-  // compiled beside them. The more steps at once, the less the first takes and the more the
-  // second; the number sought is the least at which the greater of the two is as small as it
-  // gets. `beside` is how many steps' worth other programs are doing.
-  def aim(model: Model, remaining: Double, chain: Double, beside: Double): Int =
+  // A step a build has yet to finish, as a forecast needs it: the work it has left, in the
+  // seconds it would take alone, the weight of the heaviest chain from it, the steps it
+  // waits for which are not finished either, and whether it is being compiled already.
+  case class Pending(step: Text, work: Double, chain: Double, needs: List[Text], begun: Boolean)
+
+  // How long the rest of a build would take with at most a number of steps compiled at
+  // once, by what was learned of this machine: the build is played forward, the step with
+  // the heaviest chain started whenever there is room, and every step compiled at the rate
+  // learned for as many as are being compiled with it. `beside` is how many steps' worth
+  // other programs are doing.
+  def forecast(model: Model, pending: List[Pending], width: Int, beside: Double): Double =
+    val left: ju.HashMap[Text, java.lang.Double] = ju.HashMap()
+    val blockers: ju.HashMap[Text, java.lang.Integer] = ju.HashMap()
+    val waiters: ju.HashMap[Text, ju.ArrayList[Pending]] = ju.HashMap()
+    val running: ju.ArrayList[Pending] = ju.ArrayList()
+
+    val ready: ju.PriorityQueue[Pending] =
+      ju.PriorityQueue[Pending](16, new ju.Comparator[Pending]:
+        def compare(one: Pending | Null, other: Pending | Null): Int =
+          java.lang.Double.compare(other.nn.chain, one.nn.chain))
+
+    pending.each: task =>
+      left.put(task.step, java.lang.Double.valueOf(task.work.max(0.0)))
+
+    pending.each: task =>
+      var count: Int = 0
+
+      task.needs.each: need =>
+        if left.containsKey(need) then
+          count += 1
+          var list: ju.ArrayList[Pending] | Null = waiters.get(need)
+
+          if list == null then
+            val made: ju.ArrayList[Pending] = ju.ArrayList()
+            waiters.put(need, made)
+            list = made
+
+          list.nn.add(task)
+
+      blockers.put(task.step, java.lang.Integer.valueOf(count))
+      if task.begun then running.add(task) else if count == 0 then ready.add(task)
+
+    def release(task: Pending): Unit =
+      val list: ju.ArrayList[Pending] | Null = waiters.get(task.step)
+
+      if list != null then
+        var index: Int = 0
+
+        while index < list.size do
+          val waiter: Pending = list.get(index).nn
+          val count: Int = blockers.get(waiter.step).nn.intValue - 1
+          blockers.put(waiter.step, java.lang.Integer.valueOf(count))
+          if count == 0 then ready.add(waiter)
+          index += 1
+
+    var time: Double = 0.0
+    var more: Boolean = true
+
+    while more do
+      // A step with no work to do takes no room, and is over as it starts.
+      while !ready.isEmpty && (running.size < width || left.get(ready.peek.nn.step).nn.doubleValue <= 0.0) do
+        val task: Pending = ready.poll.nn
+        if left.get(task.step).nn.doubleValue <= 0.0 then release(task) else running.add(task)
+
+      if running.isEmpty then more = false else
+        val rate: Double = model.rate(running.size + beside).max(0.01)
+        var least: Double = java.lang.Double.MAX_VALUE
+        var index: Int = 0
+
+        while index < running.size do
+          least = least.min(left.get(running.get(index).nn.step).nn.doubleValue)
+          index += 1
+
+        time += least/rate
+        index = running.size - 1
+
+        while index >= 0 do
+          val task: Pending = running.get(index).nn
+          val rest: Double = left.get(task.step).nn.doubleValue - least
+
+          if rest <= 0.000001 then
+            running.remove(index)
+            left.put(task.step, java.lang.Double.valueOf(0.0))
+            release(task)
+          else left.put(task.step, java.lang.Double.valueOf(rest))
+
+          index -= 1
+
+    time
+
+  // How many steps a build should have compiling at once to end soonest: the least number
+  // whose forecast is as short as any. More steps at once do more work in all, and make each
+  // step slower; which matters more depends on the shape of what is left, so that a chain is
+  // compiled a step at a time and a broad build as many at once as the machine gains by.
+  def aim(model: Model, pending: List[Pending], beside: Double): Int =
     val most: Int = Telemetry.cores*2
-
-    def span(count: Int): Double =
-      val rate: Double = model.rate(count + beside).max(0.01)
-      (remaining/(count*rate)).max(chain/rate)
-
-    var least: Double = span(1)
-    var count: Int = 2
+    val spans: ju.ArrayList[java.lang.Double] = ju.ArrayList()
+    spans.add(java.lang.Double.valueOf(0.0))
+    var least: Double = java.lang.Double.MAX_VALUE
+    var count: Int = 1
 
     while count <= most do
-      least = least.min(span(count))
+      val span: Double = forecast(model, pending, count, beside)
+      spans.add(java.lang.Double.valueOf(span))
+      least = least.min(span)
       count += 1
 
     count = 1
-    while count < most && span(count) > least*(1.0 + margin) do count += 1
+    while count < most && spans.get(count).nn.doubleValue > least*(1.0 + margin) do count += 1
     count
 
   // Whether this machine would do better with one more step than it is compiling: by what
@@ -449,7 +535,7 @@ object Scheduling:
     val busy: Double = state.active + beside
 
     val gain: Boolean =
-      if state.remaining > 0.0 then state.active < aim(model, state.remaining, state.chain, beside)
+      if state.aim > 0 then state.active < state.aim
       else ahead(model, busy.max(0.01))
 
     val trial: Boolean =
