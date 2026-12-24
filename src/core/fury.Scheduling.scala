@@ -507,6 +507,9 @@ object Scheduling:
 
     time
 
+  // How much longer than the shortest forecast one may be, and be taken for as short.
+  val nicety: Double = 0.005
+
   // How many steps a build should have compiling at once to end soonest: the least number
   // whose forecast is as short as any. More steps at once do more work in all, and make each
   // step slower; which matters more depends on the shape of what is left, so that a chain is
@@ -525,7 +528,7 @@ object Scheduling:
       count += 1
 
     count = 1
-    while count < most && spans.get(count).nn.doubleValue > least*(1.0 + margin) do count += 1
+    while count < most && spans.get(count).nn.doubleValue > least*(1.0 + nicety) do count += 1
     count
 
   // Whether this machine would do better with one more step than it is compiling: by what
