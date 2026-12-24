@@ -75,9 +75,14 @@ object Telemetry:
 
   private val serial: juca.AtomicLong = juca.AtomicLong(0L)
 
+  // Whether anything is written, or learned: not while Fury's own tests run.
+  private val muted: juca.AtomicBoolean = juca.AtomicBoolean(false)
+  def mute(): Unit = muted.set(true)
+  def recording: Boolean = !muted.get
+
   // Something which happened beside any one build, as a line of its own file.
   def event(line: Text): Unit = synchronized:
-    try
+    if recording then try
       val events: java.nio.file.Path = file.resolveSibling(machine.s+".events.log").nn
       java.nio.file.Files.createDirectories(events.getParent)
       val text: String = s"${java.lang.System.currentTimeMillis}\t${line.s}\n"
@@ -238,7 +243,7 @@ object Telemetry:
     val id: Text = t"${java.lang.System.currentTimeMillis}-${serial.incrementAndGet()}"
 
     val writer: java.io.Writer =
-      try
+      if !recording then java.io.StringWriter() else try
         java.nio.file.Files.createDirectories(file.getParent)
 
         java.io.BufferedWriter

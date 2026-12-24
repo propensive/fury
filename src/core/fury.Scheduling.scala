@@ -343,7 +343,7 @@ object Scheduling:
       model
 
     def keep(): Unit =
-      try
+      if Telemetry.recording then try
         java.nio.file.Files.createDirectories(file.getParent)
         java.nio.file.Files.write(file, here.written.s.getBytes("UTF-8"))
       catch case _: Exception => ()

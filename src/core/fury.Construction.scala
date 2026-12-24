@@ -1667,7 +1667,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       val verdicts: Map[Plan.Step, Verdict] = try proceed(order, Nil, Map()) finally telemetry.close()
 
       // What the build measured of its steps is learned from, unless it was stopped.
-      if !cancelled then
+      if !cancelled && Telemetry.recording then
         Scheduling.Model.here.learn(telemetry.observations(t"${plan.universe} "))
         Scheduling.Model.keep()
 
