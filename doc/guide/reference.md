@@ -156,6 +156,8 @@ column  What it does
 row  `fury check`                   reads the build file, and reports what is wrong with it
 row  `fury build <module>…`         builds modules, and all they need; `--background` leaves it running and returns
 row  `fury cancel`                  stops every build which is under way
+row  `fury schedule [<schedule>]`   says how builds decide when each step is compiled, or changes it
+row  `fury telemetry`               says where builds record what they measure of themselves
 row  `fury <command>`               runs a command the build file declares
 row  `fury editor`                  builds what an editor is shown, and again as its files change; `--once` builds it once
 row  `fury edit hash`               writes the hash of each file named by its address

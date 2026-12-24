@@ -93,9 +93,6 @@ object Construction:
       case Compiled(_, _, _, _) | Vacant | Reused(_) => true
       case _                                         => false
 
-  // How many steps are compiled at once: each is a compiler in this JVM, and they share its
-  // heap.
-  private val width: Int = 4
 
   // How long a build which was cancelled waits for its compilers to stop, in milliseconds.
   private val grace: Long = 2000L
@@ -622,6 +619,21 @@ object Construction:
     // those which are running where other machines are compiling some.
     val locals: juca.AtomicInteger = juca.AtomicInteger(0)
 
+    // How this build decides when each step is compiled (`Scheduling`), what it records of
+    // itself for the scheduler to learn from (`Telemetry`), and what is released whenever a
+    // step it waits on has ended, so that the build need not ask each in turn.
+    val policy: Scheduling.Policy = Scheduling.policy
+    val pulse: juc.Semaphore = juc.Semaphore(0)
+
+    val telemetry: Telemetry.Recording =
+      Telemetry.open(plan.label, plan.universe, policy.name, fresh, locals)
+
+    def ending(run: Dotty.Run): Text =
+      if run.cancelled then t"cancelled" else run.result match
+        case Compiler.Result.Success  => t"compiled"
+        case Compiler.Result.Failure  => t"failed"
+        case Compiler.Result.Crash(_) => t"crashed"
+
     val band: Band = Band()
     def begun(step: Plan.Step): Advance = band.begin(step)
 
@@ -886,6 +898,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
               band.end(advance, now())
               gauge()
               over.countDown()
+              pulse.release()
 
       enrolled(Running(step, task, count, Unset, over, () => follow.leave(), follow))
 
@@ -1001,6 +1014,9 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
             val advance: Advance = begun(step)
             locals.incrementAndGet()
+            telemetry.start(step.reference)
+            val how: juca.AtomicReference[Text] = juca.AtomicReference(t"unknown")
+            val took: juca.AtomicLong = juca.AtomicLong(-1L)
             val over: juc.CountDownLatch = juc.CountDownLatch(1)
             val stop: Halting.Stop = lead.lay(Halting.Stop())(_.stop)
             val leave: () -> Boolean =
@@ -1013,6 +1029,8 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                 async:
                   try
                     val run: Dotty.Run = Rust.compile(job, stop)
+                    how.set(ending(run))
+                    took.set(run.millis)
 
                     val kept: Optional[Caching.Entry] =
                       if run.result == Compiler.Result.Success && !run.cancelled
@@ -1027,9 +1045,11 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                   finally
                     lead.let(_.abandon())
                     locals.decrementAndGet()
+                    telemetry.end(step.reference, t"here", how.get.nn, took.get)
                     band.end(advance, now())
                     gauge()
                     over.countDown()
+                    pulse.release()
 
             enrolled(Running(step, task, count, pending, over, leave))
 
@@ -1109,8 +1129,12 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           // of its options, and travels as the others do.
           // A step which crosses to another universe is compiled here, where that is.
           val seat: Optional[Farm.Line] =
-            if recipe.crossings.nil then Farm.seat(locals.get < width) else Unset
+            if recipe.crossings.nil then Farm.seat(locals.get < policy.width) else Unset
           if seat.absent then locals.incrementAndGet()
+          telemetry.start(recipe.step.reference)
+          val how: juca.AtomicReference[Text] = juca.AtomicReference(t"unknown")
+          val took: juca.AtomicLong = juca.AtomicLong(-1L)
+          val place: juca.AtomicReference[Text] = juca.AtomicReference(seat.lay(t"here")(_.name))
           val told: List[Text] = universal + recipe.options + reporting
           val carried: List[Text] = told.filter(_.starts(t"-Xplugin:")).map(_.skip(9))
 
@@ -1162,6 +1186,9 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                 try
                   seat.let(Farm.compile(_, job)(progress)) match
                     case result: Farm.Result =>
+                      how.set(ending(result.run))
+                      took.set(result.run.millis)
+
                       val kept: Optional[Caching.Entry] =
                         if result.run.result == Compiler.Result.Success
                         then take(recipe, pending, key, count, result)
@@ -1173,8 +1200,13 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                       result.run
 
                     case _ =>
-                      if !here.getAndSet(true) then locals.incrementAndGet()
+                      if !here.getAndSet(true) then
+                        locals.incrementAndGet()
+                        place.set(t"here, after ${place.get.nn}")
+
                       val run: Dotty.Run = both()
+                      how.set(ending(run))
+                      took.set(run.millis)
 
                       val kept: Optional[Caching.Entry] =
                         if run.result == Compiler.Result.Success && !run.cancelled
@@ -1189,9 +1221,11 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                 finally
                   lead.let(_.abandon())
                   if here.get then locals.decrementAndGet()
+                  telemetry.end(recipe.step.reference, place.get.nn, how.get.nn, took.get)
                   band.end(advance, now())
                   gauge()
                   over.countDown()
+                  pulse.release()
 
           enrolled(Running(recipe.step, task, (files + javas).count { _ => true }, pending, over, leave))
 
@@ -1308,60 +1342,139 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       case Verdict.Unreached(need) =>
         journal.line(t"  - ${step.reference}: not built, since ${need.reference} was not")
 
-    // The steps in the plan's order, each started as soon as every step it needs is done and
-    // there is room for it, and the oldest of those running waited for whenever nothing can
-    // start. `verdicts` is every step whose end is known.
+    // What is known of each step before any is compiled, by its name: how much there is of
+    // it, and how much of the build waits on it. A step's chain is its own weight and that of
+    // the heaviest chain of the steps which need it, and its weight is the size of its
+    // sources, until how long it takes is known.
+    val tasks: juc.ConcurrentHashMap[Text, Scheduling.Task] = juc.ConcurrentHashMap()
+
+    def survey(): Unit =
+      val dependents: juc.ConcurrentHashMap[Text, List[Text]] = juc.ConcurrentHashMap()
+      val chains: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
+      val sizes: juc.ConcurrentHashMap[Text, (Int, Long)] = juc.ConcurrentHashMap()
+
+      def size(file: Text): Long =
+        try java.nio.file.Files.size(java.nio.file.Paths.get(file.s)) catch case _: Exception => 0L
+
+      order.each: step =>
+        val files: List[Text] = recipes.at(step).lay(List[Text]()): recipe =>
+          sources(recipe) + recipe.java.bind(Construction.files(root, _))
+
+        var bytes: Long = 0L
+        files.each { file => bytes += size(file) }
+        sizes.put(step.reference, (files.count { _ => true }, bytes))
+
+        plan.steps.successors(step).to[List].each: need =>
+          dependents.put(need.reference, step.reference :: Optional(dependents.get(need.reference)).or(Nil))
+
+      def chain(step: Text): Double =
+        val known: java.lang.Double | Null = chains.get(step)
+
+        if known != null then known.doubleValue else
+          var most: Double = 0.0
+          Optional(dependents.get(step)).or(Nil).each { dependent => most = most.max(chain(dependent)) }
+          val own: Double = Optional(sizes.get(step)).lay(0.0)(_(1).toDouble) + 1.0
+          chains.put(step, java.lang.Double.valueOf(own + most))
+          own + most
+
+      order.each: step =>
+        val name: Text = step.reference
+        val (files, bytes) = Optional(sizes.get(name)).or((0, 0L))
+        val needed: Int = Optional(dependents.get(name)).or(Nil).count { _ => true }
+        val task: Scheduling.Task = Scheduling.Task(name, files, bytes, needed, chain(name))
+        tasks.put(name, task)
+        telemetry.task(task, plan.steps.successors(step).to[List].map(_.reference))
+
+    // The build, a step at a time. A step is ready once every step it needs has its verdict.
+    // One which is ready and has nothing to compile is dealt with at once: it has no
+    // sources, or was compiled before, or cannot be compiled at all. The rest are offered to
+    // the scheduler together, which says which to start now, if any, and it is asked again
+    // whenever anything has changed: a step has started, or one has ended, or a moment has
+    // passed. Whichever step ends first is the next whose verdict is known. `verdicts` is
+    // every step whose end is known.
     def proceed
-      ( waiting: List[Plan.Step], running: List[Running], verdicts: Map[Plan.Step, Verdict] )
+      ( waiting0: List[Plan.Step], running0: List[Running], verdicts0: Map[Plan.Step, Verdict] )
     :   Map[Plan.Step, Verdict] =
+
+      var waiting: List[Plan.Step] = waiting0
+      var running: List[Running] = running0
+      var verdicts: Map[Plan.Step, Verdict] = verdicts0
+      var over: Boolean = false
 
       def settled(step: Plan.Step): Boolean =
         plan.steps.successors(step).to[List].exists { need => !verdicts.defines(need) } == false
 
-      val abandoned: Boolean = cancelled
+      def unmet(step: Plan.Step): Optional[Plan.Step] =
+        plan.steps.successors(step).to[List].seek: need =>
+          !verdicts.at(need).let(_.done).or(false)
 
-      val ready: Optional[Plan.Step] =
-        if abandoned || (locals.get >= width && Farm.spare == 0) then Unset
-        else waiting.seek(settled(_))
+      // Whether a step would be compiled if it were started now.
+      def heavy(step: Plan.Step): Boolean =
+        if unmet(step).present then false else recipes.at(step).lay(false): recipe =>
+          if crate(recipe) then true else
+            val files: List[Text] = sources(recipe)
+            val javas: List[Text] = recipe.java.bind(Construction.files(root, _))
 
-      gauge()
+            if files.nil && javas.nil then false
+            else fresh || Caching.lookup(keyed(recipe, files, javas)).absent
 
-      // Nothing can start: the oldest of those running is waited for, and when none is
-      // running, every step has its verdict.
-      def await(): Map[Plan.Step, Verdict] = running.absolve match
-        case Nil =>
-          verdicts
+      def tasked(step: Plan.Step): Scheduling.Task =
+        Optional(tasks.get(step.reference)).or(Scheduling.Task(step.reference, 0, 0L, 0, 0.0))
 
-        case oldest :: rest =>
-          val verdict: Verdict = finish(oldest)
-          report(oldest.step, verdict)
-          proceed(waiting, rest, verdicts + Map(oldest.step -> verdict))
+      def choose(ready: List[Plan.Step]): Optional[Plan.Step] =
+        if ready.nil then Unset else
+          val state: Scheduling.State =
+            Scheduling.State(locals.get, Farm.spare, running.count { _ => true })
 
-      def begin(step: Plan.Step): Map[Plan.Step, Verdict] =
-        val others: List[Plan.Step] = waiting.filter(_ != step)
+          Scheduling.decide(policy, ready.map(tasked(_)), state).let: task =>
+            ready.seek(_.reference == task.step)
 
-        val unmet: Optional[Plan.Step] =
-          plan.steps.successors(step).to[List].seek: need =>
-            !verdicts.at(need).let(_.done).or(false)
+      def begin(step: Plan.Step): Unit =
+        waiting = waiting.filter(_ != step)
 
         def attempt(): Running | Verdict =
           recipes.at(step).lay[Running | Verdict](Verdict.Vacant): recipe =>
             val reasons: List[Text] = obstacles(recipe)
             if reasons.nil then start(recipe) else Verdict.Obstructed(reasons)
 
+        val need: Optional[Plan.Step] = unmet(step)
+
         val begun: Running | Verdict =
-          if unmet.absent then attempt() else unmet.lay[Running | Verdict](Verdict.Vacant): need =>
+          if need.absent then attempt() else need.lay[Running | Verdict](Verdict.Vacant): need =>
             Verdict.Unreached(need)
 
         begun match
           case verdict: Verdict =>
             report(step, verdict)
-            proceed(others, running, verdicts + Map(step -> verdict))
+            verdicts = verdicts + Map(step -> verdict)
 
           case started: Running =>
-            proceed(others, running + List(started), verdicts)
+            running = running + List(started)
 
-      if ready.absent then await() else ready.lay(verdicts)(begin(_))
+      def conclude(ended: Running): Unit =
+        val verdict: Verdict = finish(ended)
+        report(ended.step, verdict)
+        running = running.filter(_.step != ended.step)
+        verdicts = verdicts + Map(ended.step -> verdict)
+
+      while !over do
+        gauge()
+        val ready: List[Plan.Step] = if cancelled then Nil else waiting.filter(settled(_))
+        val light: Optional[Plan.Step] = ready.seek(!heavy(_))
+        val next: Optional[Plan.Step] = if light.present then light else choose(ready)
+
+        if next.present then next.let(begin(_)) else
+          val ended: Optional[Running] = running.seek(_.over.getCount == 0L)
+
+          if ended.present then ended.let(conclude(_))
+          else if running.nil then
+            // Nothing is being compiled, so nothing will change: a step which was deferred
+            // is started whatever the scheduler said, and with none the build is over.
+            if ready.nil then over = true else ready.seek { _ => true }.let(begin(_))
+          else if overdue() then running.seek { _ => true }.let(conclude(_))
+          else pulse.tryAcquire(50L, juc.TimeUnit.MILLISECONDS)
+
+      verdicts
 
     // Each artifact of a module which was built is linked, one at a time: a linker has the
     // whole machine to itself. What it says is shown, and whether it failed is counted.
@@ -1508,7 +1621,8 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       gauge()
 
     def carried(): Map[Plan.Step, Verdict] =
-      val verdicts: Map[Plan.Step, Verdict] = proceed(order, Nil, Map())
+      survey()
+      val verdicts: Map[Plan.Step, Verdict] = try proceed(order, Nil, Map()) finally telemetry.close()
       link(verdicts)
       verdicts
 

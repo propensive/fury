@@ -62,6 +62,8 @@ object ui:
   val Check = Subcommand("check", "parse and validate the build file")
   val Build = Subcommand("build", "build a module, and each module it needs")
   val Cancel = Subcommand("cancel", "stop every build which is under way")
+  val Schedule = Subcommand("schedule", "say how builds decide when to compile each step, or change it")
+  val Telemetry = Subcommand("telemetry", "say where builds record what they measure of themselves")
   val Edit = Subcommand("edit", "rewrite the build file, keeping what it says")
   val Reduce = Subcommand("reduce", "delete each dependency a module has anyway")
   val Hash = Subcommand("hash", "fetch each file named by its address, and write its hash")
@@ -156,6 +158,26 @@ private def dispatch()
           val where: Text = if halt.background then t", which was in the background" else t""
           Out.println(t"fury: cancelled ${halt.label}$where")
 
+        Exit.Ok
+
+    // The policy the daemon's builds are scheduled by, which a build takes as it starts.
+    case ui.Schedule() :: rest if Scheduling.asked(rest.map { (argument: Argument) => argument() }) =>
+      val words: List[Text] = rest.map { (argument: Argument) => argument() }.filter(_ != t"")
+
+      ambient:
+        Scheduling.parse(words).let(Scheduling.choose(_))
+        val now: Text = if words.nil then t"" else t" now"
+        Out.println(t"fury: builds are$now scheduled as `${Scheduling.policy.name}`")
+        Exit.Ok
+
+    case ui.Schedule() :: _ =>
+      ambient:
+        Out.println(t"Usage: fury schedule [fixed <count>|unbounded] [planned|critical|largest]")
+        Tool.UsageError
+
+    case ui.Telemetry() :: _ =>
+      ambient:
+        Out.println(t"fury: builds on this machine record themselves in ${Telemetry.file.toString.tt}")
         Exit.Ok
 
     case Editing.ui.Editor() :: rest =>
@@ -259,7 +281,7 @@ private def dispatch()
             finally halt.close()
 
         case _ =>
-          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, Editing.ui.Editor, ui.Edit) + subcommands))
+          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, ui.Schedule, Editing.ui.Editor, ui.Edit) + subcommands))
 
     case _ =>
       val directory: Text = summon[Cli].workingDirectory.directory()
@@ -267,4 +289,4 @@ private def dispatch()
       val subcommands: List[Subcommand] =
         Commanding.declared(directory).map(Commanding.subcommand(_))
 
-      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, Editing.ui.Editor, ui.Edit) + subcommands))
+      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, ui.Schedule, Editing.ui.Editor, ui.Edit) + subcommands))

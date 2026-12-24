@@ -80,6 +80,61 @@ of every Scala compiler while Fury is built on Soundness 0.85.0, whose compiler 
 does not pass the request on. A step which is being compiled on
 [another machine](swarm.md) is not stopped there.
 
+### When each step is compiled
+
+A [step] is compiled once every step it needs has been, and once the build's schedule has
+room for it. `fury schedule` says what the schedule is:
+
+```sh
+fury schedule
+```
+
+```
+fury: builds are scheduled as `fixed 4`
+```
+
+and changes it for every build which starts afterwards, on this machine, until it is changed
+again:
+
+```sh
+fury schedule fixed 3 critical
+```
+
+```tabular
+column  Schedule
+column  What it does
+row  `fixed <count>`  compiles no more than that many steps on this machine at once
+row  `unbounded`      compiles every step as soon as it can be
+```
+
+Either may be followed by the order steps are taken in when more are ready than can start:
+
+```tabular
+column  Order
+column  Which step is started first
+row  `planned`   the earliest in the build's plan, which is what is assumed
+row  `critical`  the one with the most source in the longest chain of steps which wait for it
+row  `largest`   the one with the most source of its own
+```
+
+A step with nothing to compile, or which was compiled before, takes no room and is never
+kept waiting. Steps given to another machine of a [swarm](swarm.md) are counted against
+that machine's room, and not this one's.
+
+Each build records what it measures of itself: every step's size and what it needs, when it
+started and ended, and the load, memory and collector of the machine once a second.
+`fury telemetry` says where:
+
+```sh
+fury telemetry
+```
+
+```
+fury: builds on this machine record themselves in ~/.local/state/fury/telemetry/elsinore.log
+```
+
+The record is not part of the [cache], and `fury cache clear` leaves it.
+
 ### A build in the background
 
 `--background` starts a build and returns to the shell at once, with nothing printed and
