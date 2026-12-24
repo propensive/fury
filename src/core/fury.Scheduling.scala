@@ -397,10 +397,26 @@ object Scheduling:
 
         best
 
+  // Whether a machine does more with some number of steps beyond those it has. One more may
+  // seem to gain nothing where several more do: what was learned of each number is rough,
+  // since different steps were compiled beside each, and a dip between two numbers would
+  // otherwise hold a build below the one it does best at.
+  def ahead(model: Model, busy: Double): Boolean =
+    val most: Int = Telemetry.cores*2
+    val now: Double = model.throughput(busy)*(1.0 + margin)
+    var more: Double = 1.0
+    var gain: Boolean = false
+
+    while !gain && busy + more <= most do
+      gain = model.throughput(busy + more) > now
+      more += 1.0
+
+    gain
+
   // Whether this machine would do more, in all, with one more step than it is compiling.
   def roomy(model: Model, state: State): Boolean =
     val busy: Double = state.active + state.outside/appetite
-    val gain: Boolean = model.throughput(busy + 1.0) > model.throughput(busy.max(0.01))*(1.0 + margin)
+    val gain: Boolean = ahead(model, busy.max(0.01))
 
     val trial: Boolean =
       state.outside < 0.5 && state.active < Telemetry.cores && model.exposure(state.active + 1) < untried
@@ -411,7 +427,7 @@ object Scheduling:
   def best(model: Model): Int =
     var count: Int = 1
     val most: Int = Telemetry.cores*2
-    while count < most && model.throughput(count + 1.0) > model.throughput(count.toDouble)*(1.0 + margin) do count += 1
+    while count < most && ahead(model, count.toDouble) do count += 1
     count
 
   // The step most waits on is started if this machine has room for it, or a link has.

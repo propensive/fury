@@ -785,6 +785,16 @@ project plays
 
       . assert(_ == (0.0, 0.0, 3.0))
 
+      test(m"a dip in what was learned does not hold a build below its best"):
+        val model = Scheduling.Model(8)
+        model.read(t"rate\t1\t1.0\t900\nrate\t2\t1.2\t900\nrate\t3\t0.8\t900\nrate\t4\t0.7\t900\nrate\t5\t0.7\t900\nrate\t6\t0.5\t900\nrate\t7\t0.4\t900\nrate\t8\t0.3\t900")
+        val states = List(2, 4, 5).map: active =>
+          Scheduling.roomy(model, Scheduling.State(active, 0, active, active, 0.0, 0.0))
+
+        (Scheduling.best(model), states)
+
+      . assert(_ == (5, List(true, true, false)))
+
       test(m"a model is read as it was written"):
         val model = Scheduling.Model(8)
         model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0), (2, 4.0)))))
