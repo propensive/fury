@@ -768,6 +768,15 @@ project plays
 
       . assert(_ == (t"plays/macbeth", t"none"))
 
+      test(m"a rate which was not learned is taken from those beside it which were"):
+        val model = Scheduling.Model(8)
+        model.read(t"rate\t2\t0.8\t100\nrate\t4\t0.4\t100\n")
+        val between = model.rate(3)
+        val beyond = model.rate(6)
+        (((between*100).toInt - 60).abs <= 1, beyond < 0.4, beyond > 0.0)
+
+      . assert(_ == (true, true, true))
+
       test(m"a model is read as it was written"):
         val model = Scheduling.Model(8)
         model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0), (2, 4.0)))))

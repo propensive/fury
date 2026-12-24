@@ -178,8 +178,25 @@ object Scheduling:
       val scale: Double = most/1.2
       (most*(1.0 - java.lang.Math.exp(-count/scale))/count).min(1.0)
 
+    // The rate for a number of steps: as it was learned; or, for a number between two which
+    // were, between theirs; or, beyond every number which was, what is assumed, in the
+    // proportion the last which was learned bears to what was assumed of it.
     def rate(count: Int): Double =
-      if count <= 0 then 1.0 else at(rates, count.toString.tt).or(prior(count))
+      if count <= 0 then 1.0 else at(rates, count.toString.tt).or:
+        var below: Int = count - 1
+        while below > 0 && !rates.containsKey(below.toString.tt) do below -= 1
+        var above: Int = count + 1
+        while above <= reach && !rates.containsKey(above.toString.tt) do above += 1
+
+        val lower: Optional[Double] = if below > 0 then at(rates, below.toString.tt) else Unset
+        val upper: Optional[Double] = if above <= reach then at(rates, above.toString.tt) else Unset
+
+        lower.lay(upper.lay(prior(count)) { upper => prior(count)*upper/prior(above) }): lower =>
+          upper.lay(prior(count)*lower/prior(below)): upper =>
+            lower + (upper - lower)*(count - below)/(above - below)
+
+    // The most steps a rate is looked for.
+    private val reach: Int = 64
 
     // The rate where the count is not whole, as it is not when another program's load is
     // counted as so many steps.
