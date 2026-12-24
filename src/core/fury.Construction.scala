@@ -626,7 +626,7 @@ object Construction:
     val pulse: juc.Semaphore = juc.Semaphore(0)
 
     val telemetry: Telemetry.Recording =
-      Telemetry.open(plan.label, plan.universe, policy.name, fresh, locals)
+      Telemetry.open(plan.label, plan.universe, policy.name, fresh, Scheduling.active)
 
     def ending(run: Dotty.Run): Text =
       if run.cancelled then t"cancelled" else run.result match
@@ -1014,6 +1014,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
             val advance: Advance = begun(step)
             locals.incrementAndGet()
+            Scheduling.active.incrementAndGet()
             telemetry.start(step.reference)
             val how: juca.AtomicReference[Text] = juca.AtomicReference(t"unknown")
             val took: juca.AtomicLong = juca.AtomicLong(-1L)
@@ -1045,6 +1046,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                   finally
                     lead.let(_.abandon())
                     locals.decrementAndGet()
+                    Scheduling.active.decrementAndGet()
                     telemetry.end(step.reference, t"here", how.get.nn, took.get)
                     band.end(advance, now())
                     gauge()
@@ -1130,7 +1132,10 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           // A step which crosses to another universe is compiled here, where that is.
           val seat: Optional[Farm.Line] =
             if recipe.crossings.nil then Farm.seat(locals.get < policy.width) else Unset
-          if seat.absent then locals.incrementAndGet()
+          if seat.absent then
+            locals.incrementAndGet()
+            Scheduling.active.incrementAndGet()
+
           telemetry.start(recipe.step.reference)
           val how: juca.AtomicReference[Text] = juca.AtomicReference(t"unknown")
           val took: juca.AtomicLong = juca.AtomicLong(-1L)
@@ -1202,6 +1207,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                     case _ =>
                       if !here.getAndSet(true) then
                         locals.incrementAndGet()
+                        Scheduling.active.incrementAndGet()
                         place.set(t"here, after ${place.get.nn}")
 
                       val run: Dotty.Run = both()
@@ -1220,7 +1226,10 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
                 finally
                   lead.let(_.abandon())
-                  if here.get then locals.decrementAndGet()
+                  if here.get then
+                    locals.decrementAndGet()
+                    Scheduling.active.decrementAndGet()
+
                   telemetry.end(recipe.step.reference, place.get.nn, how.get.nn, took.get)
                   band.end(advance, now())
                   gauge()
@@ -1373,7 +1382,14 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         if known != null then known.doubleValue else
           var most: Double = 0.0
           Optional(dependents.get(step)).or(Nil).each { dependent => most = most.max(chain(dependent)) }
-          val own: Double = Optional(sizes.get(step)).lay(0.0)(_(1).toDouble) + 1.0
+          val bytes: Long = Optional(sizes.get(step)).lay(0L)(_(1))
+
+          // A chain is weighed in the seconds its steps take, where the policy has learned
+          // them, and otherwise in the bytes of their sources.
+          val own: Double = policy match
+            case Scheduling.Policy.Learned => Scheduling.Model.here.work(t"${plan.universe} $step", bytes)
+            case _                         => bytes.toDouble + 1.0
+
           chains.put(step, java.lang.Double.valueOf(own + most))
           own + most
 
@@ -1424,7 +1440,9 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       def choose(ready: List[Plan.Step]): Optional[Plan.Step] =
         if ready.nil then Unset else
           val state: Scheduling.State =
-            Scheduling.State(locals.get, Farm.spare, running.count { _ => true })
+            Scheduling.State
+              ( locals.get, Farm.spare, running.count { _ => true }, Scheduling.active.get,
+                telemetry.outside, telemetry.pressure )
 
           Scheduling.decide(policy, ready.map(tasked(_)), state).let: task =>
             ready.seek(_.reference == task.step)
@@ -1623,6 +1641,12 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     def carried(): Map[Plan.Step, Verdict] =
       survey()
       val verdicts: Map[Plan.Step, Verdict] = try proceed(order, Nil, Map()) finally telemetry.close()
+
+      // What the build measured of its steps is learned from, unless it was stopped.
+      if !cancelled then
+        Scheduling.Model.here.learn(telemetry.observations(t"${plan.universe} "))
+        Scheduling.Model.keep()
+
       link(verdicts)
       verdicts
 

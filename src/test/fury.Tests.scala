@@ -670,6 +670,113 @@ project plays
 
       . assert(_ == List[(Text, Optional[Text])]((t"--only", t"*")))
 
+    suite(m"Scheduling"):
+      def task(name: Text, bytes: Long, chain: Double): Scheduling.Task =
+        Scheduling.Task(name, 1, bytes, 0, chain)
+
+      val ready: List[Scheduling.Task] =
+        List(task(t"plays/hamlet", 300L, 5.0), task(t"plays/lear", 900L, 2.0), task(t"plays/macbeth", 100L, 9.0))
+
+      test(m"a schedule is read from the words which name it, and says them again"):
+        List
+          ( List(t"fixed", t"3"), List(t"fixed", t"6", t"critical"), List(t"unbounded", t"largest"),
+            List(t"learned"), List(t"fixed", t"0"), List(t"fixed", t"three"), List(t"learned", t"critical") )
+        . map(Scheduling.parse(_).let(_.name).or(t"refused"))
+
+      . assert:
+          _ == List
+                ( t"fixed 3", t"fixed 6 critical", t"unbounded largest", t"learned", t"refused",
+                  t"refused", t"refused" )
+
+      test(m"a fixed schedule starts a step while it has room, here or on a link"):
+        val policy = Scheduling.Policy.Fixed(2, Scheduling.Order.Planned)
+        def chosen(local: Int, spare: Int): Text =
+          Scheduling.decide(policy, ready, Scheduling.State(local, spare, local)).let(_.step).or(t"none")
+
+        (chosen(0, 0), chosen(1, 0), chosen(2, 0), chosen(2, 1))
+
+      . assert(_ == (t"plays/hamlet", t"plays/hamlet", t"none", t"plays/hamlet"))
+
+      test(m"each order takes the step it is named for"):
+        def chosen(order: Scheduling.Order): Text =
+          Scheduling.decide(Scheduling.Policy.Fixed(4, order), ready, Scheduling.State(0, 0, 0))
+          . let(_.step).or(t"none")
+
+        (chosen(Scheduling.Order.Planned), chosen(Scheduling.Order.Critical), chosen(Scheduling.Order.Largest))
+
+      . assert(_ == (t"plays/hamlet", t"plays/macbeth", t"plays/lear"))
+
+      test(m"a machine nothing is known of is assumed to do less for each step it adds"):
+        val model = Scheduling.Model(8)
+        val gains: List[Boolean] = List(1, 2, 3, 4, 5, 6, 7).map: count =>
+          model.throughput(count + 1.0) > model.throughput(count.toDouble)
+
+        (gains.exists(!_), model.rate(1) <= 1.0, model.rate(8) < model.rate(2))
+
+      . assert(_ == (false, true, true))
+
+      test(m"what is learned of a step is how long it takes alone"):
+        val model = Scheduling.Model(8)
+        val before = model.known(t"jvm plays/hamlet")
+        model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0)))))
+        val rate = model.rate(1)
+        (before, model.known(t"jvm plays/hamlet"), ((model.work(t"jvm plays/hamlet", 4000L)/rate)*10).toInt)
+
+      . assert(_ == (false, true, 100))
+
+      test(m"a step which takes longer among others teaches the rate for that many"):
+        val model = Scheduling.Model(8)
+        val alone = List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 20.0))),
+                         Scheduling.Observation(t"jvm plays/lear", 4000L, List((1, 20.0))))
+        model.learn(alone)
+        val before = model.rate(4)
+
+        // Each now takes four times as long with four being compiled, far worse than assumed,
+        // while a third step, compiled alone, takes as long as it did.
+        val among = List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((4, 80.0))),
+                         Scheduling.Observation(t"jvm plays/lear", 4000L, List((1, 20.0))))
+
+        model.learn(among)
+        model.learn(among)
+        model.learn(among)
+        (model.rate(4) < before, model.rate(4) < 0.45)
+
+      . assert(_ == (true, true))
+
+      test(m"the learned schedule starts the step most waits on, and stops adding when it gains nothing"):
+        val model = Scheduling.Model(8)
+
+        // A machine which has been seen to do no more with three steps than with two.
+        model.read(t"rate\t1\t1.0\t100\nrate\t2\t0.8\t100\nrate\t3\t0.5\t100\nrate\t4\t0.3\t100\n")
+
+        def chosen(active: Int, pressure: Double = 0.0): Text =
+          Scheduling.decide(model, ready, Scheduling.State(active, 0, active, active, 0.0, pressure))
+          . let(_.step).or(t"none")
+
+        (chosen(0), chosen(1), chosen(2), chosen(3), chosen(1, 0.9), chosen(0, 0.9))
+
+      . assert(_ == (t"plays/macbeth", t"plays/macbeth", t"none", t"none", t"none", t"plays/macbeth"))
+
+      test(m"another program's load counts against the steps which may be compiled"):
+        val model = Scheduling.Model(8)
+        model.read(t"rate\t1\t1.0\t100\nrate\t2\t0.8\t100\nrate\t3\t0.5\t100\nrate\t4\t0.3\t100\n")
+
+        def chosen(outside: Double): Text =
+          Scheduling.decide(model, ready, Scheduling.State(1, 0, 1, 1, outside, 0.0)).let(_.step).or(t"none")
+
+        (chosen(0.0), chosen(3.0))
+
+      . assert(_ == (t"plays/macbeth", t"none"))
+
+      test(m"a model is read as it was written"):
+        val model = Scheduling.Model(8)
+        model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0), (2, 4.0)))))
+        val other = Scheduling.Model(8)
+        other.read(model.written)
+        (other.known(t"jvm plays/hamlet"), other.work(t"jvm plays/hamlet", 1L) == model.work(t"jvm plays/hamlet", 1L))
+
+      . assert(_ == (true, true))
+
     suite(m"The lint"):
       test(m"a small build validates and lints clean"):
         val tel = milestone.read[Tel]

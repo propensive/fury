@@ -33,6 +33,7 @@
 package fury
 
 import java.lang.management as jlm
+import java.util.concurrent as juc
 import java.util.concurrent.atomic as juca
 
 import soundness.*
@@ -99,11 +100,35 @@ object Telemetry:
     private val waited: juca.AtomicInteger = juca.AtomicInteger(0)
     private val open: juca.AtomicBoolean = juca.AtomicBoolean(true)
 
+    // What is remembered for the model: how many steps were being compiled at each moment
+    // something was recorded, each step's size, and when each began and ended here.
+    private val moments: juc.ConcurrentLinkedQueue[(Long, Int)] = juc.ConcurrentLinkedQueue()
+    private val sizes: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
+    private val begun: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
+    private val ended: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
+    private val others: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.0))
+
+    // How many cores other programs keep busy, smoothed over a few seconds.
+    def outside: Double = others.get.nn.doubleValue
+
+    // How full the heap was when it was last collected, which is how much of it is in use
+    // and not merely not yet collected.
+    def pressure: Double =
+      var used: Long = 0L
+
+      jlm.ManagementFactory.getMemoryPoolMXBeans.nn.forEach: pool =>
+        if pool.nn.getType == jlm.MemoryType.HEAP then
+          val usage: jlm.MemoryUsage | Null = pool.nn.getCollectionUsage
+          if usage != null then used += usage.getUsed.max(0L)
+
+      used.toDouble/limit.max(1L)
+
     private def sample(): String =
       val heap: jlm.MemoryUsage = jlm.ManagementFactory.getMemoryMXBean.nn.getHeapMemoryUsage.nn
       val (count, millis) = collections()
 
       val now: Long = java.lang.System.currentTimeMillis - began
+      moments.add((now, locals.get))
       val load: String = s"${system.getCpuLoad}\t${system.getProcessCpuLoad}\t${system.getSystemLoadAverage}"
       val memory: String = s"${heap.getUsed}\t${heap.getCommitted}\t$count\t$millis\t${allocated()}"
       val process: String = s"${system.getProcessCpuTime}\t${jit()}\t${system.getFreeMemorySize}"
@@ -117,18 +142,60 @@ object Telemetry:
         catch case _: Exception => ()
 
     def task(task: Scheduling.Task, needs: List[Text]): Unit =
+      sizes.put(task.step, java.lang.Long.valueOf(task.bytes))
       write(s"task\t$id\t${task.step}\t${task.files}\t${task.bytes}\t${task.dependents}\t${task.chain}")
       needs.each { need => write(s"edge\t$id\t${task.step}\t$need") }
 
     def start(step: Text): Unit =
       waited.incrementAndGet()
+      begun.put(step, java.lang.Long.valueOf(java.lang.System.currentTimeMillis - began))
       write(s"start\t$id\t$step\t${sample()}")
 
     def end(step: Text, where: Text, outcome: Text, millis: Long): Unit =
       waited.decrementAndGet()
+
+      if where == t"here" && outcome == t"compiled" then
+        ended.put(step, java.lang.Long.valueOf(java.lang.System.currentTimeMillis - began))
       write(s"end\t$id\t$step\t$where\t$outcome\t$millis\t${sample()}")
 
-    def tick(): Unit = write(s"sample\t$id\t${sample()}")
+    def tick(): Unit =
+      val idle: Double = ((system.getCpuLoad - system.getProcessCpuLoad).max(0.0))*cores
+      others.set(java.lang.Double.valueOf(outside + 0.3*(idle - outside)))
+      write(s"sample\t$id\t${sample()}")
+
+    // Each step which was compiled here, with the seconds it spent among each number of steps.
+    def observations(prefix: Text): List[Scheduling.Observation] =
+      val times: List[(Long, Int)] = List.build { list => moments.forEach { moment => list.add(moment.nn) } }
+
+      List.build[Scheduling.Observation]: observations =>
+        ended.forEach: (step, finish) =>
+          val start: Long = Optional(begun.get(step.nn)).lay(-1L)(_.longValue)
+
+          if start >= 0L then
+            val spans: juc.ConcurrentHashMap[java.lang.Integer, java.lang.Double] = juc.ConcurrentHashMap()
+            var last: Long = start
+            var count: Int = 1
+
+            def span(until: Long): Unit =
+              if until > last then
+                val key: java.lang.Integer = java.lang.Integer.valueOf(count.max(1)).nn
+                val held: Double = Optional(spans.get(key)).lay(0.0)(_.doubleValue)
+                spans.put(key, java.lang.Double.valueOf(held + (until - last)/1000.0))
+                last = until
+
+            times.each: (time, compiling) =>
+              if time <= start then count = compiling
+              else if time < finish.nn.longValue then
+                span(time)
+                count = compiling
+
+            span(finish.nn.longValue)
+
+            val listed: List[(Int, Double)] =
+              List.build { list => spans.forEach { (key, value) => list.add((key.nn.intValue, value.nn.doubleValue)) } }
+
+            val bytes: Long = Optional(sizes.get(step.nn)).lay(0L)(_.longValue)
+            observations.add(Scheduling.Observation(t"$prefix${step.nn}", bytes, listed))
 
     def close(): Unit =
       write(s"done\t$id\t${java.lang.System.currentTimeMillis - began}")

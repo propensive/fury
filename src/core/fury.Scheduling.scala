@@ -32,6 +32,7 @@
                                                                                                   */
 package fury
 
+import java.util.concurrent as juc
 import java.util.concurrent.atomic as juca
 
 import soundness.*
@@ -41,6 +42,12 @@ import soundness.*
 // event may make several ready together, and each is a decision of its own. The scheduler
 // answers with the step to start now, or with none, which defers them all until something
 // changes: a step ends, or a moment passes.
+//
+// `learned` is the policy which uses what builds have measured (`Model`): how long each step
+// takes, and how much slower each step is compiled for every other being compiled beside it.
+// It starts the step which most of the build waits on, by the time that takes, and starts
+// another only while that makes the machine do more work in all; and since it can only know
+// that of a number of steps it has tried, it tries one more than it knows of.
 //
 // A policy is how it decides. `Fixed` compiles no more than a number of steps on this
 // machine at once, and gives any more to whatever links have room, as every build did before
@@ -53,11 +60,16 @@ object Scheduling:
 
   enum Policy:
     case Fixed(limit: Int, order: Order)
+    case Learned
 
     def width: Int = this match
       case Fixed(limit, _) => limit
+      case Learned         => Int.MaxValue
 
     def name: Text = this match
+      case Learned =>
+        t"learned"
+
       case Fixed(width, order) =>
         val size: Text = if width == Int.MaxValue then t"unbounded" else t"fixed $width"
 
@@ -78,6 +90,9 @@ object Scheduling:
       case _                     => Unset
 
     words match
+      case t"learned" :: Nil =>
+        Policy.Learned
+
       case t"unbounded" :: rest =>
         order(rest).let(Policy.Fixed(Int.MaxValue, _))
 
@@ -123,10 +138,215 @@ object Scheduling:
 
   // What is happening as a decision is made: how many steps this machine is compiling, how
   // many more the links would take, and how many this build is waiting on wherever they are.
-  case class State(local: Int, spare: Int, running: Int)
+  // `active` is how many steps the daemon is compiling for every build, `outside` how many
+  // cores other programs are keeping busy, and `pressure` how full the heap was when it was
+  // last collected, from 0 to 1.
+  case class State
+    ( local:    Int,
+      spare:    Int,
+      running:  Int,
+      active:   Int    = 0,
+      outside:  Double = 0.0,
+      pressure: Double = 0.0 )
+
+  // How many steps the daemon is compiling, for whichever build.
+  val active: juca.AtomicInteger = juca.AtomicInteger(0)
+
+  // A step as it was compiled: how large it was, and how many seconds it spent with each
+  // number of steps being compiled at once, itself among them.
+  case class Observation(step: Text, bytes: Long, spans: List[(Int, Double)])
+
+  // What this machine's builds have taught: the work of each step they have compiled, in the
+  // seconds it would take alone; the rate at which a step is compiled when a number are, as
+  // a fraction of that; and how much work there is in a byte of source, for a step which has
+  // not been compiled here before. It is kept in a file, and is one for the daemon.
+  final class Model(cores: Int):
+    private val rates: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
+    private val seen: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
+    private val works: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
+    private val counts: juc.ConcurrentHashMap[Text, java.lang.Integer] = juc.ConcurrentHashMap()
+    private val perByte: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.00012))
+
+    private def at(table: juc.ConcurrentHashMap[Text, java.lang.Double], key: Text): Optional[Double] =
+      val found: java.lang.Double | Null = table.get(key)
+      if found == null then Unset else found.doubleValue
+
+    // What is assumed of a machine nothing has been measured on: its steps together do the
+    // work of about a third as many as it has cores, and approach that as more are compiled.
+    def prior(count: Int): Double =
+      val most: Double = 0.3*cores
+      val scale: Double = most/1.2
+      (most*(1.0 - java.lang.Math.exp(-count/scale))/count).min(1.0)
+
+    def rate(count: Int): Double =
+      if count <= 0 then 1.0 else at(rates, count.toString.tt).or(prior(count))
+
+    // The rate where the count is not whole, as it is not when another program's load is
+    // counted as so many steps.
+    def rate(count: Double): Double =
+      val below: Int = count.toInt.max(1)
+      val part: Double = (count - below).max(0.0)
+      rate(below)*(1.0 - part) + rate(below + 1)*part
+
+    def throughput(count: Double): Double = count*rate(count)
+    def exposure(count: Int): Double = at(seen, count.toString.tt).or(0.0)
+    def known(step: Text): Boolean = works.containsKey(step)
+    def byte: Double = perByte.get.nn.doubleValue
+
+    // The work of a step: as it was measured, or as its size suggests.
+    def work(step: Text, bytes: Long): Double =
+      if bytes <= 0L then 0.0 else at(works, step).or(0.3 + byte*bytes)
+
+    // What a build measured is learned from. The steps whose work was known already say how
+    // fast this build went, over all, against what was expected; and each of them which
+    // spent most of its time among one number of steps says what the rate for that number
+    // is, once that is allowed for. A rate is moved a part of the way to what was seen, and
+    // only by the evidence of ten seconds or more. Then each step's work is moved towards
+    // what this build says it was, at the rates as they now are.
+    def learn(observations: List[Observation]): Unit = synchronized:
+      def expected(spans: List[(Int, Double)]): Double =
+        var sum: Double = 0.0
+        spans.each { (count, seconds) => sum += rate(count)*seconds }
+        sum
+
+      var prior: Double = 0.0
+      var found: Double = 0.0
+
+      observations.each: observation =>
+        if known(observation.step) then
+          prior += work(observation.step, observation.bytes)
+          found += expected(observation.spans)
+
+      val pace: Double = if found < 5.0 || prior <= 0.0 then 1.0 else (prior/found).max(0.5).min(2.0)
+      val implied: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
+      val weight: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
+
+      observations.each: observation =>
+        var whole: Double = 0.0
+        var most: Double = 0.0
+        var chief: Int = 0
+
+        observation.spans.each: (count, seconds) =>
+          whole += seconds
+          seen.put(count.toString.tt, java.lang.Double.valueOf(exposure(count) + seconds))
+
+          if seconds > most then
+            most = seconds
+            chief = count
+
+        if known(observation.step) && whole >= 1.0 && most >= 0.6*whole then
+          var others: Double = 0.0
+          observation.spans.each { (count, seconds) => if count != chief then others += rate(count)*seconds }
+          val said: Double = (work(observation.step, observation.bytes)/pace - others)/most
+          val key: Text = chief.toString.tt
+          implied.put(key, java.lang.Double.valueOf(at(implied, key).or(0.0) + said*most))
+          weight.put(key, java.lang.Double.valueOf(at(weight, key).or(0.0) + most))
+
+      weight.keySet.nn.forEach: key =>
+        val seconds: Double = at(weight, key.nn).or(0.0)
+
+        if seconds >= 10.0 then
+          val count: Int = try key.nn.s.toInt catch case _: Exception => 1
+          val said: Double = at(implied, key.nn).or(0.0)/seconds
+          val moved: Double = rate(count) + 0.3*(said - rate(count))
+          rates.put(key.nn, java.lang.Double.valueOf(moved.max(0.02).min(2.0)))
+
+      var bytes: Double = 0.0
+      var total: Double = 0.0
+
+      observations.each: observation =>
+        val said: Double = expected(observation.spans)
+
+        if said > 0.0 then
+          val times: Int = Optional(counts.get(observation.step)).lay(0)(_.intValue)
+          val held: Double = work(observation.step, observation.bytes)
+          val part: Double = if times == 0 then 1.0 else (1.0/(times + 1)).max(0.25)
+          works.put(observation.step, java.lang.Double.valueOf(held + part*(said - held)))
+          counts.put(observation.step, java.lang.Integer.valueOf(times + 1))
+          bytes += observation.bytes.toDouble
+          total += said
+
+      if bytes > 100000.0 && total > 5.0 then
+        perByte.set(java.lang.Double.valueOf(byte + 0.3*(total/bytes - byte)))
+
+      // Work is in the seconds a step takes alone, so the rate of a step alone is 1: when
+      // what was learned says otherwise, every rate and every step's work are scaled alike,
+      // which changes nothing they say of each other.
+      at(rates, t"1").let: alone =>
+        if alone > 0.0 && alone != 1.0 then
+          rates.replaceAll { (_, rate) => java.lang.Double.valueOf(rate.nn.doubleValue/alone) }
+          works.replaceAll { (_, work) => java.lang.Double.valueOf(work.nn.doubleValue/alone) }
+          perByte.set(java.lang.Double.valueOf(byte/alone))
+
+    def written: Text =
+      val lines: juc.ConcurrentLinkedQueue[Text] = juc.ConcurrentLinkedQueue()
+      lines.add(s"byte\t$byte".tt)
+      rates.forEach { (key, value) => lines.add(s"rate\t${key.nn}\t${value.nn.doubleValue}\t${exposure(key.nn.s.toInt)}".tt) }
+      seen.forEach { (key, value) => if !rates.containsKey(key.nn) then lines.add(s"seen\t${key.nn}\t${value.nn.doubleValue}".tt) }
+
+      works.forEach: (key, value) =>
+        val times: Int = Optional(counts.get(key.nn)).lay(1)(_.intValue)
+        lines.add(s"work\t${key.nn}\t${value.nn.doubleValue}\t$times".tt)
+
+      List.build[Text] { list => lines.forEach { line => list.add(line.nn) } }.join(t"", t"\n", t"\n")
+
+    def read(text: Text): Unit =
+      text.cut(t"\n").each: line =>
+        try
+          line.cut(t"\t") match
+            case t"byte" :: value :: _ =>
+              perByte.set(java.lang.Double.valueOf(value.s.toDouble))
+
+            case t"rate" :: count :: value :: time :: _ =>
+              rates.put(count, java.lang.Double.valueOf(value.s.toDouble))
+              seen.put(count, java.lang.Double.valueOf(time.s.toDouble))
+
+            case t"seen" :: count :: time :: _ =>
+              seen.put(count, java.lang.Double.valueOf(time.s.toDouble))
+
+            case t"work" :: step :: value :: times :: _ =>
+              works.put(step, java.lang.Double.valueOf(value.s.toDouble))
+              counts.put(step, java.lang.Integer.valueOf(times.s.toInt))
+
+            case _ =>
+              ()
+        catch case _: Exception => ()
+
+  object Model:
+    private def file: java.nio.file.Path =
+      java.nio.file.Paths.get
+        ( java.lang.System.getProperty("user.home").nn, ".local", "state", "fury", "model",
+          Telemetry.machine.s+".tsv" )
+      . nn
+
+    // The model of this machine, as it was last kept.
+    lazy val here: Model =
+      val model: Model = Model(java.lang.Runtime.getRuntime.nn.availableProcessors)
+      try model.read(String(java.nio.file.Files.readAllBytes(file), "UTF-8").tt) catch case _: Exception => ()
+      model
+
+    def keep(): Unit =
+      try
+        java.nio.file.Files.createDirectories(file.getParent)
+        java.nio.file.Files.write(file, here.written.s.getBytes("UTF-8"))
+      catch case _: Exception => ()
+
+  // How much more work the machine must do, with one more step, for that step to be worth
+  // starting; how little it must have seen of a number of steps to try it regardless; and
+  // how full a heap is too full to start another in.
+  val margin: Double = 0.03
+  val untried: Double = 30.0
+  val full: Double = 0.85
+
+  // What another program's busy core costs, in steps: a compiler keeps about one and a half
+  // cores busy, with its collector and its JIT compiler.
+  val appetite: Double = 1.5
 
   // Of the steps which are ready, the one to start now, or none.
   def decide(policy: Policy, ready: List[Task], state: State): Optional[Task] = policy match
+    case Policy.Learned =>
+      decide(Model.here, ready, state)
+
     case Policy.Fixed(width, order) =>
       if ready.nil || (state.local >= width && state.spare == 0) then Unset else
         var best: Optional[Task] = Unset
@@ -141,3 +361,18 @@ object Scheduling:
           if better then best = task
 
         best
+
+  def decide(model: Model, ready: List[Task], state: State): Optional[Task] =
+    var best: Optional[Task] = Unset
+    ready.each { task => if best.lay(true)(task.chain > _.chain) then best = task }
+
+    val busy: Double = state.active + state.outside/appetite
+    val gain: Boolean = model.throughput(busy + 1.0) > model.throughput(busy.max(0.01))*(1.0 + margin)
+
+    val trial: Boolean =
+      state.outside < 0.5 && state.active < Telemetry.cores && model.exposure(state.active + 1) < untried
+
+    if state.active <= 0 then best
+    else if state.pressure > full then Unset
+    else if gain || trial then best
+    else Unset
