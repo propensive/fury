@@ -379,17 +379,25 @@ object Scheduling:
 
         best
 
-  def decide(model: Model, ready: List[Task], state: State): Optional[Task] =
-    var best: Optional[Task] = Unset
-    ready.each { task => if best.lay(true)(task.chain > _.chain) then best = task }
-
+  // Whether this machine would do more, in all, with one more step than it is compiling.
+  def roomy(model: Model, state: State): Boolean =
     val busy: Double = state.active + state.outside/appetite
     val gain: Boolean = model.throughput(busy + 1.0) > model.throughput(busy.max(0.01))*(1.0 + margin)
 
     val trial: Boolean =
       state.outside < 0.5 && state.active < Telemetry.cores && model.exposure(state.active + 1) < untried
 
-    if state.active <= 0 then best
-    else if state.pressure > full then Unset
-    else if gain || trial then best
-    else Unset
+    state.active <= 0 || (state.pressure <= full && (gain || trial))
+
+  // How many steps a machine would compile at once, when no other program is busy.
+  def best(model: Model): Int =
+    var count: Int = 1
+    val most: Int = Telemetry.cores*2
+    while count < most && model.throughput(count + 1.0) > model.throughput(count.toDouble)*(1.0 + margin) do count += 1
+    count
+
+  // The step most waits on is started if this machine has room for it, or a link has.
+  def decide(model: Model, ready: List[Task], state: State): Optional[Task] =
+    var best: Optional[Task] = Unset
+    ready.each { task => if best.lay(true)(task.chain > _.chain) then best = task }
+    if roomy(model, state) || state.spare > 0 then best else Unset

@@ -154,7 +154,8 @@ object Farm:
       resources: List[(Text, Text)],
       stack:     Memory,
       javaStack: Memory,
-      pending:   Text )
+      pending:   Text,
+      work:      Double = 0.0 )
 
   // How a step which was handed over ended: what the compiler said, and for one which
   // compiled, what the worker's cache recorded of what it made, which is now in `pending`.
@@ -177,6 +178,75 @@ object Farm:
 
   // Ends every link, each of which is made again if the machines still want it.
   def hangup(): Unit = open.each(_.close())
+
+  // How many steps this machine would compile at once, by the schedule its builds keep.
+  def capacity: Int = Scheduling.policy match
+    case Scheduling.Policy.Learned      => Scheduling.best(Scheduling.Model.here)
+    case Scheduling.Policy.Fixed(limit, _) => limit.min(java.lang.Runtime.getRuntime.nn.availableProcessors)
+
+  // How many more steps the links would take now, by what each last said of itself.
+  def vacancies: Int =
+    var sum: Int = 0
+    open.each { link => sum += link.vacant }
+    sum
+
+  // What a path of a classpath is known by, to say whether a machine has it: the key of the
+  // step it was made by, where it is kept by one, and otherwise itself.
+  private def token(file: Text): Text =
+    val marker: Text = t"/fury/store/"
+    val start: Int = file.s.indexOf(marker.s)
+
+    if start < 0 then file else
+      val rest: String = file.s.substring(start + marker.length).nn
+      val end: Int = rest.indexOf('/')
+      (if end < 0 then rest else rest.substring(0, end).nn).tt
+
+  // How large a file is, or all the files of a directory, which is found once for each.
+  private val weights: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
+
+  private def weight(file: Text): Long =
+    weights.computeIfAbsent
+      ( file,
+        _ =>
+          var sum: Long = 0L
+
+          try
+            val found: jnf.Path = path(file)
+
+            if jnf.Files.isRegularFile(found) then sum = jnf.Files.size(found)
+            else if jnf.Files.isDirectory(found) then
+              val walk = jnf.Files.walk(found).nn
+              try walk.forEach { each => if jnf.Files.isRegularFile(each) then sum += jnf.Files.size(each) }
+              finally walk.close()
+          catch case _: Exception => ()
+
+          java.lang.Long.valueOf(sum) )
+    . nn.longValue
+
+  // Where a step of the learned schedule is compiled: on the link which would have it done
+  // soonest, or here, where the answer is `Unset`. Here it takes its work at the rate this
+  // machine would then compile at. On a link it takes what that link has been seen to take
+  // for work of its size, and the time to send whatever of its classpath that machine has
+  // not been sent and did not make: so a step tends to follow the steps it is compiled
+  // against to the machine which made them. A link which says it is full is not asked, and
+  // where this machine is full too the step waits here for its turn.
+  def place(local: Boolean, work: Double, rate: Double, classpath: List[Text]): Optional[Line] =
+    val here: Double = if local then work/rate.max(0.01) else Double.MaxValue
+    var best: Optional[Line] = Unset
+    var least: Double = here
+
+    open.each: link =>
+      if link.vacant > 0 then
+        var lacking: Long = 0L
+        classpath.each { file => if !link.holds(token(file)) then lacking += weight(file) }
+        val cost: Double = link.cost(work, lacking)
+
+        if cost < least then
+          least = cost
+          best = link
+
+    best.let(_.active.incrementAndGet())
+    best
 
   // How many more steps the links would take now.
   def spare: Int =
@@ -207,6 +277,42 @@ object Farm:
   final class Line(val name: Text, session: Peer.Session[Handoff], store: Blobs.Store):
     val active: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(0)
     private val assembly: Blobs.Assembly = Blobs.Assembly(store)
+
+    // What the other machine last said of itself: how many steps it is compiling, and how
+    // many it would. Until it has said, it is taken to have room for `share`.
+    private val busy: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(0)
+    private val wide: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(share)
+    def heard(active: Int, room: Int): Unit =
+      busy.set(active)
+      wide.set(room)
+
+    // How many more steps it would take: what it says it has room for, less those it is
+    // compiling, or those it has been given, which it may not yet have counted.
+    def vacant: Int = (wide.get - busy.get.max(active.get)).max(0)
+
+    // What it has of what steps are compiled against: each thing it was sent, and each it made.
+    private val held: juc.ConcurrentHashMap[Text, java.lang.Boolean] = juc.ConcurrentHashMap()
+    def holds(token: Text): Boolean = held.containsKey(token)
+    def hold(token: Text): Unit = held.put(token, java.lang.Boolean.TRUE)
+
+    // What has been learned of it: the seconds it takes for each second of work, and the
+    // bytes it is sent in a second. Each is moved a part of the way to what was last seen.
+    private val pace: juc.atomic.AtomicReference[java.lang.Double] = juc.atomic.AtomicReference(java.lang.Double.valueOf(1.0))
+    private val speed: juc.atomic.AtomicReference[java.lang.Double] = juc.atomic.AtomicReference(java.lang.Double.valueOf(3.0e7))
+
+    def cost(work: Double, lacking: Long): Double =
+      0.3 + work*pace.get.nn.doubleValue + lacking/speed.get.nn.doubleValue
+
+    def learn(work: Double, seconds: Double, sent: Long, sending: Double): Unit =
+      if work >= 1.0 && seconds > sending then
+        val seen: Double = ((seconds - sending)/work).max(0.2).min(10.0)
+        pace.set(java.lang.Double.valueOf(pace.get.nn.doubleValue + 0.2*(seen - pace.get.nn.doubleValue)))
+
+      if sent > 1000000L && sending > 0.02 then
+        val seen: Double = sent/sending
+        speed.set(java.lang.Double.valueOf(speed.get.nn.doubleValue + 0.3*(seen - speed.get.nn.doubleValue)))
+
+    def described: Text = s"pace ${pace.get} speed ${speed.get} busy ${busy.get} room ${wide.get}".tt
     private val waiting: juc.ConcurrentHashMap[Text, juc.LinkedBlockingQueue[Handoff]] = juc.ConcurrentHashMap()
 
     private val ended: juc.atomic.AtomicBoolean = juc.atomic.AtomicBoolean(false)
@@ -270,6 +376,9 @@ object Farm:
 
             case Channel.Frame.Message(Handoff.Beat) =>
               ()
+
+            case Channel.Frame.Message(Handoff.Load(active, room)) =>
+              heard(active, room)
 
             case Channel.Frame.Message(message) =>
               Handoff.id(message).let: id =>
@@ -348,6 +457,17 @@ object Farm:
   def compile(link: Line, job: Job)(progress: Compiler.Progress -> Unit): Optional[Result] =
     val id: Text = uuid()
     val queue: juc.LinkedBlockingQueue[Handoff] = link.await(id)
+    val began: Long = java.lang.System.nanoTime
+    val sent: juc.atomic.AtomicLong = juc.atomic.AtomicLong(0L)
+    val sending: juc.atomic.AtomicLong = juc.atomic.AtomicLong(0L)
+
+    // What the link took is learned from, and it is recorded beside what the builds record.
+    def account(how: Text): Unit =
+      val seconds: Double = (java.lang.System.nanoTime - began)/1.0e9
+      if how == t"made" then link.learn(job.work, seconds, sent.get, sending.get/1.0e9)
+
+      Telemetry.event:
+        s"handoff\t${job.step}\t${link.name}\t$how\t${job.work}\t$seconds\t${sent.get}\t${sending.get/1.0e9}\t${link.described}".tt
 
     def abandon(): Optional[Result] =
       link.send(Handoff.Cancel(id))
@@ -374,11 +494,18 @@ object Farm:
               job.resources.map { (file, to) => Handoff.Placed(relative(job.root, file), to) },
               job.stack.long, job.javaStack.long )
 
+        def shipped(digest: Text, data: Data): Boolean =
+          val start: Long = java.lang.System.nanoTime
+          val done: Boolean = link.ship(digest, data)
+          sending.addAndGet(java.lang.System.nanoTime - start)
+          sent.addAndGet(data.length.toLong)
+          done
+
         def supplied(digests: List[Text]): Boolean =
           digests.all: digest =>
-            if digest == bundle.digest then link.ship(digest, inputs)
+            if digest == bundle.digest then shipped(digest, inputs)
             else (entries + added).seek(_.digest == digest).let(bytes(link, _)).lay(false): data =>
-              link.ship(digest, data)
+              shipped(digest, data)
 
         def made(made: Handoff.Made): Optional[Result] =
           link.blobs.get(made.output.digest).let: data =>
@@ -399,17 +526,36 @@ object Farm:
               Unset
 
             case Handoff.Need(_, digests) =>
-              if supplied(digests) && link.send(Handoff.Start(id)) then hear() else abandon()
+              if supplied(digests) && link.send(Handoff.Start(id)) then
+                // It now has everything the step is compiled against.
+                (job.classpath + job.plugins).each { file => link.hold(token(file)) }
+                hear()
+              else abandon()
 
             case Handoff.Progress(_, permille, stage) =>
               progress(Compiler.Progress(permille/1000.0, stage))
               hear()
 
             case message: Handoff.Made =>
-              made(message)
+              val result: Optional[Result] = made(message)
 
+              // What it made it has, by the key it was made for.
+              if result.present then link.hold(job.key)
+              account(if result.present then t"made" else t"unreadable")
+              result
+
+            // A compiler which fails says why. One which is said to have failed and to have
+            // said nothing did not fail at the step: the step is compiled here, as one
+            // which the other machine could not compile is.
             case Handoff.Failed(_, notes, millis) =>
-              Result(Dotty.Run(Compiler.Result.Failure, notes.map(notice(_, job.root)), millis), t"", t"", false)
+              account(if notes.nil then t"failed-silent" else t"failed")
+
+              if notes.nil then Unset
+              else Result(Dotty.Run(Compiler.Result.Failure, notes.map(notice(_, job.root)), millis), t"", t"", false)
+
+            case Handoff.Unmade(_, reason) =>
+              account(t"unmade: $reason")
+              Unset
 
             case _ =>
               Unset
@@ -438,6 +584,10 @@ object Farm:
     def reply(entry: Caching.Entry, notes: List[Handoff.Note], millis: Long): Unit =
       Bundles.tree(entry.classes).lay(unmade(t"what was made could not be read")): data =>
         val digest: Text = Blobs.digest(data)
+
+        // What was made is kept as it is sent, so that a step compiled against it, which
+        // is offered next, need not have it sent back.
+        link.blobs.put(digest, data)
 
         if link.ship(digest, data) then
           link.send:
@@ -502,6 +652,8 @@ object Farm:
                       snooze(tick.toDouble/1000.0*Second)
                       if !done.get then link.send(latest.get.nn)
 
+              Scheduling.active.incrementAndGet()
+
               val run: Dotty.Run =
                 try
                   unsafely(classes.as[Path on Linux]).pipe: target =>
@@ -509,7 +661,9 @@ object Farm:
                       ( options, entries, texts(offer.scala + offer.java), texts(offer.java),
                         !offer.scala.nil, target, classes, Memory(offer.stack), Memory(offer.javaStack) )
                       ( told )
-                finally done.set(true)
+                finally
+                  Scheduling.active.decrementAndGet()
+                  done.set(true)
 
               val notes: List[Handoff.Note] = run.notices.map(note(_, root))
 
@@ -544,7 +698,7 @@ object Farm:
           reply(entry, Nil, entry.millis)
 
         case _ =>
-          if served.incrementAndGet() > room then
+          if served.incrementAndGet() > room.max(capacity) || Scheduling.active.get >= capacity then
             served.decrementAndGet()
             unmade(t"it is busy")
           else try compiled() finally served.decrementAndGet()
@@ -558,6 +712,15 @@ object Farm:
     Blobs.store.let: store =>
       val link: Line = new Line(name, session, store)
       links.put(name, link)
+
+      // Each end says how busy it is, once a second, for as long as the link lasts.
+      val teller: Task[Unit] =
+        scala.caps.unsafe.unsafeAssumePure:
+          async:
+            while link.live do
+              link.send(Handoff.Load(Scheduling.active.get, capacity))
+              snooze(1.0*Second)
+
       try link.pump() finally links.remove(name, link)
 
   // A link is made to the Fury of each machine this one is linked to, may call, and has heard

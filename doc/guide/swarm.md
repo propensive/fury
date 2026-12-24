@@ -67,8 +67,19 @@ that nothing it has had before is sent again; it compiles the step, keeps it, an
 back what was made and what its compiler said.
 
 A step comes back to be compiled where it was asked for if the other machine will not take
-it, if nothing is heard of it for twenty seconds, or if the link is lost. Steps are shared
-between this machine and each linked one in turn, four to a machine at most.
+it, if nothing is heard of it for twenty seconds, or if the link is lost; and also if the
+other machine says the step failed without saying why, since a compiler which fails says so.
+Steps are shared between this machine and each linked one in turn, four to a machine at most.
+
+Under the [`learned` schedule](commands.md#when-each-step-is-compiled) a step goes to
+whichever machine would have it done soonest. Each machine tells the others, once a second,
+how many steps it is compiling and how many it would; one which is full is not asked. For
+the rest, Fury compares the time the step would take here, among the steps this machine is
+compiling, with the time the other machine has been seen to take for a step of its size,
+and the time to send it whatever the step is compiled against which it has not been sent
+and did not make itself. So a step tends to follow the steps it needs to the machine which
+made them, and a chain of steps tends to stay on one machine, while steps which need nothing
+of each other spread out.
 
 Things to know:
 

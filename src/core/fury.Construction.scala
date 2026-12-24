@@ -628,6 +628,15 @@ object Construction:
     val telemetry: Telemetry.Recording =
       Telemetry.open(plan.label, plan.universe, policy.name, fresh, Scheduling.active)
 
+    // How large some files are, together.
+    def heft(files: List[Text]): Long =
+      var bytes: Long = 0L
+
+      files.each: file =>
+        bytes += (try java.nio.file.Files.size(java.nio.file.Paths.get(file.s)) catch case _: Exception => 0L)
+
+      bytes
+
     def ending(run: Dotty.Run): Text =
       if run.cancelled then t"cancelled" else run.result match
         case Compiler.Result.Success  => t"compiled"
@@ -1130,8 +1139,22 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           // and room, and otherwise here. A plugin the compiler's own backend needs is one
           // of its options, and travels as the others do.
           // A step which crosses to another universe is compiled here, where that is.
+          val labour: Double =
+            Scheduling.Model.here.work(t"${plan.universe} ${recipe.step.reference}", heft(files + javas))
+
           val seat: Optional[Farm.Line] =
-            if recipe.crossings.nil then Farm.seat(locals.get < policy.width) else Unset
+            if !recipe.crossings.nil then Unset else policy match
+              case Scheduling.Policy.Learned =>
+                val state: Scheduling.State =
+                  Scheduling.State
+                    ( locals.get, 0, 0, Scheduling.active.get, telemetry.outside, telemetry.pressure )
+
+                Farm.place
+                  ( Scheduling.roomy(Scheduling.Model.here, state), labour,
+                    Scheduling.Model.here.rate(Scheduling.active.get + 1), entries )
+
+              case _ =>
+                Farm.seat(locals.get < policy.width)
           if seat.absent then
             locals.incrementAndGet()
             Scheduling.active.incrementAndGet()
@@ -1148,7 +1171,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
               ( key, recipe.step.reference, realms.at(recipe.step).or(plan.universe), root,
                 told.filter(!_.starts(t"-Xplugin:")), carried + jars, entries, files, javas,
                 laid(recipe.resources), recipe.stack.or(Dotty.stack),
-                recipe.javaStack.or(Dotty.stack), pending )
+                recipe.javaStack.or(Dotty.stack), pending, labour )
 
           val progress: Compiler.Progress -> Unit =
             scala.caps.unsafe.unsafeAssumePure: (progress: Compiler.Progress) =>
@@ -1441,8 +1464,9 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         if ready.nil then Unset else
           val state: Scheduling.State =
             Scheduling.State
-              ( locals.get, Farm.spare, running.count { _ => true }, Scheduling.active.get,
-                telemetry.outside, telemetry.pressure )
+              ( locals.get, if policy == Scheduling.Policy.Learned then Farm.vacancies else Farm.spare,
+                running.count { _ => true }, Scheduling.active.get, telemetry.outside,
+                telemetry.pressure )
 
           Scheduling.decide(policy, ready.map(tasked(_)), state).let: task =>
             ready.seek(_.reference == task.step)

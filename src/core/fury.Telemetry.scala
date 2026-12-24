@@ -75,6 +75,18 @@ object Telemetry:
 
   private val serial: juca.AtomicLong = juca.AtomicLong(0L)
 
+  // Something which happened beside any one build, as a line of its own file.
+  def event(line: Text): Unit = synchronized:
+    try
+      val events: java.nio.file.Path = file.resolveSibling(machine.s+".events.log").nn
+      java.nio.file.Files.createDirectories(events.getParent)
+      val text: String = s"${java.lang.System.currentTimeMillis}\t${line.s}\n"
+
+      java.nio.file.Files.write
+        ( events, text.getBytes("UTF-8"), java.nio.file.StandardOpenOption.CREATE,
+          java.nio.file.StandardOpenOption.APPEND )
+    catch case _: Exception => ()
+
   def cores: Int = java.lang.Runtime.getRuntime.nn.availableProcessors
   def limit: Long = java.lang.Runtime.getRuntime.nn.maxMemory
 
