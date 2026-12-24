@@ -165,6 +165,7 @@ object Scheduling:
     private val seen: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
     private val works: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
     private val counts: juc.ConcurrentHashMap[Text, java.lang.Integer] = juc.ConcurrentHashMap()
+    private val usual: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
     private val perByte: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.00012))
 
     private def at(table: juc.ConcurrentHashMap[Text, java.lang.Double], key: Text): Optional[Double] =
@@ -206,6 +207,19 @@ object Scheduling:
       rate(below)*(1.0 - part) + rate(below + 1)*part
 
     def throughput(count: Double): Double = count*rate(count)
+
+    // How many cores other programs usually keep busy while a number of steps are compiled:
+    // some of what they do is done because steps are being compiled, as whatever watches
+    // files does, and that is in the rates already. Only what is beyond the usual is another
+    // program's own work. It is learned slowly, from every second of every build.
+    def accustomed(count: Int): Optional[Double] = at(usual, count.toString.tt)
+
+    def accustom(count: Int, cores: Double): Unit =
+      val key: Text = count.toString.tt
+      val held: Double = at(usual, key).or(cores)
+      usual.put(key, java.lang.Double.valueOf(held + 0.02*(cores - held)))
+
+    def beyond(count: Int, cores: Double): Double = (cores - accustomed(count).or(cores)).max(0.0)
     def exposure(count: Int): Double = at(seen, count.toString.tt).or(0.0)
     def known(step: Text): Boolean = works.containsKey(step)
     def byte: Double = perByte.get.nn.doubleValue
@@ -298,6 +312,7 @@ object Scheduling:
     def written: Text =
       val lines: juc.ConcurrentLinkedQueue[Text] = juc.ConcurrentLinkedQueue()
       lines.add(s"byte\t$byte".tt)
+      usual.forEach { (key, value) => lines.add(s"usual\t${key.nn}\t${value.nn.doubleValue}".tt) }
       rates.forEach { (key, value) => lines.add(s"rate\t${key.nn}\t${value.nn.doubleValue}\t${exposure(key.nn.s.toInt)}".tt) }
       seen.forEach { (key, value) => if !rates.containsKey(key.nn) then lines.add(s"seen\t${key.nn}\t${value.nn.doubleValue}".tt) }
 
@@ -317,6 +332,9 @@ object Scheduling:
             case t"rate" :: count :: value :: time :: _ =>
               rates.put(count, java.lang.Double.valueOf(value.s.toDouble))
               seen.put(count, java.lang.Double.valueOf(time.s.toDouble))
+
+            case t"usual" :: count :: value :: _ =>
+              usual.put(count, java.lang.Double.valueOf(value.s.toDouble))
 
             case t"seen" :: count :: time :: _ =>
               seen.put(count, java.lang.Double.valueOf(time.s.toDouble))

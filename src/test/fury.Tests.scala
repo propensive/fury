@@ -777,6 +777,14 @@ project plays
 
       . assert(_ == (true, true, true))
 
+      test(m"what other programs usually do beside a build is not counted against it"):
+        val model = Scheduling.Model(8)
+        val unknown = model.beyond(4, 3.0)
+        model.accustom(4, 2.0)
+        (unknown, model.beyond(4, 2.0), model.beyond(4, 5.0))
+
+      . assert(_ == (0.0, 0.0, 3.0))
+
       test(m"a model is read as it was written"):
         val model = Scheduling.Model(8)
         model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0), (2, 4.0)))))

@@ -131,7 +131,7 @@ object Telemetry:
     private val whole: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.0))
     private val own: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.0))
 
-    // How many cores other programs keep busy, smoothed over a few seconds.
+    // How many cores other programs keep busy beyond what is usual, smoothed over a few seconds.
     def outside: Double = others.get.nn.doubleValue
 
     // How full the heap was when it was last collected, which is how much of it is in use
@@ -190,7 +190,12 @@ object Telemetry:
         whole.set(java.lang.Double.valueOf(all))
         own.set(java.lang.Double.valueOf(mine))
         val idle: Double = (all - mine).max(0.0)*cores
-        others.set(java.lang.Double.valueOf(outside + 0.3*(idle - outside)))
+        val compiling: Int = locals.get
+        if recording then Scheduling.Model.here.accustom(compiling, idle)
+
+        // What other programs are doing beyond what they usually do beside so many steps.
+        val extra: Double = Scheduling.Model.here.beyond(compiling, idle)
+        others.set(java.lang.Double.valueOf(outside + 0.3*(extra - outside)))
 
       write(s"sample\t$id\t${sample()}")
 
