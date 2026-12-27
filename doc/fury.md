@@ -396,8 +396,10 @@ on, beside Fume's. The tools answer in JSON with what the daemon itself knows â€
 and `build` from the builds the web pages chart, `check` and `modules` from the build
 file at or above a `workspace` â€” and `launch` has a build carried out by the daemon
 itself, with no terminal: it answers at once, `launched` follows it and keeps what the
-build printed, and `cancel` abandons it as leaving its board would. Every tool which reads
-a project names its `workspace`, since the endpoint is the machine's and not a project's.
+build printed, and `cancel` abandons it as leaving its board would. A launch of what is
+already being built is referred to that build and starts none: to the earlier launch, or,
+where somebody at a terminal asked for it, to a launch which joins theirs. Every tool which
+reads a project names its `workspace`, since the endpoint is the machine's and not a project's.
 
 ## 11. Configuration: files with one role each
 

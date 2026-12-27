@@ -100,7 +100,8 @@ object McpServer extends Mcp.Server():
       "gives until `running` is false. `universe` builds for that universe where the JVM is " +
       "otherwise built for; `fresh` compiles every step, using nothing which is kept. A build " +
       "of the same modules which is already being carried out is the answer, and is not " +
-      "started twice" )
+      "started twice: an earlier launch, or one which has `joined` the build somebody at a " +
+      "terminal asked for" )
   def launch
     ( workspace: Text, targets: List[Text], universe: Optional[Text], fresh: Optional[Boolean] )
   :   Api.Launch =
@@ -117,7 +118,8 @@ object McpServer extends Mcp.Server():
   @tool
   @about
     ( "Abandons a build which `launch` started, as leaving its board would: the steps being " +
-      "compiled are finished, and no more are started. `true` if it was running" )
+      "compiled are finished, and no more are started. `true` if it was running; `false` too " +
+      "for a launch which `joined` a build asked for at a terminal, which is theirs to abandon" )
   def cancel(id: Text): Boolean = Answering.cancel(id)
 
   @resource("fury://docs")

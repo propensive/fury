@@ -225,22 +225,24 @@ object Construction:
   def home(root: Text)(using Environment): Text = t"$store/${Digests.of(root)}"
 
   // The plan carried out for whoever asked for it at a terminal: behind a board, where the
-  // terminal will show one, which they may leave to abandon the build.
+  // terminal will show one, which they may leave to abandon the build. Their `asking` is told
+  // of the build, as it is of one nobody is at a terminal for.
   def run
     ( build:   Model.Build,
       plan:    Plan.Planned,
       root:    Text,
       columns: Int,
-      chosen:  Map[Text, List[Text]] = Map(),
-      asked:   Optional[Text]        = Unset,
-      fresh:   Boolean               = false,
-      ledger:  Optional[Ledger]      = Unset )
+      chosen:  Map[Text, List[Text]]   = Map(),
+      asked:   Optional[Text]          = Unset,
+      fresh:   Boolean                 = false,
+      ledger:  Optional[Ledger]        = Unset,
+      asking:  Optional[Builds.Asking] = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | BuildFailed.type =
 
     val board: Optional[Board] = Boards.board(t"fury: build ${plan.label}")
 
-    conduct(build, plan, root, columns, chosen, asked, fresh, ledger, board, Unset): work =>
+    conduct(build, plan, root, columns, chosen, asked, fresh, ledger, board, asking): work =>
       board.lay(work()): (board: Board) =>
         unsafely:
           supervise:
@@ -261,7 +263,7 @@ object Construction:
       asked:   Optional[Text],
       fresh:   Boolean,
       ledger:  Optional[Ledger],
-      asking:  Builds.Unattended )
+      asking:  Builds.Asking )
     ( using Stdio, Environment, Monitor )
   :   Exit | BuildFailed.type =
 
@@ -278,14 +280,14 @@ object Construction:
       asked:   Optional[Text],
       fresh:   Boolean,
       ledger:  Optional[Ledger],
-      board:      Optional[Board],
-      unattended: Optional[Builds.Unattended] )
+      board:   Optional[Board],
+      asking:  Optional[Builds.Asking] )
     ( shown: (() -> Map[Plan.Step, Verdict]) => Map[Plan.Step, Verdict] )
     ( using Stdio, Environment, Monitor )
   :   Exit | BuildFailed.type =
 
     // Whether the build is abandoned: its board was left, or whoever asked for it said so.
-    def halted: Boolean = board.let(_.aborted).or(false) || unattended.let(_.halt.get).or(false)
+    def halted: Boolean = board.let(_.aborted).or(false) || asking.let(_.halt.get).or(false)
 
     val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe)
     val order: List[Plan.Step] = plan.steps.linearized
@@ -841,7 +843,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           Dag(shown.map(_.reference).to[Set]) { reference => named.at(reference).lay(Set[Text]())(needs(_)) }
 
       val opened: Builds.Watch = Builds.open(plan.label, root, steps, weights)
-      unattended.let(_.note(opened))
+      asking.let(_.note(opened))
       opened
 
     def laid(globs: List[Text]): List[(Text, Text)] =

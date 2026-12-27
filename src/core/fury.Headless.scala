@@ -51,48 +51,37 @@ import threads.platformThreads
 // build is the one `fury build` carries out (`Building.unattended`), so it is charted by the
 // web front-end as any other is.
 //
-// Two launches of the same modules of the same build file, for the same universe, are one
-// build: the second is given the first while the first is still being carried out.
+// Two askings for the same modules of the same build file, for the same universe, are one
+// build: a launch is given the launch which is already carrying that build out, and where it
+// is somebody at a terminal who is having it carried out (`fury build`), the launch joins
+// theirs, to follow it as its own, though it has none of what is printed, which is on their
+// terminal, and it is not this launch's to abandon.
 object Headless:
   private val kept: Int = 50
 
   // The width a launched build's output is laid out for.
   val width: Int = 100
 
+  // A launch, of the build `asking` is for: one which was started here, or one which was
+  // being carried out for somebody else already and was `joined`.
   final class Launch
-    ( val id:        Text,
-      val workspace: Text,
-      val root:      Text,
-      val targets:   List[Text],
-      val universe:  Optional[Text],
-      val fresh:     Boolean ):
-
-    val started: Long = java.lang.System.currentTimeMillis
-    val asking: Builds.Unattended = Builds.Unattended()
+    ( val id: Text, val workspace: Text, val asking: Builds.Asking, val joined: Boolean ):
 
     private val bytes: ji.ByteArrayOutputStream = ji.ByteArrayOutputStream()
-    private val endings: juca.AtomicLong = juca.AtomicLong(0L)
-    private val outcomes: juca.AtomicReference[Text] = juca.AtomicReference(t"")
-    private val reasons: juca.AtomicReference[Text] = juca.AtomicReference(t"")
 
     // Where the build prints: one stream for what it says and what it says is wrong, in the
     // order they are said.
     private[Headless] val stream: ji.PrintStream = ji.PrintStream(bytes, true, "UTF-8")
 
     def output: Text = bytes.toString("UTF-8").nn.tt
-    def outcome: Text = outcomes.get.nn
-    def reason: Text = reasons.get.nn
-    def running: Boolean = outcome == t""
-
-    def elapsed: Long =
-      val end: Long = endings.get
-      (if end == 0L then java.lang.System.currentTimeMillis else end) - started
-
-    // The launch is over, as `outcome`, for `reason` where it has one. It is over only once.
-    private[Headless] def close(outcome: Text, reason: Text): Unit =
-      if outcomes.compareAndSet(t"", outcome) then
-        reasons.set(reason)
-        endings.set(java.lang.System.currentTimeMillis)
+    def targets: List[Text] = asking.targets
+    def universe: Optional[Text] = asking.universe
+    def fresh: Boolean = asking.fresh
+    def started: Long = asking.started
+    def elapsed: Long = asking.elapsed
+    def outcome: Text = asking.outcome
+    def reason: Text = asking.reason
+    def running: Boolean = asking.running
 
   private val launches: juc.ConcurrentLinkedDeque[Launch] = juc.ConcurrentLinkedDeque()
   private val serial: juca.AtomicLong = juca.AtomicLong(0L)
@@ -104,65 +93,62 @@ object Headless:
   def find(id: Text): Optional[Launch] = all.seek(_.id == id)
 
   // Starts a build of `targets`, of the build file at or above `workspace`, and returns at
-  // once; or returns the launch which is already carrying out the same build.
+  // once; or returns the launch which is already carrying out the same build, or one which
+  // joins the same build where it is being carried out for somebody else.
   def launch(workspace: Text, targets: List[Text], universe: Optional[Text], fresh: Boolean)
   :   Launch =
 
-    val root: Text = Buildfile.locate(workspace).let(_.parent).let(_.encode).or(workspace)
+    val root: Text = Building.root(workspace)
 
     def same(launch: Launch): Boolean =
-      launch.running && launch.root == root && launch.universe == universe &&
-        launch.fresh == fresh && launch.targets.to[Set] == targets.to[Set]
+      launch.running && launch.asking.same(root, targets, universe, Nil, fresh)
+
+    def id(): Text = t"launch-${serial.incrementAndGet()}"
 
     lock.lock()
 
     try
       all.seek(same(_)).or:
-        val launch: Launch =
-          Launch(t"launch-${serial.incrementAndGet()}", workspace, root, targets, universe, fresh)
+        val launch: Launch = Builds.asked(root, targets, universe, Nil, fresh) match
+          case asking: Builds.Asking =>
+            Launch(id(), workspace, asking, true)
+
+          case _ =>
+            val launch: Launch =
+              Launch(id(), workspace, Builds.ask(root, targets, universe, Nil, fresh), false)
+
+            // On a thread of its own, supervised there: the request which launched it has
+            // returned.
+            val work: Runnable = () => carry(launch)
+            val thread = Thread(work, s"fury-${launch.id.s}")
+            thread.setDaemon(true)
+            thread.start()
+            launch
 
         launches.addFirst(launch)
         while launches.size > kept do launches.pollLast()
-
-        // On a thread of its own, supervised there: the request which launched it has returned.
-        val work: Runnable = () => carry(launch)
-        val thread = Thread(work, s"fury-${launch.id.s}")
-        thread.setDaemon(true)
-        thread.start()
         launch
     finally lock.unlock()
 
-  // Abandons a launch which is being carried out; `false` for one which is over, or unknown.
+  // Abandons a launch which is being carried out; `false` for one which is over, is unknown,
+  // or joined a build which is somebody else's to abandon.
   def cancel(id: Text): Boolean =
     find(id).lay(false): launch =>
-      if !launch.running then false else
+      if !launch.running || launch.joined then false else
         launch.asking.halt.set(true)
         true
 
+  // The build says how it ended to the launch's asking (`Building.unattended`), which is how
+  // the launch knows; one which could not be carried out at all is said to have failed here.
+  // It is carried out from the build file's own directory, as that directory is and not as
+  // the workspace named it, so that what is built is kept where a build of it at a terminal
+  // keeps it.
   private def carry(launch: Launch): Unit =
     given Stdio = Stdio(launch.stream, launch.stream, null, basicTermcap)
 
     try
-      val outcome: Building.Outcome =
-        unsafely:
-          supervise:
-            Building.unattended
-              ( launch.workspace, launch.targets, launch.universe, width, Nil, launch.fresh,
-                launch.asking )
-
+      unsafely(supervise(Building.unattended(launch.asking.root, width, launch.asking)))
       launch.stream.flush()
-
-      if launch.asking.halt.get then launch.close(Builds.abandoned, t"")
-      else if outcome == Exit.Ok then launch.close(Builds.built, t"")
-      else launch.close(Builds.failed, reason(outcome))
     catch case error: Throwable =>
       launch.stream.println(s"fury: the build could not be carried out: $error")
-      launch.close(Builds.failed, t"the build could not be carried out")
-
-  // Why a build ended as it did, where that is not that a step of it failed.
-  private def reason(outcome: Building.Outcome): Text =
-    if outcome == NoBuildFile then NoBuildFile.description
-    else if outcome == CheckFailed then CheckFailed.description
-    else if outcome == NoPlan then NoPlan.description
-    else if outcome == Unfinished then Unfinished.description
-    else t""
+      launch.asking.close(Builds.failed, t"the build could not be carried out")
