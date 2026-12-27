@@ -250,7 +250,8 @@ object Construction:
   // more are started: behind a board with one gauge, of how far those steps have got
   // together, where there is a screen for one. It is `false` if the board was left before
   // they had ended, which leaves the daemon paused all the same.
-  def settle()(using Stdio, Console, Environment, Monitor, Resident): Boolean =
+  // With `only`, it is the steps of the build of that name alone which are waited for.
+  def settle(only: Optional[Text] = Unset)(using Stdio, Console, Environment, Monitor, Resident): Boolean =
     val seen: java.util.HashSet[Advance] = java.util.HashSet()
     val board: Optional[Board] = Boards.board(t"fury: pausing builds")
 
@@ -258,8 +259,12 @@ object Construction:
 
     // How far the steps which were being compiled have got: each counts alike, one which
     // has ended as done.
+    def active: List[Advance] = List.build[Advance]: active =>
+      Band.active.forEach: (advance, owner) =>
+        if advance != null && only.lay(true)(_ == owner) then active.add(advance)
+
     def gauge(): Unit =
-      seen.addAll(Band.active)
+      active.each(seen.add(_))
       var done: Double = 0.0
       var over: Int = 0
 
@@ -282,7 +287,8 @@ object Construction:
                   pyrocosm.Status.Fraction(if count == 0 then 1.0 else done/count) ) )
           . to[Sequence]
 
-    def idle: Boolean = Band.active.isEmpty && Scheduling.active.get <= 0
+    def idle: Boolean =
+      active.nil && only.lay(Scheduling.active.get <= 0) { name => Halting.named(name).lay(true)(_.compiling.get <= 0) }
 
     def waited(): Boolean =
       while !idle && !left do
@@ -699,7 +705,7 @@ object Construction:
         case Compiler.Result.Failure  => t"failed"
         case Compiler.Result.Crash(_) => t"crashed"
 
-    val band: Band = Band()
+    val band: Band = Band(owner = halt.name)
     def begun(step: Plan.Step): Advance = band.begin(step)
 
     // The gauges: one for each step being compiled, of how far its compiler has got and at
@@ -729,7 +735,7 @@ object Construction:
       // A build which starts nothing says why: the daemon is paused, or a build which began
       // before this one has steps waiting.
       val standing: Text =
-        if Scheduling.paused.get then t", paused"
+        if halt.held then t", paused"
         else if halt.wanting.get > 0 && Halting.elder(halt) > 0 then t", behind another build"
         else t""
 
@@ -1620,14 +1626,18 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         gauge()
         val ready: List[Plan.Step] = if cancelled then Nil else waiting.filter(settled(_))
         val light: Optional[Plan.Step] = ready.seek(!heavy(_))
-        val held: Boolean = Scheduling.paused.get
+        val held: Boolean = halt.held
+
+        // A build which is paused has nothing for the forecast, and nothing waiting which
+        // another build should make room for.
+        if held then halt.pending.set(Nil)
 
         val next: Optional[Plan.Step] =
           if light.present then light else if held then Unset else choose(ready)
 
         // What is ready and was not started is what this build would compile if it were
         // let, which the builds that began after it wait for.
-        halt.wanting.set(if next.present then 0 else ready.count { _ => true })
+        halt.wanting.set(if next.present || held then 0 else ready.count { _ => true })
         halt.compiling.set(locals.get)
 
         if next.present then next.let(begin(_)) else
@@ -1677,7 +1687,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         journal.line(t"  - $name: not made, since the build was cancelled")
       else
         // Nothing is linked while the daemon is paused.
-        while Scheduling.paused.get && !cancelled do
+        while halt.held && !cancelled do
           gauge()
           pulse.tryAcquire(200L, juc.TimeUnit.MILLISECONDS)
 

@@ -159,8 +159,8 @@ row  `fury cancel`                  stops every build which is under way
 row  `fury schedule [<schedule>]`   says how builds decide when each step is compiled, or changes it
 row  `fury telemetry`               says where builds record what they measure of themselves
 row  `fury engine`                  says whether builds are paused, and lists those under way
-row  `fury engine pause`            has builds start no more steps, and waits for those being compiled
-row  `fury engine resume`           lets builds start steps again
+row  `fury engine pause [<build>]`  has builds, or one build, start no more steps, and waits for those being compiled
+row  `fury engine resume [<build>]` lets every build, or one build, start steps again
 row  `fury engine boost <build>`    puts a build, by its name, before every other
 row  `fury <command>`               runs a command the build file declares
 row  `fury editor`                  builds what an editor is shown, and again as its files change; `--once` builds it once

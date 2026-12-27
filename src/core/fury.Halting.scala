@@ -93,6 +93,11 @@ object Halting:
     private[Halting] val rank: juca.AtomicLong = juca.AtomicLong(id)
     def boosted: Boolean = rank.get < 0L
 
+    // Whether the invocation alone is paused; and whether it is held, as it is while it or
+    // the whole daemon is paused, when it starts nothing.
+    val paused: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    def held: Boolean = paused.get || Scheduling.paused.get
+
     // What the invocation has yet to finish, as a forecast needs it, for whichever build
     // works out how many steps the daemon should be compiling for all of them.
     val pending: juca.AtomicReference[List[Scheduling.Pending]] = juca.AtomicReference(Nil)
@@ -131,13 +136,28 @@ object Halting:
   def under: List[Halt] = List.build[Halt]: halts =>
     live.values.nn.forEach { halt => if halt != null && !halt.stopped then halts.add(halt) }
 
-  // The animals invocations are named after, as Flame names its sessions.
-  val animals: List[Text] =
+  // The animals invocations are named after, as Flame names its sessions: those of
+  // Nomenclature's lexicon, which has them as a resource, and these few should that not be
+  // readable.
+  private val few: List[Text] =
     List
       ( t"aardvark", t"badger", t"cheetah", t"dolphin", t"eagle", t"ferret", t"gazelle",
         t"heron", t"ibis", t"jaguar", t"koala", t"lemur", t"marmot", t"newt", t"otter",
         t"penguin", t"quokka", t"raccoon", t"salmon", t"tapir", t"urchin", t"vulture",
         t"walrus", t"yak", t"zebra" )
+
+  lazy val animals: List[Text] =
+    val read: List[Text] =
+      try
+        val stream: java.io.InputStream | Null =
+          getClass.getClassLoader.nn.getResourceAsStream("nomenclature/animals.txt")
+
+        if stream == null then Nil else
+          try String(stream.readAllBytes(), "UTF-8").tt.cut(t"\n").map(_.trim).filter(_ != t"")
+          finally stream.close()
+      catch case _: Exception => Nil
+
+    if read.nil then few else read
 
   private val chooser: java.util.Random = java.util.Random()
 
@@ -195,6 +215,26 @@ object Halting:
       if other != null && !other.stopped && other.rank.get < rank then count += other.wanting.get
 
     count
+
+  // The invocation called `name` is paused, and no other; it is unset if there is none.
+  def pause(name: Text): Optional[Halt] =
+    named(name).let: halt =>
+      halt.paused.set(true)
+      halt
+
+  // The invocation called `name` is resumed, and no other. If every build was paused, the
+  // rest stay so, each for itself: one which starts later is not paused.
+  def resume(name: Text): Optional[Halt] =
+    named(name).let: halt =>
+      if Scheduling.paused.getAndSet(false) then under.each(_.paused.set(true))
+      halt.paused.set(false)
+      halt
+
+  // Every invocation is resumed, however it was paused; whether any was.
+  def resume(): Boolean =
+    var any: Boolean = Scheduling.paused.getAndSet(false)
+    under.each { halt => if halt.paused.getAndSet(false) then any = true }
+    any
 
   // The invocations under way, in the order they come in.
   def ranked: List[Halt] = under.order(_.rank.get)

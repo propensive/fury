@@ -181,6 +181,16 @@ private def dispatch()
 
     // Every build of the daemon starts nothing new while it is paused, which leaves the
     // machine quiet for as long as something else needs it so.
+    case ui.Engine() :: ui.Pause() :: name :: _ if name() != t"" =>
+      ambient:
+        Halting.pause(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
+          // What the build is compiling goes on to its end, and the command waits for it.
+          if Construction.settle(halt.name)
+          then Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, and nothing is being compiled for it")
+          else Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, though ${halt.compiling.get} of its steps are still being compiled")
+
+        Exit.Ok
+
     case ui.Engine() :: ui.Pause() :: _ =>
       ambient:
         val already: Boolean = Scheduling.paused.getAndSet(true)
@@ -195,17 +205,23 @@ private def dispatch()
 
         Exit.Ok
 
-    case ui.Engine() :: ui.Boost() :: name :: _ =>
+    case ui.Engine() :: ui.Resume() :: name :: _ if name() != t"" =>
       ambient:
-        Halting.boost(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
-          Out.println(t"fury: ${halt.name}, ${halt.label}, now comes before every other build")
+        Halting.resume(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
+          Out.println(t"fury: ${halt.name}, ${halt.label}, is resumed")
 
         Exit.Ok
 
     case ui.Engine() :: ui.Resume() :: _ =>
       ambient:
-        val was: Boolean = Scheduling.paused.getAndSet(false)
-        Out.println(t"fury: builds ${if was then t"are resumed" else t"were not paused"}")
+        Out.println(t"fury: builds ${if Halting.resume() then t"are resumed" else t"were not paused"}")
+        Exit.Ok
+
+    case ui.Engine() :: ui.Boost() :: name :: _ =>
+      ambient:
+        Halting.boost(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
+          Out.println(t"fury: ${halt.name}, ${halt.label}, now comes before every other build")
+
         Exit.Ok
 
     case ui.Engine() :: Nil =>
@@ -218,14 +234,15 @@ private def dispatch()
         // The builds under way, in the order they come in: the first has the machine first.
         Halting.ranked.each: halt =>
           val boosted: Text = if halt.boosted then t", boosted" else t""
+          val paused: Text = if halt.paused.get then t", paused" else t""
           val waiting: Text = if halt.wanting.get > 0 then t", ${halt.wanting.get} waiting" else t""
-          Out.println(t"  ${halt.name}: ${halt.label}; ${halt.compiling.get} compiling$waiting$boosted")
+          Out.println(t"  ${halt.name}: ${halt.label}; ${halt.compiling.get} compiling$waiting$boosted$paused")
 
         Exit.Ok
 
     case ui.Engine() :: _ =>
       ambient:
-        Out.println(t"Usage: fury engine [pause|resume|boost <build>]")
+        Out.println(t"Usage: fury engine [pause [<build>]|resume [<build>]|boost <build>]")
         Tool.UsageError
 
     case ui.Telemetry() :: _ =>

@@ -275,6 +275,10 @@ final class Watching():
     case _ =>
       ()
 
+  // Whether a build is paused: it, or every build of the daemon.
+  private def paused(watch: Builds.Watch): Boolean =
+    watch.running && (Scheduling.paused.get || Halting.named(watch.name).lay(false)(_.paused.get))
+
   private def standing(watch: Builds.Watch): Inline = watch.outcome match
     case Builds.built     => Inline.glyph(Tone.Success, pyrocosm.Glyph.Check)
     case Builds.failed    => Inline.glyph(Tone.Failure, pyrocosm.Glyph.Cross)
@@ -290,7 +294,7 @@ final class Watching():
       else Inline.Textual(title)
 
     val steps: Text = if watch.count == 1 then t"1 step" else t"${watch.count} steps"
-    val held: Text = if Scheduling.paused.get then t", paused" else t""
+    val held: Text = if paused(watch) then t", paused" else t""
     val state: Text = if watch.running then t"${watch.ended} of $steps$held" else t"$steps in ${seconds(watch.elapsed)}"
     val note: List[Inline] = Inline.text(t"${when(watch.started)} · $state")
     Block.Item(List(Block.Paragraph(List(standing(watch), Inline.Textual(t" "), name))), action(watch.id), note = note)
@@ -302,7 +306,7 @@ final class Watching():
         Inline.text(watch.label),
         pyrocosm.Status.Fraction(watch.fraction),
         Inline.Destination.Internal(action(watch.id)),
-        Inline.text(t"${watch.ended} of ${watch.count} steps${if Scheduling.paused.get then t", paused" else t""}") )
+        Inline.text(t"${watch.ended} of ${watch.count} steps${if paused(watch) then t", paused" else t""}") )
 
   private def named(heading: Text, tone: Tone, steps: List[Text]): List[Block] =
     if steps.nil then Nil else
@@ -326,7 +330,7 @@ final class Watching():
       case Builds.failed    => Inline.Toned(Tone.Failure, Inline.text(t"failed"))
       case Builds.abandoned => Inline.Toned(Tone.Warning, Inline.text(t"abandoned"))
       case _                =>
-        if Scheduling.paused.get then Inline.Toned(Tone.Warning, Inline.text(t"paused"))
+        if paused(watch) then Inline.Toned(Tone.Warning, Inline.text(t"paused"))
         else Inline.Toned(Tone.Accent, Inline.text(t"building"))
 
     val time: Text = if watch.running then t"" else t", in ${seconds(watch.elapsed)}"

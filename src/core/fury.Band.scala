@@ -57,7 +57,7 @@ final class Advance(val step: Plan.Step):
 //
 // Every time is in milliseconds, and is given, so that a band can be put through its paces
 // without waiting.
-final class Band(linger: Long = 500L):
+final class Band(linger: Long = 500L, owner: Text = t""):
   private val rows: juca.AtomicReference[List[Advance]] = juca.AtomicReference(Nil)
   private val shrunk: juca.AtomicLong = juca.AtomicLong(0L)
 
@@ -72,7 +72,7 @@ final class Band(linger: Long = 500L):
 
   def begin(step: Plan.Step): Advance = synchronized:
     val advance: Advance = Advance(step)
-    Band.active.add(advance)
+    Band.active.put(advance, owner)
     val known: List[Advance] = rows.get.nn
 
     rows.set:
@@ -97,6 +97,6 @@ final class Band(linger: Long = 500L):
     rows.get.nn
 
 object Band:
-  // Every step which is being compiled, for whichever build of the daemon: what a pause
-  // waits for.
-  val active: java.util.Set[Advance] = juc.ConcurrentHashMap.newKeySet[Advance]().nn
+  // Every step which is being compiled, and the name of the build it is compiled for: what
+  // a pause waits for.
+  val active: juc.ConcurrentHashMap[Advance, Text] = juc.ConcurrentHashMap()

@@ -870,7 +870,30 @@ project plays
         builds.each(_.close())
         (distinct, animal, found, Halting.Halt(t"lear", t"/dover").name)
 
-      . assert(_ == (30, 25, t"sonnet 0", t""))
+      . assert(_ == (30, 30, t"sonnet 0", t""))
+
+      test(m"the animals are those of Nomenclature's lexicon, which has them as a resource"):
+        (Halting.animals.count { _ => true } > 100, Halting.animals.has(t"zebra"))
+
+      . assert(_ == (true, true))
+
+      test(m"one build is paused and resumed, or all of them, and resuming one leaves the rest"):
+        val first = Halting.open(t"hamlet", t"/elsinore")
+        val second = Halting.open(t"lear", t"/dover")
+        Halting.pause(first.name)
+        val one = (first.held, second.held, Halting.pause(t"unicorn").absent)
+        val any = Halting.resume()
+        Scheduling.paused.set(true)
+        val all = (first.held, second.held)
+        Halting.resume(second.name)
+        val rest = (first.held, second.held, Scheduling.paused.get)
+        val again = Halting.resume()
+        val none = (first.held, second.held, Halting.resume())
+        first.close()
+        second.close()
+        (one, any, all, rest, again, none)
+
+      . assert(_ == ((true, false, true), true, (true, true), (true, false, false), true, (false, false, false)))
 
       test(m"a build which is boosted comes before every other, the last boosted first"):
         val first = Halting.open(t"hamlet", t"/elsinore")

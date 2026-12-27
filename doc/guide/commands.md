@@ -182,11 +182,26 @@ fury engine resume
 fury: builds are resumed
 ```
 
+One build is paused by its [name](#which-build-comes-first), and the others go on. The
+command waits for that build's steps alone:
+
+```sh
+fury engine pause otter
+```
+
+```
+fury: otter, the build of plays/lear, is paused, and nothing is being compiled for it
+```
+
+`fury engine resume otter` resumes that build, and `fury engine resume` with no name every
+build, however it was paused. Where every build was paused and one is resumed, the others
+stay paused, each for itself, and a build which starts afterwards is not.
+
 A pause lasts until it is resumed, or the daemon stops: a daemon which starts is not paused.
 
 ### Which build comes first
 
-Every build is called an animal for as long as it runs, which it says as it starts, and the
+Every build is called an animal for as long as it runs, as a session of Flame is, which it says as it starts, and the
 page `fury serve` serves has it before each build in its list:
 
 ```
