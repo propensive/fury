@@ -152,11 +152,23 @@ object Rust:
     val sysroot: jnf.Path = jnf.Path.of(compiler.s).nn.getParent.nn.getParent.nn
     jnf.Files.isDirectory(sysroot.resolve(s"lib/rustlib/${triple.s}/lib"))
 
-  private def run(command: List[Text], directory: Optional[Text]): (Int, Text) =
+  // `stop` kills the program, and whatever it started.
+  private def run
+    ( command: List[Text], directory: Optional[Text], stop: Optional[Halting.Stop] = Unset )
+  :   (Int, Text) =
+
     try
       val builder = ProcessBuilder(command.map(_.s).to[java.util.List]).redirectErrorStream(true).nn
       directory.let { directory => builder.directory(java.io.File(directory.s)) }
       val process = builder.start().nn
+
+      stop.let: stop =>
+        val kill: Runnable = () =>
+          process.descendants.nn.forEach { child => if child != null then child.destroyForcibly() }
+          process.destroyForcibly()
+
+        stop.arm(kill)
+
       val output: String = String(process.getInputStream.nn.readAllBytes, "UTF-8")
       (process.waitFor(), output.tt)
     catch case error: Exception => (-1, Optional(error.getMessage).or("it could not be run").tt)
@@ -349,16 +361,18 @@ object Rust:
 
   // What the compiler said, as one notice: an error where it failed, and a warning where it
   // did not and still had something to say.
-  def compile(job: Job): Dotty.Run =
+  def compile(job: Job, stop: Halting.Stop = Halting.Stop()): Dotty.Run =
     val began: Long = java.lang.System.currentTimeMillis
-    val (status, output) = run(command(job), job.base)
+    val (status, output) = run(command(job), job.base, stop)
     val millis: Long = java.lang.System.currentTimeMillis - began
     val said: Text = output.s.trim.nn.tt
 
     def notice(importance: Compiler.Importance): List[Compiler.Notice] =
       if said == t"" then Nil else List(Compiler.Notice(importance, job.root, said, Unset))
 
-    if status == 0 then Dotty.Run(Compiler.Result.Success, notice(Compiler.Importance.Warning), millis)
+    // A compiler which was killed has not said what was wrong with the crate.
+    if stop.stopped then Dotty.Run(Compiler.Result.Failure, Nil, millis, true)
+    else if status == 0 then Dotty.Run(Compiler.Result.Success, notice(Compiler.Importance.Warning), millis)
     else
       val reason: Text = if said == t"" then t"rustc ended with status $status" else said
       Dotty.Run

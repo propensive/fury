@@ -277,6 +277,10 @@ final class Watching():
     case _ =>
       ()
 
+  // Whether a build is paused: it, or every build of the daemon.
+  private def paused(watch: Builds.Watch): Boolean =
+    watch.running && (Scheduling.paused.get || Halting.named(watch.name).lay(false)(_.paused.get))
+
   private def standing(watch: Builds.Watch): Inline = watch.outcome match
     case Builds.built     => Inline.glyph(Tone.Success, pyrocosm.Glyph.Check)
     case Builds.failed    => Inline.glyph(Tone.Failure, pyrocosm.Glyph.Cross)
@@ -284,12 +288,16 @@ final class Watching():
     case _                => Inline.glyph(Tone.Accent, pyrocosm.Glyph.Running)
 
   private def item(watch: Builds.Watch): Block.Item =
+    // A build is known by the animal its invocation is called, which comes first.
+    val title: Text = if watch.name == t"" then watch.label else t"${watch.name} · ${watch.label}"
+
     val name: Inline =
-      if selected == watch.id then Inline.Toned(Tone.Accent, List(Inline.Strong(Inline.text(watch.label))))
-      else Inline.Textual(watch.label)
+      if selected == watch.id then Inline.Toned(Tone.Accent, List(Inline.Strong(Inline.text(title))))
+      else Inline.Textual(title)
 
     val steps: Text = if watch.count == 1 then t"1 step" else t"${watch.count} steps"
-    val state: Text = if watch.running then t"${watch.ended} of $steps" else t"$steps in ${seconds(watch.elapsed)}"
+    val held: Text = if paused(watch) then t", paused" else t""
+    val state: Text = if watch.running then t"${watch.ended} of $steps$held" else t"$steps in ${seconds(watch.elapsed)}"
     val note: List[Inline] = Inline.text(t"${when(watch.started)} · $state")
     Block.Item(List(Block.Paragraph(List(standing(watch), Inline.Textual(t" "), name))), action(watch.id), note = note)
 
@@ -300,7 +308,7 @@ final class Watching():
         Inline.text(watch.label),
         pyrocosm.Status.Fraction(watch.fraction),
         Inline.Destination.Internal(action(watch.id)),
-        Inline.text(t"${watch.ended} of ${watch.count} steps") )
+        Inline.text(t"${watch.ended} of ${watch.count} steps${if paused(watch) then t", paused" else t""}") )
 
   private def named(heading: Text, tone: Tone, steps: List[Text]): List[Block] =
     if steps.nil then Nil else
@@ -323,7 +331,9 @@ final class Watching():
       case Builds.built     => Inline.Toned(Tone.Success, Inline.text(t"built"))
       case Builds.failed    => Inline.Toned(Tone.Failure, Inline.text(t"failed"))
       case Builds.abandoned => Inline.Toned(Tone.Warning, Inline.text(t"abandoned"))
-      case _                => Inline.Toned(Tone.Accent, Inline.text(t"building"))
+      case _                =>
+        if paused(watch) then Inline.Toned(Tone.Warning, Inline.text(t"paused"))
+        else Inline.Toned(Tone.Accent, Inline.text(t"building"))
 
     val time: Text = if watch.running then t"" else t", in ${seconds(watch.elapsed)}"
     val summary: List[Inline] = List(outcome, Inline.Textual(t"  ${watch.ended} of ${watch.count} steps$time"))

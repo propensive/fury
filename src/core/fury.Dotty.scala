@@ -94,7 +94,13 @@ object Dotty:
 
   def version: Text = Scalac.version
 
-  case class Run(result: Compiler.Result, notices: List[Compiler.Notice], millis: Long)
+  // How a compiler's run ended. One which was `cancelled` was stopped (`Halting.Stop`), and
+  // its result says nothing: it may have made part of what it was asked for, or all of it.
+  case class Run
+    ( result:    Compiler.Result,
+      notices:   List[Compiler.Notice],
+      millis:    Long,
+      cancelled: Boolean = false )
 
   // The stack of the thread a compiler runs on, where a build file does not say (`set stack`).
   val stack: Memory = 64.mib
@@ -153,30 +159,44 @@ object Dotty:
       classes:   Text,
       stack:     Memory,
       javaStack: Memory )
-    ( progress: Compiler.Progress -> Unit )
+    ( progress: Compiler.Progress -> Unit, stop: Halting.Stop = Halting.Stop() )
     ( using Monitor )
   :   Run =
 
-    def scala(): Run = compile(options, classpath, shown, directory, stack)(progress)
-    def java(): Run = javac(classes :: classpath, javas, directory, javaStack)
+    def scala(): Run = compile(options, classpath, shown, directory, stack)(progress, stop)
+
+    // The Java compiler is not one which can be stopped: it is not started where the step
+    // has been, and where it has started it ends in its own time.
+    def java(): Run =
+      if stop.stopped then Run(Compiler.Result.Failure, Nil, 0L, true) else
+        val run: Run = javac(classes :: classpath, javas, directory, javaStack)
+        run.copy(cancelled = stop.stopped)
 
     if javas.nil then scala() else if !mixed then java() else
       val first: Run = scala()
 
-      if first.result != Compiler.Result.Success then first else
+      if first.result != Compiler.Result.Success || first.cancelled then first else
         val second: Run = java()
-        Run(second.result, first.notices + second.notices, first.millis + second.millis)
+
+        Run
+          ( second.result, first.notices + second.notices, first.millis + second.millis,
+            second.cancelled )
 
   // One run of the compiler: `sources`, each the text of the file it is named for, compiled
   // against `classpath` into `directory`, with `progress` told how far it has got whenever
   // that changes. It returns when the run has ended.
+  //
+  // `stop` stops it: the compiler asks, each time it has got further and often between, whether
+  // it is still wanted, and is told that it is not (`Compiler.Process.abort`). It then ends
+  // where it is, which is promptly; and since it may have written some classes of the step
+  // and not others, a run which was stopped is `cancelled` whatever it says its result was.
   def compile
     ( options:   List[Text],
       classpath: List[Text],
       sources:   Map[Text, Text],
       directory: Path on Linux,
       stack:     Memory )
-    ( progress: Compiler.Progress -> Unit )
+    ( progress: Compiler.Progress -> Unit, stop: Halting.Stop = Halting.Stop() )
     ( using Monitor )
   :   Run =
 
@@ -206,9 +226,11 @@ object Dotty:
     // which the build file gives the tool, or `Dotty.stack`.
     given Threading = threads.stackThreads(stack)
 
-    safely:
+    if stop.stopped then Run(Compiler.Result.Failure, Nil, 0L, true) else safely:
       supervise:
         val process = scalac(LocalClasspath(classpath.map(entry(_))*))(sources, directory)
+        val abort: Runnable = scala.caps.unsafe.unsafeAssumePure { () => process.abort() }
+        stop.arm(abort)
 
         // Each change in how far the compiler has got is passed on as it comes. The feed ends
         // when the run does.
@@ -221,6 +243,6 @@ object Dotty:
 
         val result = process.complete()
         safely(watcher.await())
-        Run(result, process.notices.map(located(_)), elapsed)
+        Run(result, process.notices.map(located(_)), elapsed, stop.stopped)
 
-    . or(refused)
+    . or(refused.copy(cancelled = stop.stopped))

@@ -64,7 +64,8 @@ object Builds:
       val root:    Text,
       val started: Long,
       val steps:   Dag[Text],
-      val weights: Map[Text, Double] ):
+      val weights: Map[Text, Double],
+      val name:    Text = t"" ):
 
     private val standings: juc.ConcurrentHashMap[Text, Standing] = juc.ConcurrentHashMap()
     private val fractions: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
@@ -133,12 +134,14 @@ object Builds:
 
   // A build which is starting, of the build file in `root`: its steps, each named by its
   // reference and pointing at those it needs, and the weight of each, which is how much of the
-  // chart is its.
-  def open(label: Text, root: Text, steps: Dag[Text], weights: Map[Text, Double]): Watch =
+  // chart is its. `name` is what its invocation is called, where it has a name.
+  def open(label: Text, root: Text, steps: Dag[Text], weights: Map[Text, Double], name: Text = t"")
+  :   Watch =
+
     val number: Long = serial.incrementAndGet()
 
     val watch =
-      new Watch(t"$number", label, root, java.lang.System.currentTimeMillis, steps, weights)
+      new Watch(t"$number", label, root, java.lang.System.currentTimeMillis, steps, weights, name)
 
     watches.addFirst(watch)
     while watches.size > kept do watches.pollLast()

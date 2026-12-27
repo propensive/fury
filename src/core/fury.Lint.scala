@@ -42,7 +42,7 @@ import soundness.*
 //    which a built-in tool does not have. None of these can be classified, so none can be
 //    hashed (builds.md §3.1).
 //  - What names something the file does not declare: a toolchain a project or a module
-//    uses or another extends, the module a command builds or runs, the artifact or the option it selects, the
+//    uses or another extends, the module a command builds or runs or an editor is shown, the artifact or the option it selects, the
 //    argument a `run` line refers to, the module a module assembles or a constituent is built
 //    from, and the tool a `generate` line names.
 //  - What is declared twice where it may be once, and an `unset` with nothing to take away.
@@ -64,7 +64,7 @@ import soundness.*
 // a Fury cannot yet build is for the command which builds to refuse.
 //
 // Each finding has a bolt code: one error for each kind of construct the lint looks at, from
-// ↯/f.35.1 to ↯/f.35.9, and one variant for each thing it finds in that construct. A code is
+// ↯/f.35.1 to ↯/f.35.10, and one variant for each thing it finds in that construct. A code is
 // never reused, so the codes of the findings which are no longer made stay retired: ↯/f.35.2,
 // ↯/f.35.3, ↯/f.35.4.1 to ↯/f.35.4.5, ↯/f.35.5, ↯/f.35.6.2, ↯/f.35.6.3, ↯/f.35.6.5,
 // ↯/f.35.6.7, ↯/f.35.7 and ↯/f.35.8.2 to ↯/f.35.8.12.
@@ -120,8 +120,11 @@ object Lint:
     val projects = build.project.indexed.bind: (project, index) =>
       this.project(scope, project, Place() / (t"project", index))
 
+    val editors = build.editor.lay(List[Finding]())(editor(scope, _, Place() / t"editor"))
+
     registries +
         commands +
+        editors +
         duplicates(build.toolchain.map(_.name), Place(), t"toolchain", code(5, 1), t"") +
         declared +
         duplicates(build.project.map(_.id), Place(), t"project", code(7, 1), t"") +
@@ -264,6 +267,58 @@ object Lint:
         refuse(code(4, 12), place, message)
 
     shadowed + builds + runs + extracts
+
+  // What an editor is shown (↯/f.35.10): each module it names is one of the build, and is
+  // named once; each universe it prefers is one the registry has, and is preferred once; and
+  // each case it chooses is of an option which a module it is shown has, is a case which that
+  // option has in one of them, and is the one case chosen of that option.
+  private def editor(scope: Scope, editor: Model.Editor, place: Place): List[Finding] =
+    val at = t"editor"
+
+    val absent = editor.module.indexed.bind: (reference, index) =>
+      if local(scope, reference, Unset).present then Nil else List:
+        val message = t"$at: module $reference: there is no such module in this build"
+        refuse(code(10, 1), place / (t"module", index), message)
+
+    val shown: List[Model.Module] =
+      if editor.module.nil then scope.modules.values.to[List]
+      else editor.module.bind { reference => local(scope, reference, Unset).lay(List[Model.Module]())(List(_)) }
+
+    val universes = editor.preferred.bind: name =>
+      if Universes.known(name) then Nil else List:
+        val message = t"$at: universe $name: the registry has no such universe"
+        refuse(code(10, 3), place / t"universe", message)
+
+    val repeated = editor.preferred.indexed.group(_(0)).values.bind:
+      case _ :: again =>
+        again.map: (name, _) =>
+          refuse(code(10, 4), place / t"universe", t"$at: universe $name is preferred twice")
+
+      case _ =>
+        Nil
+
+    val selections = editor.set.indexed.bind: (selection, index) =>
+      val here = t"$at: set ${selection.option} ${selection.`case`}"
+      val line = place / (t"set", index)
+
+      val axes: List[Model.Axis] = shown.bind: module =>
+        (module.option + module.universe.bind(_.option)).filter(_.name == selection.option)
+
+      if axes.nil then
+        List(refuse(code(10, 5), line, t"$here: no module the editor is shown has an option ${selection.option}"))
+      else if axes.exists(_.`case`.exists(_.name == selection.`case`)) then Nil
+      else List(refuse(code(10, 6), line, t"$here: option ${selection.option} has no case ${selection.`case`}"))
+
+    val chosen = editor.set.map(_.option).indexed.group(_(0)).values.bind:
+      case _ :: again =>
+        again.map: (name, index) =>
+          refuse(code(10, 7), place / (t"set", index), t"$at: a case of option $name is chosen twice")
+
+      case _ =>
+        Nil
+
+    absent + duplicates(editor.module, place, t"module", code(10, 2), t"$at: ") + universes +
+      repeated + selections + chosen
 
   // The toolchains among `names` which the file does not declare, at the line which names them.
   private def undeclared

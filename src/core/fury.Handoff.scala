@@ -102,6 +102,7 @@ object Handoff:
 //   worker → asker   unmade     the worker did not try, or could not: the asker compiles it
 //   asker → worker   cancel     the asker no longer wants it
 //   either           beat       the link is alive
+//   either           load       how busy the machine is, and how busy it would be
 //
 // An asker which hears nothing for a while compiles the step itself, as it does when it is
 // told `unmade`, or the link is lost; and it says nothing of where a step was compiled.
@@ -145,3 +146,6 @@ enum Handoff:
   case Unmade(id: Text, reason: Text)
   case Cancel(id: Text)
   case Beat
+
+  // How many steps the machine is compiling, and how many it would compile at once.
+  case Load(active: Int, room: Int)

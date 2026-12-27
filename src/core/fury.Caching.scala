@@ -484,14 +484,31 @@ object Caching:
       true
     catch case _: Exception => false
 
-  // Where a build's own tree says a step's output is: a link to the entry.
+  // Where a build's own tree says a step's output is: a link to the entry. Another build of
+  // the same tree may be compiling against the link as it is put, so one which says the same
+  // already is left as it is, which is the usual case; and one which says something else is
+  // replaced by a new link, made beside it and moved onto it, so that the link is never
+  // absent. (On macOS a path through a link may still not resolve for an instant as the
+  // link is replaced, though the link is there throughout.)
+  private val points: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong(0L)
+
   def point(link: Text, target: Text): Unit =
     try
       val found: jnf.Path = native(link)
+      val aim: jnf.Path = native(target)
 
-      if jnf.Files.isSymbolicLink(found) then jnf.Files.delete(found)
-      else if jnf.Files.exists(found) then discard(link)
+      if jnf.Files.isSymbolicLink(found) && jnf.Files.readSymbolicLink(found) == aim then ()
+      else
+        if !jnf.Files.isSymbolicLink(found) && jnf.Files.exists(found) then discard(link)
+        jnf.Files.createDirectories(found.getParent.nn)
 
-      jnf.Files.createDirectories(found.getParent.nn)
-      jnf.Files.createSymbolicLink(found, native(target))
+        val beside: jnf.Path =
+          found.resolveSibling(s".${found.getFileName}.${ProcessHandle.current.nn.pid}.${points.incrementAndGet()}").nn
+
+        jnf.Files.createSymbolicLink(beside, aim)
+
+        try jnf.Files.move(beside, found, jnf.StandardCopyOption.ATOMIC_MOVE, jnf.StandardCopyOption.REPLACE_EXISTING)
+        catch case error: Exception =>
+          jnf.Files.deleteIfExists(beside)
+          throw error
     catch case _: Exception => ()

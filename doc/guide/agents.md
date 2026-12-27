@@ -68,6 +68,10 @@ There is one resource, `fury://docs`, which is this page.
 `launch` does not wait for the build. It answers at once with a launch, whose `id` names it;
 `launched` is then asked, as often as is wanted, until its `running` is false.
 
+A build an agent starts is a build like any other to those beside it: it is called an animal,
+`fury engine` lists it, and it may be [paused](commands.md#pausing-builds) or put
+[before the others](commands.md#which-build-comes-first) by that name.
+
 ```json
 { "workspace": "/home/will/plays", "targets": ["plays/hamlet"] }
 ```

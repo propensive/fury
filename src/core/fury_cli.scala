@@ -62,6 +62,13 @@ val Fury: Tool =
 object ui:
   val Check = Subcommand("check", "parse and validate the build file")
   val Build = Subcommand("build", "build a module, and each module it needs")
+  val Cancel = Subcommand("cancel", "stop every build which is under way")
+  val Schedule = Subcommand("schedule", "say how builds decide when to compile each step, or change it")
+  val Telemetry = Subcommand("telemetry", "say where builds record what they measure of themselves")
+  val Engine = Subcommand("engine", "say whether builds are paused, or pause or resume them")
+  val Pause = Subcommand("pause", "start no more steps, in any build, until resumed")
+  val Resume = Subcommand("resume", "let builds start steps again")
+  val Boost = Subcommand("boost", "put a build, by its name, before every other")
   val Edit = Subcommand("edit", "rewrite the build file, keeping what it says")
   val Reduce = Subcommand("reduce", "delete each dependency a module has anyway")
   val Hash = Subcommand("hash", "fetch each file named by its address, and write its hash")
@@ -90,7 +97,24 @@ object Client uses parasite.threads, surveillance.Watcher:
 // The dispatch is a method rather than the body of the `cli` block: that block runs on a
 // connection's task and may retain only what is durable, a rule the inline body's closures fail
 // under, where a method's are typed on their own.
-private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, Configurator)
+//
+// It is given the `Watcher` which a build that is kept up listens to its directories with:
+// a top-level definition can carry no `uses` clause, so `Client`, which has one, gives it.
+// What stops the builds of this invocation (`Halting`), which Ctrl+C does: the signal, where
+// the terminal sends one. `fury cancel` may stop it too, between its being opened and closed,
+// which is while the command runs: a command line which is only being completed opens nothing.
+private def halting(label: Text, directory: Text)(using Cli): Halting.Halt =
+  val halt: Halting.Halt = Halting.Halt(label, directory)
+
+  trap:
+    case profanity.Signal(Interrupt.Int, _, _, _) =>
+      halt.stop()
+      Signal.Response.Accept
+
+  halt
+
+private def dispatch()
+  ( using Cli, Resident, Monitor, Environment, Interpreter, Configurator, Watcher )
 :   Execution =
 
   val width: Int = Fury.columns
@@ -112,10 +136,145 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
 
       Building.suggest(rest, directory)
 
+      // A build in the background is not this invocation's to stop: only `fury cancel` does.
+      if asked.background then
+        ambient:
+          Building.background
+            ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
+              asked.artifacts, asked.fresh )
+      else
+        val halt: Halting.Halt = halting(Building.label(targets), directory)
+
+        ambient:
+          try
+            halt.open()
+
+            Building.run
+              ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
+                asked.artifacts, asked.fresh, halt )
+
+          finally halt.close()
+
+    case ui.Cancel() :: _ =>
       ambient:
-        Building.run
-          ( summon[WorkingDirectory].directory(), targets, asked.universe, width, asked.artifacts,
-            asked.fresh )
+        val stopped: List[Halting.Halt] = Halting.cancel()
+
+        if stopped.nil then Out.println(t"fury: no build is under way") else stopped.each: halt =>
+          val where: Text = if halt.background then t", which was in the background" else t""
+          Out.println(t"fury: cancelled ${halt.label}$where")
+
+        Exit.Ok
+
+    // The policy the daemon's builds are scheduled by, which a build takes as it starts.
+    case ui.Schedule() :: rest if Scheduling.asked(rest.map { (argument: Argument) => argument() }) =>
+      val words: List[Text] = rest.map { (argument: Argument) => argument() }.filter(_ != t"")
+
+      ambient:
+        Scheduling.parse(words).let(Scheduling.choose(_))
+        val now: Text = if words.nil then t"" else t" now"
+        Out.println(t"fury: builds are$now scheduled as `${Scheduling.policy.name}`")
+        Exit.Ok
+
+    case ui.Schedule() :: _ =>
+      ambient:
+        Out.println(t"Usage: fury schedule [fixed <count>|unbounded] [planned|critical|largest]")
+        Tool.UsageError
+
+    // Every build of the daemon starts nothing new while it is paused, which leaves the
+    // machine quiet for as long as something else needs it so.
+    case ui.Engine() :: ui.Pause() :: name :: _ if name() != t"" =>
+      ambient:
+        Halting.pause(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
+          // What the build is compiling goes on to its end, and the command waits for it.
+          if Construction.settle(halt.name)
+          then Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, and nothing is being compiled for it")
+          else Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, though ${halt.compiling.get} of its steps are still being compiled")
+
+        Exit.Ok
+
+    case ui.Engine() :: ui.Pause() :: _ =>
+      ambient:
+        val already: Boolean = Scheduling.paused.getAndSet(true)
+
+        // What is being compiled goes on to its end, and the command waits for it, so that
+        // whatever follows it has the machine to itself.
+        val quiet: Boolean = Construction.settle()
+        val paused: Text = if already then t"were paused already" else t"are paused"
+
+        if quiet then Out.println(t"fury: builds $paused, and nothing is being compiled")
+        else Out.println(t"fury: builds $paused, though ${Scheduling.active.get} of their steps are still being compiled")
+
+        Exit.Ok
+
+    case ui.Engine() :: ui.Resume() :: name :: _ if name() != t"" =>
+      ambient:
+        Halting.resume(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
+          Out.println(t"fury: ${halt.name}, ${halt.label}, is resumed")
+
+        Exit.Ok
+
+    case ui.Engine() :: ui.Resume() :: _ =>
+      ambient:
+        Out.println(t"fury: builds ${if Halting.resume() then t"are resumed" else t"were not paused"}")
+        Exit.Ok
+
+    case ui.Engine() :: ui.Boost() :: name :: _ =>
+      ambient:
+        Halting.boost(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
+          Out.println(t"fury: ${halt.name}, ${halt.label}, now comes before every other build")
+
+        Exit.Ok
+
+    case ui.Engine() :: Nil =>
+      ambient:
+        val active: Int = Scheduling.active.get
+        val steps: Text = if active == 1 then t"1 step is" else t"$active steps are"
+        val state: Text = if Scheduling.paused.get then t"paused" else t"not paused"
+        Out.println(t"fury: builds are $state; $steps being compiled")
+
+        // The builds under way, in the order they come in: the first has the machine first.
+        Halting.ranked.each: halt =>
+          val boosted: Text = if halt.boosted then t", boosted" else t""
+          val paused: Text = if halt.paused.get then t", paused" else t""
+          val waiting: Text = if halt.wanting.get > 0 then t", ${halt.wanting.get} waiting" else t""
+          Out.println(t"  ${halt.name}: ${halt.label}; ${halt.compiling.get} compiling$waiting$boosted$paused")
+
+        Exit.Ok
+
+    case ui.Engine() :: _ =>
+      ambient:
+        Out.println(t"Usage: fury engine [pause [<build>]|resume [<build>]|boost <build>]")
+        Tool.UsageError
+
+    case ui.Telemetry() :: _ =>
+      ambient:
+        Out.println(t"fury: builds on this machine record themselves in ${Telemetry.file.toString.tt}")
+        Exit.Ok
+
+    case Editing.ui.Editor() :: rest =>
+      val words: List[Text] = rest.map { (argument: Argument) => argument() }
+      val halt: Halting.Halt = halting(Editing.label, summon[Cli].workingDirectory.directory())
+
+      // A build which is kept up waits on the command line for Ctrl+C, so it holds the `Cli`
+      // which `ambient` is given too, and separation checking refuses that. It is vouched
+      // pure, since the two do not contend for it: `ambient` does no more than call it.
+      val work: (Stdio, Console, Environment, Text) -> Building.Outcome =
+        scala.caps.unsafe.unsafeAssumePure:
+          (stdio: Stdio, console: Console, environment: Environment, directory: Text) =>
+            given Stdio = stdio
+            given Console = console
+            given Environment = environment
+            Editing.run(directory, width, !words.has(Editing.once), halt)
+
+      ambient:
+        try
+          halt.open()
+
+          work
+            ( summon[Stdio], summon[Console], summon[Environment],
+              summon[WorkingDirectory].directory() )
+
+        finally halt.close()
 
     case ui.Cache() :: ui.Clear() :: _ =>
       ambient:
@@ -171,12 +330,29 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
         case command: Model.Command =>
           Commanding.suggest(command, rest)
           val words: List[Text] = rest.map { (argument: Argument) => argument() }
+          val halt: Halting.Halt = halting(t"command ${command.name}", directory)
+
+          // As `fury editor` is, since a command may be kept up too.
+          val work: (Stdio, Console, Environment, Text) -> Commanding.Outcome =
+            scala.caps.unsafe.unsafeAssumePure:
+              (stdio: Stdio, console: Console, environment: Environment, directory: Text) =>
+                given Stdio = stdio
+                given Console = console
+                given Environment = environment
+                Commanding.run(directory, command, words, width, halt)
 
           ambient:
-            Commanding.run(summon[WorkingDirectory].directory(), command, words, width)
+            try
+              halt.open()
+
+              work
+                ( summon[Stdio], summon[Console], summon[Environment],
+                  summon[WorkingDirectory].directory() )
+
+            finally halt.close()
 
         case _ =>
-          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Edit) + subcommands))
+          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, ui.Schedule, ui.Engine, Editing.ui.Editor, ui.Edit) + subcommands))
 
     case _ =>
       val directory: Text = summon[Cli].workingDirectory.directory()
@@ -184,4 +360,4 @@ private def dispatch()(using Cli, Resident, Monitor, Environment, Interpreter, C
       val subcommands: List[Subcommand] =
         Commanding.declared(directory).map(Commanding.subcommand(_))
 
-      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Edit) + subcommands))
+      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, ui.Schedule, ui.Engine, Editing.ui.Editor, ui.Edit) + subcommands))

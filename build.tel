@@ -1,4 +1,4 @@
-tel 1.0 Њðñӝẃ5ìF3WγӯBẌқ4fſçÇῚÆþÆḀᾱῺκanῘdε
+tel 1.0 CεęƠẇDžƤĆĆKƧðIƒύuƟḍ6ΊЌñψίДЫΫĥnVᾸϕ
 
 # Checked in to the repository; per-user settings live in local.tel beside this file
 # (gitignored): transport overrides for repositories, default option selections, the
@@ -26,6 +26,20 @@ command test   # run the tests
 command jar
   build example/core
   extract example/core jar dist/core.jar
+
+# What an editor is shown of the build. A source file may be compiled in more than one
+# way — for each universe its module is built for, and with each case of each option its
+# module has — and whoever reads it in an editor is shown one of them, whatever else is being
+# built at the time. This block says which: it is a selection, as a command's is, and changes
+# nothing of what the build makes. `fury editor` builds it from the files on disk, and again
+# whenever one of them changes.
+#
+# With no `module` line an editor is shown every module. A module is compiled for the first
+# universe of the `universe` line which it is built for, and a `set` line chooses a case of an
+# option for every module which has that option.
+editor
+  universe jvm sjsir
+  set optimization debug
 
 # A toolchain is a set of tools that are available for use when building a module.
 # Tools like `scalac` and `javac` are built in to the build tool, along with other

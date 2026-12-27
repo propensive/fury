@@ -48,6 +48,10 @@ object NoPlan extends Status(4, t"the build has no plan")
 // when it is the one universe it names. A module which names no universe is built for
 // whichever that is, and one which names any only for those it names.
 //
+// `--force`, or `-f`, compiles every step whether or not its like was compiled before, and
+// `--background` starts the build and does not wait for it: it is carried out by the daemon
+// with nothing shown, and `fury cancel` stops it (`Halting`).
+//
 // Every universe is built. The artifacts of a module which are made from the universe the
 // build is for are made once the module is built: all of them, or those `--artifact` names by
 // their paths.
@@ -56,7 +60,8 @@ object NoPlan extends Status(4, t"the build has no plan")
 // the working directory are what tab-completion offers for it.
 object Building:
   type Outcome =
-    Exit | NoBuildFile.type | CheckFailed.type | NoPlan.type | BuildFailed.type | Unfinished.type
+    Exit | NoBuildFile.type | CheckFailed.type | NoPlan.type | BuildFailed.type | Unfinished.type |
+      BuildCancelled.type
 
   // The modules of the build file, as suggestions for the argument which names one: each with
   // its description, or its project's name.
@@ -76,10 +81,13 @@ object Building:
   // with the words which are left.
   case class Asked
     ( operands: List[Text], universe: Optional[Text], artifacts: List[Text],
-      fresh: Boolean = false )
+      fresh: Boolean = false, background: Boolean = false )
 
   // Nothing which was made before is used, and what is made stands in its place.
-  val uncached: Text = t"--no-cache"
+  val forced: List[Text] = List(t"--force", t"-f")
+
+  // The build is started, and is not waited for.
+  val backgrounded: Text = t"--background"
 
   def asked(words: List[Text]): Asked =
     val universal: Text = t"--universe"
@@ -88,6 +96,7 @@ object Building:
     var awaited: Optional[Text] = Unset
     var operands: List[Text] = Nil
     var fresh: Boolean = false
+    var background: Boolean = false
 
     val artifacts: List[Text] = List.build: artifacts =>
       def take(flag: Text, value: Text): Unit =
@@ -98,13 +107,57 @@ object Building:
           if awaited.present then
             awaited.let(take(_, word))
             awaited = Unset
-          else if word == uncached then fresh = true
+          else if forced.has(word) then fresh = true
+          else if word == backgrounded then background = true
           else if word == universal || word == artifact then awaited = word
           else if word.starts(t"$universal=") then take(universal, word.skip(universal.length + 1))
           else if word.starts(t"$artifact=") then take(artifact, word.skip(artifact.length + 1))
           else operands.add(word)
 
-    Asked(operands, universe, artifacts, fresh)
+    Asked(operands, universe, artifacts, fresh, background)
+
+  // What a build of some modules is called, where it is spoken of.
+  def label(targets: List[Text]): Text =
+    if targets.nil then t"a build" else t"the build of ${targets.join(t", ")}"
+
+  // The build is started, and is not waited for (`--background`): the daemon carries it out
+  // on a thread of its own, with nowhere to say anything, and it is over when it is over.
+  // What it compiles is kept as any build's is, so the same build run again, in a terminal,
+  // is told what this one made, and waits for whatever it is still compiling. A build file
+  // which cannot be found or read is said to be so, since nothing would be started.
+  def background
+    ( directory: Text,
+      targets:   List[Text],
+      asked:     Optional[Text],
+      width:     Int,
+      artifacts: List[Text],
+      fresh:     Boolean )
+    ( using Stdio, Environment, Monitor, Resident )
+  :   Outcome =
+
+    Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
+      reading.build.lay[Outcome](Check.failed(reading, width)): build =>
+        val halt: Halting.Halt = Halting.open(label(targets), directory, background = true)
+        val environment: Environment = summon[Environment]
+
+        // The build holds the daemon's monitor, which outlives whatever asked for it, and is
+        // vouched pure so that a thread can be given it. It has no terminal: nothing it
+        // prints is shown, and it has no board.
+        val work: Runnable = scala.caps.unsafe.unsafeAssumePure: () =>
+          try
+            given Stdio = stdios.muteStdio
+            given Console = Console(stdios.muteStdio)
+            given Environment = environment
+            run(directory, targets, asked, width, artifacts, fresh, halt, quiet = true)
+            ()
+
+          catch case _: Throwable => ()
+          finally halt.close()
+
+        val thread: Thread = Thread(work, "fury-background")
+        thread.setDaemon(true)
+        thread.start()
+        Exit.Ok
 
   // The universes which are built, and not only planned.
   val built: Set[Text] = Set(Plan.jvm, Scalajs.universe, Scalanative.universe, Rust.universe)
@@ -132,7 +185,7 @@ object Building:
   // artifacts chosen of each module, the universe which was asked for, and the ledger.
   private type Constructing =
     (Model.Build, Plan.Planned, Text, Map[Text, List[Text]], Text, Construction.Ledger) =>
-      Exit | BuildFailed.type
+      Exit | BuildFailed.type | BuildCancelled.type
 
   // The directory of the build file at or above `directory`, as the one place it is, however
   // it was come to: by this two askings are known to be of the same build file.
@@ -148,16 +201,20 @@ object Building:
       asked:     Optional[Text],
       width:     Int,
       artifacts: List[Text] = Nil,
-      fresh:     Boolean    = false )
+      fresh:     Boolean    = false,
+      halt:      Halting.Halt = Halting.Halt(),
+      quiet:     Boolean    = false )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
     val asking: Builds.Asking = Builds.ask(root(directory), targets, asked, artifacts, fresh)
 
     answered(asking):
-      conduct(directory, targets, asked, width, artifacts, fresh):
+      conduct(directory, targets, asked, width, artifacts, fresh, halt):
         (build, plan, root, chosen, universe, ledger) =>
-          Construction.run(build, plan, root, width, chosen, universe, fresh, ledger, asking)
+          Construction.run
+            ( build, plan, root, width, chosen, universe, fresh, ledger, halt = halt, quiet = quiet,
+              asking = asking )
 
   // The build, with nobody at a terminal to see it (`Construction.unattended`), for an
   // `asking` which whoever asked has made already, to follow it by.
@@ -170,10 +227,17 @@ object Building:
 
     val fresh: Boolean = asking.fresh
 
-    answered(asking):
-      conduct(directory, asking.targets, asking.universe, width, asking.artifacts, fresh):
-        (build, plan, root, chosen, universe, ledger) =>
-          Construction.unattended(build, plan, root, width, chosen, universe, fresh, ledger, asking)
+    // It is a build like any other to those beside it: it has a name, and its place among them.
+    val halt: Halting.Halt = Halting.open(label(asking.targets), directory, background = true)
+
+    try
+      answered(asking):
+        conduct(directory, asking.targets, asking.universe, width, asking.artifacts, fresh, halt):
+          (build, plan, root, chosen, universe, ledger) =>
+            Construction.unattended
+              ( build, plan, root, width, chosen, universe, fresh, ledger, asking, halt )
+
+    finally halt.close()
 
   // An asking is over when its build is, however that ends: abandoned, where it was told to
   // halt or a board of it was left; built; or failed, for the reason the outcome gives.
@@ -184,7 +248,7 @@ object Building:
       val abandoned: Boolean =
         asking.halt.get || asking.watches.exists(_.outcome == Builds.abandoned)
 
-      if abandoned then asking.close(Builds.abandoned, t"")
+      if abandoned || result == BuildCancelled then asking.close(Builds.abandoned, t"")
       else if result == Exit.Ok then asking.close(Builds.built, t"")
       else asking.close(Builds.failed, reason(result))
 
@@ -205,7 +269,8 @@ object Building:
       asked:     Optional[Text],
       width:     Int,
       artifacts: List[Text],
-      fresh:     Boolean )
+      fresh:     Boolean,
+      halt:      Halting.Halt )
     ( construct: Constructing )
     ( using Stdio, Environment )
   :   Outcome =
@@ -328,22 +393,25 @@ object Building:
                           val count: Int = needed.count { _ => true }
                           Out.println(t"fury: for $universe, which $count of the modules are had for as well:")
                           Out.println(t"")
-                          construct(build, plan, root, Map(), universe, ledger)
+                          if halt.stopped then BuildCancelled
+                          else construct(build, plan, root, Map(), universe, ledger)
 
+                  // A build which was cancelled builds nothing more, for any universe.
                   val outcomes: List[Outcome] = plans.map: plan =>
-                    if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
-                    if plans.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
-                    show(plan, width)
-                    Out.println(t"")
+                    if halt.stopped then BuildCancelled else
+                      if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
+                      if plans.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
+                      show(plan, width)
+                      Out.println(t"")
 
-                    // The plan is that of any universe, and the building only of some yet.
-                    if !built.has(Universes.base(plan.universe)) then
-                      val label: Text = FuryBolts(FuryBolts.core, 23).label
-                      val what: Text = t"this is the plan for ${plan.universe}"
-                      Out.println(t"fury: $label $what, which nothing builds yet")
-                      Unfinished
-                    else
-                      construct(build, plan, root, chosen, universe, ledger)
+                      // The plan is that of any universe, and the building only of some yet.
+                      if !built.has(Universes.base(plan.universe)) then
+                        val label: Text = FuryBolts(FuryBolts.core, 23).label
+                        val what: Text = t"this is the plan for ${plan.universe}"
+                        Out.println(t"fury: $label $what, which nothing builds yet")
+                        Unfinished
+                      else
+                        construct(build, plan, root, chosen, universe, ledger)
 
                   // A module's LIRA file is made when every universe it has a section for is
                   // built: of what each made, the first of them its root.

@@ -57,6 +57,7 @@ object Model:
   case class Build
     ( registry:   List[Registry]   = Nil,
       command:    List[Command]    = Nil,
+      editor:     Optional[Editor] = Unset,
       toolchain:  List[Toolchain]  = Nil,
       repository: List[Repository] = Nil,
       project:    List[Project]    = Nil,
@@ -82,6 +83,18 @@ object Model:
   case class RunStep(module: Text, argument: List[Text] = Nil, set: List[Selection] = Nil)
   case class Watch(pattern: Text)
   case class Extract(module: Text, entry: Text, path: Text)
+
+  // Universes by name, as an editor's `universe` line has them: the one preferred first.
+  case class Realms(universe: List[Text] = Nil)
+
+  // What an editor is shown of the build (`Editing`): the modules, the universes they are
+  // compiled for, in the order they are preferred, and the cases of their options.
+  case class Editor
+    ( universe: Optional[Realms] = Unset,
+      module:   List[Text]       = Nil,
+      set:      List[Selection]  = Nil ):
+
+    def preferred: List[Text] = universe.lay(List[Text]())(_.universe)
 
   // Toolchains by name, as an `extend` or a `use` line has them.
   case class Toolchains(toolchain: List[Text] = Nil)

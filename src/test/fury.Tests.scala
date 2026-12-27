@@ -670,6 +670,313 @@ project plays
 
       . assert(_ == List[(Text, Optional[Text])]((t"--only", t"*")))
 
+    suite(m"Scheduling"):
+      def task(name: Text, bytes: Long, chain: Double): Scheduling.Task =
+        Scheduling.Task(name, 1, bytes, 0, chain)
+
+      val ready: List[Scheduling.Task] =
+        List(task(t"plays/hamlet", 300L, 5.0), task(t"plays/lear", 900L, 2.0), task(t"plays/macbeth", 100L, 9.0))
+
+      test(m"a schedule is read from the words which name it, and says them again"):
+        List
+          ( List(t"fixed", t"3"), List(t"fixed", t"6", t"critical"), List(t"unbounded", t"largest"),
+            List(t"learned"), List(t"fixed", t"0"), List(t"fixed", t"three"), List(t"learned", t"critical") )
+        . map(Scheduling.parse(_).let(_.name).or(t"refused"))
+
+      . assert:
+          _ == List
+                ( t"fixed 3", t"fixed 6 critical", t"unbounded largest", t"learned", t"refused",
+                  t"refused", t"refused" )
+
+      test(m"a fixed schedule starts a step while it has room, here or on a link"):
+        val policy = Scheduling.Policy.Fixed(2, Scheduling.Order.Planned)
+        def chosen(local: Int, spare: Int): Text =
+          Scheduling.decide(policy, ready, Scheduling.State(local, spare, local)).let(_.step).or(t"none")
+
+        (chosen(0, 0), chosen(1, 0), chosen(2, 0), chosen(2, 1))
+
+      . assert(_ == (t"plays/hamlet", t"plays/hamlet", t"none", t"plays/hamlet"))
+
+      test(m"each order takes the step it is named for"):
+        def chosen(order: Scheduling.Order): Text =
+          Scheduling.decide(Scheduling.Policy.Fixed(4, order), ready, Scheduling.State(0, 0, 0))
+          . let(_.step).or(t"none")
+
+        (chosen(Scheduling.Order.Planned), chosen(Scheduling.Order.Critical), chosen(Scheduling.Order.Largest))
+
+      . assert(_ == (t"plays/hamlet", t"plays/macbeth", t"plays/lear"))
+
+      test(m"a machine nothing is known of is assumed to do less for each step it adds"):
+        val model = Scheduling.Model(8)
+        val gains: List[Boolean] = List(1, 2, 3, 4, 5, 6, 7).map: count =>
+          model.throughput(count + 1.0) > model.throughput(count.toDouble)
+
+        (gains.exists(!_), model.rate(1) <= 1.0, model.rate(8) < model.rate(2))
+
+      . assert(_ == (false, true, true))
+
+      test(m"what is learned of a step is how long it takes alone"):
+        val model = Scheduling.Model(8)
+        val before = model.known(t"jvm plays/hamlet")
+        model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0)))))
+        val rate = model.rate(1)
+        (before, model.known(t"jvm plays/hamlet"), ((model.work(t"jvm plays/hamlet", 4000L)/rate)*10).toInt)
+
+      . assert(_ == (false, true, 100))
+
+      test(m"a step which takes longer among others teaches the rate for that many"):
+        val model = Scheduling.Model(8)
+        val alone = List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 20.0))),
+                         Scheduling.Observation(t"jvm plays/lear", 4000L, List((1, 20.0))))
+        model.learn(alone)
+        val before = model.rate(4)
+
+        // Each now takes four times as long with four being compiled, far worse than assumed,
+        // while a third step, compiled alone, takes as long as it did.
+        val among = List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((4, 80.0))),
+                         Scheduling.Observation(t"jvm plays/lear", 4000L, List((1, 20.0))))
+
+        model.learn(among)
+        model.learn(among)
+        model.learn(among)
+        (model.rate(4) < before, model.rate(4) < 0.45)
+
+      . assert(_ == (true, true))
+
+      test(m"the learned schedule starts the step most waits on, and stops adding when it gains nothing"):
+        val model = Scheduling.Model(8)
+
+        // A machine which has been seen to do no more with three steps than with two.
+        model.read(t"rate\t1\t1.0\t100\nrate\t2\t0.8\t100\nrate\t3\t0.5\t100\nrate\t4\t0.3\t100\n")
+
+        def chosen(active: Int, pressure: Double = 0.0): Text =
+          Scheduling.decide(model, ready, Scheduling.State(active, 0, active, active, 0.0, pressure))
+          . let(_.step).or(t"none")
+
+        (chosen(0), chosen(1), chosen(2), chosen(3), chosen(1, 0.9), chosen(0, 0.9))
+
+      . assert(_ == (t"plays/macbeth", t"plays/macbeth", t"none", t"none", t"none", t"plays/macbeth"))
+
+      test(m"another program's load counts against the steps which may be compiled"):
+        val model = Scheduling.Model(8)
+        model.read(t"rate\t1\t1.0\t100\nrate\t2\t0.8\t100\nrate\t3\t0.5\t100\nrate\t4\t0.3\t100\n")
+
+        def chosen(outside: Double): Text =
+          Scheduling.decide(model, ready, Scheduling.State(1, 0, 1, 1, outside, 0.0)).let(_.step).or(t"none")
+
+        (chosen(0.0), chosen(3.0))
+
+      . assert(_ == (t"plays/macbeth", t"none"))
+
+      test(m"a rate which was not learned is taken from those beside it which were"):
+        val model = Scheduling.Model(8)
+        model.read(t"rate\t2\t0.8\t100\nrate\t4\t0.4\t100\n")
+        val between = model.rate(3)
+        val beyond = model.rate(6)
+        (((between*100).toInt - 60).abs <= 1, beyond < 0.4, beyond > 0.0)
+
+      . assert(_ == (true, true, true))
+
+      test(m"what other programs usually do beside a build is not counted against it"):
+        val model = Scheduling.Model(8)
+        val unknown = model.beyond(4, 3.0)
+        model.accustom(4, 2.0)
+        (unknown, model.beyond(4, 2.0), model.beyond(4, 5.0))
+
+      . assert(_ == (0.0, 0.0, 3.0))
+
+      test(m"a dip in what was learned does not hold a build below its best"):
+        val model = Scheduling.Model(8)
+        model.read(t"rate\t1\t1.0\t900\nrate\t2\t1.2\t900\nrate\t3\t0.8\t900\nrate\t4\t0.7\t900\nrate\t5\t0.7\t900\nrate\t6\t0.5\t900\nrate\t7\t0.4\t900\nrate\t8\t0.3\t900")
+        val states = List(2, 4, 5).map: active =>
+          Scheduling.roomy(model, Scheduling.State(active, 0, active, active, 0.0, 0.0))
+
+        (Scheduling.best(model), states)
+
+      . assert(_ == (5, List(true, true, false)))
+
+      def play(name: Text, needs: List[Text]): Scheduling.Pending =
+        Scheduling.Pending(name, 10.0, 10.0, needs, false)
+
+      val chain = List(play(t"hamlet", Nil), play(t"lear", List(t"hamlet")), play(t"macbeth", List(t"lear")))
+      val broad = List.range(0, 40).map { index => play(t"sonnet$index", Nil) }
+
+      test(m"a forecast of a chain is the sum of its steps, however many may be compiled"):
+        val model = Scheduling.Model(8)
+        val alone = Scheduling.forecast(model, chain, 1, 0.0)
+        val four = Scheduling.forecast(model, chain, 4, 0.0)
+        (java.lang.Math.round(alone*model.rate(1)), alone == four)
+
+      . assert(_ == (30L, true))
+
+      test(m"a forecast of a broad build is shorter with more steps at once"):
+        val model = Scheduling.Model(8)
+        val alone = Scheduling.forecast(model, broad, 1, 0.0)
+        val three = Scheduling.forecast(model, broad, 3, 0.0)
+        (java.lang.Math.round(alone*model.rate(1)), three < alone/1.5)
+
+      . assert(_ == (400L, true))
+
+      test(m"steps beside a chain are compiled no more at once than ends the build soonest"):
+        val model = Scheduling.Model(8)
+        val long = Scheduling.Pending(t"hamlet", 100.0, 100.0, Nil, false)
+        val beside = List.range(0, 4).map { index => Scheduling.Pending(t"sonnet$index", 5.0, 5.0, Nil, false) }
+        (Scheduling.aim(model, chain, 0.0), Scheduling.aim(model, long :: beside, 0.0) <= 2, Scheduling.aim(model, broad, 0.0) > 2)
+
+      . assert(_ == (1, true, true))
+
+      test(m"a build is given no more steps than it is forecast to gain by"):
+        val model = Scheduling.Model(8)
+        model.read(t"seen\t2\t900\nseen\t3\t900")
+        val narrow = Scheduling.State(1, 0, 1, 1, 0.0, 0.0, 1)
+        val wide = Scheduling.State(2, 0, 2, 2, 0.0, 0.0, 5)
+        (Scheduling.roomy(model, narrow), Scheduling.roomy(model, wide))
+
+      . assert(_ == (false, true))
+
+      test(m"a build which began after another starts nothing while that one has a step waiting"):
+        val hamlet = task(t"hamlet", 4000L, 10.0)
+        val behind = Scheduling.State(0, 0, 0, 1, 0.0, 0.0, 0, 2)
+        val alone = Scheduling.State(0, 0, 0, 1, 0.0, 0.0, 0, 0)
+        val fixed = Scheduling.Policy.Fixed(4, Scheduling.Order.Planned)
+        (Scheduling.decide(fixed, List(hamlet), behind).absent, Scheduling.decide(fixed, List(hamlet), alone).present)
+
+      . assert(_ == (true, true))
+
+      test(m"the builds before one are those which began first, and only what they have waiting"):
+        val first = Halting.open(t"hamlet", t"/elsinore")
+        val second = Halting.open(t"lear", t"/dover")
+        val third = Halting.open(t"macbeth", t"/dunsinane")
+        first.wanting.set(3)
+        second.wanting.set(2)
+        second.compiling.set(4)
+        third.compiling.set(1)
+        val before = (Halting.elder(first), Halting.elder(second), Halting.elder(third))
+        val later = (Halting.younger(first), Halting.younger(second), Halting.younger(third))
+        first.close()
+        val after = Halting.elder(third)
+        second.close()
+        third.close()
+        (before, later, after)
+
+      . assert(_ == ((0, 3, 5), (5, 1, 0), 2))
+
+      test(m"builds under way are each called a different animal, and one never opened is not called"):
+        val builds = List.range(0, 30).map { index => Halting.open(t"sonnet $index", t"/stratford") }
+        val names = builds.map(_.name)
+        val distinct = names.to[Set].size
+        val animal = names.count { name => Halting.animals.has(name) }
+        val found = Halting.named(builds.head.or(Halting.Halt()).name).let(_.label)
+        builds.each(_.close())
+        (distinct, animal, found, Halting.Halt(t"lear", t"/dover").name)
+
+      . assert(_ == (30, 30, t"sonnet 0", t""))
+
+      test(m"the animals are those of Nomenclature's lexicon, which has them as a resource"):
+        (Halting.animals.count { _ => true } > 100, Halting.animals.has(t"zebra"))
+
+      . assert(_ == (true, true))
+
+      test(m"one build is paused and resumed, or all of them, and resuming one leaves the rest"):
+        val first = Halting.open(t"hamlet", t"/elsinore")
+        val second = Halting.open(t"lear", t"/dover")
+        Halting.pause(first.name)
+        val one = (first.held, second.held, Halting.pause(t"unicorn").absent)
+        val any = Halting.resume()
+        Scheduling.paused.set(true)
+        val all = (first.held, second.held)
+        Halting.resume(second.name)
+        val rest = (first.held, second.held, Scheduling.paused.get)
+        val again = Halting.resume()
+        val none = (first.held, second.held, Halting.resume())
+        first.close()
+        second.close()
+        (one, any, all, rest, again, none)
+
+      . assert(_ == ((true, false, true), true, (true, true), (true, false, false), true, (false, false, false)))
+
+      test(m"a build which is boosted comes before every other, the last boosted first"):
+        val first = Halting.open(t"hamlet", t"/elsinore")
+        val second = Halting.open(t"lear", t"/dover")
+        val third = Halting.open(t"macbeth", t"/dunsinane")
+        first.wanting.set(1)
+        second.wanting.set(1)
+        third.wanting.set(1)
+        val before = (Halting.elder(first), Halting.elder(third))
+        Halting.boost(third.name)
+        val boosted = (Halting.elder(first), Halting.elder(third), third.boosted)
+        Halting.boost(second.name)
+        val order = Halting.ranked.map(_.label).filter { label => List(t"hamlet", t"lear", t"macbeth").has(label) }
+        val nobody = Halting.boost(t"unicorn").absent
+        first.close()
+        second.close()
+        third.close()
+        (before, boosted, order, nobody)
+
+      . assert(_ == ((0, 2), (1, 0, true), List(t"lear", t"macbeth", t"hamlet"), true))
+
+      test(m"a fixed number of steps is for every build of the daemon together"):
+        val hamlet = task(t"hamlet", 4000L, 10.0)
+        val fixed = Scheduling.Policy.Fixed(4, Scheduling.Order.Planned)
+        val others = Scheduling.State(1, 0, 1, 4, 0.0, 0.0)
+        val room = Scheduling.State(1, 0, 1, 3, 0.0, 0.0)
+        (Scheduling.decide(fixed, List(hamlet), others).absent, Scheduling.decide(fixed, List(hamlet), room).present)
+
+      . assert(_ == (true, true))
+
+      test(m"what every build under way has left is forecast together"):
+        val first = Halting.open(t"hamlet", t"/elsinore")
+        val second = Halting.open(t"lear", t"/dover")
+        first.pending.set(List(Scheduling.Pending(t"a:hamlet", 10.0, 10.0, Nil, false)))
+        second.pending.set(List(Scheduling.Pending(t"b:lear", 10.0, 10.0, Nil, false)))
+        val both = Halting.pending.count { pending => pending.step == t"a:hamlet" || pending.step == t"b:lear" }
+        second.close()
+        val one = Halting.pending.count { pending => pending.step == t"a:hamlet" || pending.step == t"b:lear" }
+        first.close()
+        (both, one)
+
+      . assert(_ == (2, 1))
+
+      test(m"a step's link is never absent while it is put elsewhere, and is left where it says the same"):
+        val directory = java.nio.file.Files.createTempDirectory("fury-point").nn
+        val one = java.nio.file.Files.createDirectory(directory.resolve("hamlet")).nn
+        val other = java.nio.file.Files.createDirectory(directory.resolve("lear")).nn
+        val link = directory.resolve("classes").nn
+        Caching.point(link.toString.tt, one.toString.tt)
+        val missing = java.util.concurrent.atomic.AtomicInteger(0)
+        val going = java.util.concurrent.atomic.AtomicBoolean(true)
+
+        val watcher: Runnable = () =>
+          while going.get do
+            if !java.nio.file.Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS) then missing.incrementAndGet()
+
+        val thread = Thread(watcher)
+        thread.start()
+
+        List.range(0, 2000).each: index =>
+          Caching.point(link.toString.tt, (if index%2 == 0 then other else one).toString.tt)
+
+        going.set(false)
+        thread.join()
+
+        // A link which says the same already is not touched.
+        val before = java.nio.file.Files.getLastModifiedTime(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        Caching.point(link.toString.tt, one.toString.tt)
+        val untouched = java.nio.file.Files.getLastModifiedTime(link, java.nio.file.LinkOption.NOFOLLOW_LINKS) == before
+        val left = if untouched then java.nio.file.Files.list(directory).nn.count else -1L
+        (missing.get, java.nio.file.Files.readSymbolicLink(link) == one, left)
+
+      . assert(_ == (0, true, 3L))
+
+      test(m"a model is read as it was written"):
+        val model = Scheduling.Model(8)
+        model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0), (2, 4.0)))))
+        val other = Scheduling.Model(8)
+        other.read(model.written)
+        (other.known(t"jvm plays/hamlet"), other.work(t"jvm plays/hamlet", 1L) == model.work(t"jvm plays/hamlet", 1L))
+
+      . assert(_ == (true, true))
+
     suite(m"The lint"):
       test(m"a small build validates and lints clean"):
         val tel = milestone.read[Tel]
@@ -1753,6 +2060,498 @@ project plays
           Rust.target(t"x86_64-pc-windows-msvc") )
 
       . assert(_ == (t"aarch64-macos", t"x86_64-windows-gnu", Unset))
+
+    suite(m"A step which is compiled once"):
+      def ran(result: Compiler.Result, millis: Long): Dotty.Run = Dotty.Run(result, Nil, millis)
+
+      test(m"the first to claim a key leads, and the next follows and is given what the first made"):
+        val key = t"underway-shared"
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            val waiting: Boolean = follow.outcome.absent
+            lead.land(ran(Compiler.Result.Success, 12L), Unset, t"/elsinore")
+
+            ( waiting, follow.by, follow.settled, follow.await().let(_.run.millis).or(0L),
+              follow.await().let(_.root).or(t"") )
+
+          case _ =>
+            (false, t"", true, 0L, t"")
+
+      . assert(_ == (true, t"hamlet", false, 12L, t"/elsinore"))
+
+      test(m"a follower waits for its leader, on a thread of its own"):
+        val key = t"underway-awaited"
+        val got = java.util.concurrent.atomic.AtomicLong(0L)
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            val wait: Runnable = () => got.set(follow.await().let(_.run.millis).or(-1L))
+            val thread = Thread(wait, "fury-test-follower")
+            thread.start()
+            Thread.sleep(50)
+            val before: Long = got.get
+            lead.land(ran(Compiler.Result.Success, 33L), Unset, t"/")
+            thread.join(5000)
+            (before, got.get)
+
+          case _ =>
+            (-1L, -1L)
+
+      . assert(_ == (0L, 33L))
+
+      test(m"a key which has landed is led by the next to claim it"):
+        val key = t"underway-again"
+
+        def leads(): Boolean = Underway.claim(key, t"hamlet") match
+          case lead: Underway.Lead =>
+            lead.land(ran(Compiler.Result.Success, 1L), Unset, t"/")
+            true
+
+          case _ =>
+            false
+
+        (leads(), leads())
+
+      . assert(_ == (true, true))
+
+      test(m"a follower whose leader gave up has nothing, and the key is free"):
+        val key = t"underway-abandoned"
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            lead.abandon()
+            lead.land(ran(Compiler.Result.Success, 5L), Unset, t"/")
+
+            val free: Boolean = Underway.claim(key, t"laertes") match
+              case next: Underway.Lead =>
+                next.abandon()
+                true
+
+              case _ =>
+                false
+
+            (follow.await().absent, free)
+
+          case _ =>
+            (false, false)
+
+      . assert(_ == (true, true))
+
+      test(m"a step which failed is remembered, until it is compiled again"):
+        val key = t"underway-failed"
+
+        val first: Text = Underway.claim(key, t"hamlet") match
+          case lead: Underway.Lead =>
+            lead.land(ran(Compiler.Result.Failure, 7L), Unset, t"/")
+            t"led"
+
+          case _ =>
+            t"followed"
+
+        val second: (Boolean, Long) = Underway.claim(key, t"ophelia") match
+          case follow: Underway.Follow =>
+            (follow.settled, follow.await().let(_.run.millis).or(0L))
+
+          case lead: Underway.Lead =>
+            lead.abandon()
+            (false, 0L)
+
+        val third: Text = Underway.claim(key, t"laertes", again = true) match
+          case lead: Underway.Lead =>
+            lead.land(ran(Compiler.Result.Success, 9L), Unset, t"/")
+            t"led"
+
+          case _ =>
+            t"followed"
+
+        val fourth: Text = Underway.claim(key, t"horatio") match
+          case lead: Underway.Lead =>
+            lead.abandon()
+            t"led"
+
+          case _ =>
+            t"followed"
+
+        (first, second, third, fourth)
+
+      . assert(_ == (t"led", (true, 7L), t"led", t"led"))
+
+      test(m"a follower is told how far its leader's compiler has got"):
+        val key = t"underway-progress"
+        val heard = java.util.concurrent.atomic.AtomicReference[Text](t"")
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            follow.heed { (progress: Compiler.Progress) => heard.set(progress.stage) }
+            lead.advance(Compiler.Progress(0.5, t"typer"))
+            lead.abandon()
+            heard.get.nn
+
+          case _ =>
+            t"unclaimed"
+
+      . assert(_ == t"typer")
+
+    suite(m"A build which is stopped"):
+      import probates.cancelProbate
+      import threads.platformThreads
+
+      def ran(result: Compiler.Result, millis: Long): Dotty.Run = Dotty.Run(result, Nil, millis)
+
+      test(m"a compilation is stopped once, by whatever says how after it is asked or before"):
+        val stop = Halting.Stop()
+        val count = java.util.concurrent.atomic.AtomicInteger(0)
+        val early: Runnable = () => count.incrementAndGet()
+        val late: Runnable = () => count.addAndGet(10)
+        stop.arm(early)
+        val before: (Boolean, Int) = (stop.stopped, count.get)
+        stop.stop()
+        stop.stop()
+        val between: (Boolean, Int) = (stop.stopped, count.get)
+        stop.arm(late)
+        (before, between, count.get)
+
+      . assert(_ == ((false, 0), (true, 1), 11))
+
+      test(m"a compiler which its leader leaves is stopped, where nothing follows it"):
+        Underway.claim(t"halting-alone", t"hamlet") match
+          case lead: Underway.Lead =>
+            val before: Boolean = lead.stop.stopped
+            val stopping: Boolean = lead.leave()
+            lead.leave()
+            lead.abandon()
+            (before, stopping, lead.stop.stopped)
+
+          case _ =>
+            (true, false, false)
+
+      . assert(_ == (false, true, true))
+
+      test(m"a compiler which another build follows goes on, until that one leaves it too"):
+        val key = t"halting-followed"
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            val led: Boolean = lead.leave()
+            val followed: Boolean = follow.leave()
+            follow.leave()
+            val left: Boolean = lead.stop.stopped
+            lead.abandon()
+            (led, followed, left, follow.await().absent)
+
+          case _ =>
+            (true, false, false, false)
+
+      . assert(_ == (false, true, true, true))
+
+      test(m"a follower which leaves does not stop what its leader still wants"):
+        val key = t"halting-kept"
+
+        (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
+          case (lead: Underway.Lead, follow: Underway.Follow) =>
+            follow.leave()
+            val stopped: Boolean = lead.stop.stopped
+            lead.land(ran(Compiler.Result.Success, 4L), Unset, t"/")
+            (stopped, follow.await().let(_.run.millis).or(0L))
+
+          case _ =>
+            (true, 0L)
+
+      . assert(_ == (false, 4L))
+
+      test(m"a step whose compiler was stopped is not remembered to have failed"):
+        val key = t"halting-forgotten"
+
+        def leads(): Boolean = Underway.claim(key, t"hamlet") match
+          case lead: Underway.Lead =>
+            lead.leave()
+            lead.abandon()
+            true
+
+          case _ =>
+            false
+
+        (leads(), leads())
+
+      . assert(_ == (true, true))
+
+      test(m"every build under way is stopped at once, and one which is over is not"):
+        val first = Halting.open(t"the build of plays/hamlet", t"/elsinore")
+        val second = Halting.open(t"the editor", t"/elsinore", background = true)
+        val third = Halting.open(t"command dev", t"/elsinore")
+        third.close()
+        val unopened = Halting.Halt(t"the build of plays/lear", t"/")
+
+        val stopped: List[(Text, Boolean)] =
+          Halting.cancel().filter(_.directory == t"/elsinore").map { halt => (halt.label, halt.background) }
+
+        val again: List[Text] = Halting.cancel().filter(_.directory == t"/elsinore").map(_.label)
+        first.close()
+        second.close()
+        (stopped, first.stopped, second.stopped, third.stopped, unopened.stopped, again)
+
+      . assert:
+          _ == ( List((t"the build of plays/hamlet", false), (t"the editor", true)), true, true, false,
+                 false, Nil )
+
+      test(m"a build is forced by either name of the option, and put in the background by its own"):
+        List
+          ( Building.asked(List(t"plays/hamlet")),
+            Building.asked(List(t"--force", t"plays/hamlet")),
+            Building.asked(List(t"plays/hamlet", t"-f", t"--background")),
+            Building.asked(List(t"--background", t"--universe", t"sjsir", t"plays/hamlet")) )
+        . map { asked => (asked.operands, asked.fresh, asked.background, asked.universe.or(t"")) }
+
+      . assert:
+          _ == List
+                ( (List(t"plays/hamlet"), false, false, t""),
+                  (List(t"plays/hamlet"), true, false, t""),
+                  (List(t"plays/hamlet"), true, true, t""),
+                  (List(t"plays/hamlet"), false, true, t"sjsir") )
+
+      test(m"the option a build was once forced by is no longer one"):
+        val asked = Building.asked(List(t"--no-cache", t"plays/hamlet"))
+        (asked.operands, asked.fresh)
+
+      . assert(_ == (List(t"--no-cache", t"plays/hamlet"), false))
+
+      // Whether the compiler ends early is Anthology's to see to, and its driver's (Soundness
+      // 0.85.0's does not yet record that it was told to); what is tested is what Fury holds
+      // to whether it does or not, which is that nothing a stopped compiler made is kept.
+      test(m"a run of the Scala compiler which was stopped is cancelled, whatever it says of itself"):
+        val directory = java.nio.file.Files.createTempDirectory("fury-halted").nn
+        val stop = Halting.Stop()
+
+        val sources: Map[Text, Text] =
+          Map(t"${directory.toString.tt}/jester.scala" -> t"object Jester:\n  def jest(x: Int): Int = x + 1\n")
+
+        val progress: Compiler.Progress -> Unit = (progress: Compiler.Progress) => stop.stop()
+
+        val run: Dotty.Run =
+          unsafely:
+            supervise:
+              directory.toString.tt.as[Path on Linux].pipe: target =>
+                Dotty.compile(Nil, Dotty.jars(Dotty.library), sources, target, Dotty.stack)(progress, stop)
+
+        (run.cancelled, stop.stopped)
+
+      . assert(_ == (true, true))
+
+      test(m"a compiler which was stopped before it began does not begin"):
+        val directory = java.nio.file.Files.createTempDirectory("fury-halted").nn
+        val stop = Halting.Stop()
+        stop.stop()
+        val sources: Map[Text, Text] = Map(t"${directory.toString.tt}/jester.scala" -> t"object Jester")
+        val nothing: Compiler.Progress -> Unit = (progress: Compiler.Progress) => ()
+
+        val run: Dotty.Run =
+          unsafely:
+            supervise:
+              directory.toString.tt.as[Path on Linux].pipe: target =>
+                Dotty.compile(Nil, Dotty.jars(Dotty.library), sources, target, Dotty.stack)(nothing, stop)
+
+        (run.cancelled, java.nio.file.Files.exists(directory.resolve("Jester.class")))
+
+      . assert(_ == (true, false))
+
+    suite(m"Options, and what an editor is shown"):
+      // Hamlet needs Yorick, and has a mood; the ghost is for JavaScript alone.
+      def elsinore(said: List[Text]): Text =
+        ( List(t"tel 1.0", t"", t"command dev", t"  argument --mood antic", t"    option mood",
+               t"  watch *", t"  build plays/hamlet", t"    set mood sane", t"") + said +
+            List
+              ( t"", t"project plays", t"  module yorick", t"    source src/yorick/*.scala",
+                t"", t"  module hamlet", t"    source src/hamlet/*.scala", t"    include yorick",
+                t"    option mood", t"      case antic", t"      case sane",
+                t"        source src/sanity/*.scala", t"        tool scalac",
+                t"          set explicit-nulls", t"", t"  module ghost",
+                t"    source src/ghost/*.scala", t"    universe sjsir", t"" ) )
+        . join(t"\n")
+
+      def build(said: List[Text]): Model.Build = decoded(elsinore(said).read[Tel])
+      val hamlet: Plan.Step = Plan.Step(t"plays", t"hamlet")
+
+      def recipe(build: Model.Build, choices: Recipe.Choices): (List[Text], List[Text]) =
+        Recipe(build, Plan.jvm, choices).at(hamlet).lay((List[Text](), List[Text]())): recipe =>
+          (recipe.options, recipe.sources)
+
+      test(m"an option of which no case is chosen has its first, and one of which one is, that one"):
+        val plain = build(Nil)
+
+        ( recipe(plain, Recipe.Choices()),
+          recipe(plain, Recipe.Choices(everywhere = Map(t"mood" -> t"sane"))),
+          recipe(plain, Recipe.Choices(modules = Map(t"plays/hamlet" -> Map(t"mood" -> t"sane")))),
+          recipe(plain, Recipe.Choices(modules = Map(t"plays/yorick" -> Map(t"mood" -> t"sane")))),
+          recipe(plain, Recipe.Choices(everywhere = Map(t"mood" -> t"melancholy"))) )
+
+      . assert:
+          _ == ( (Nil, List(t"src/hamlet/*.scala")),
+                 (List(t"-Yexplicit-nulls"), List(t"src/hamlet/*.scala", t"src/sanity/*.scala")),
+                 (List(t"-Yexplicit-nulls"), List(t"src/hamlet/*.scala", t"src/sanity/*.scala")),
+                 (Nil, List(t"src/hamlet/*.scala")),
+                 (Nil, List(t"src/hamlet/*.scala")) )
+
+      test(m"a command chooses the case its line says, and over that the one it is given"):
+        val plain = build(Nil)
+
+        plain.command.seek(_.name == t"dev").lay(List[Text]()): command =>
+          List(Nil, List(t"--mood=antic")).map: words =>
+            val (values, _) = Commanding.read(command, words)
+            Commanding.scope(plain, command, values).choices.chosen(hamlet, t"mood").or(t"none")
+
+      . assert(_ == List(t"antic", t"antic"))
+
+      test(m"a case which an argument chooses is one its option has"):
+        val plain = build(Nil)
+
+        plain.command.seek(_.name == t"dev").lay(List[Text]()): command =>
+          Commanding.unchosen(plain, command, Commanding.read(command, List(t"--mood=mad"))(0))
+
+      . assert(_ == List(t"--mood mad: option mood of plays/hamlet has no case mad"))
+
+      test(m"with no editor block, an editor is shown each module for the universe it is built for alone"):
+        Editing.slices(build(Nil)).map { slice => (slice.universe, slice.modules) }
+
+      . assert:
+          _ == List
+                ( (t"jvm", List(t"plays/yorick", t"plays/hamlet")),
+                  (t"sjsir", List(t"plays/ghost")) )
+
+      test(m"an editor is shown a module for the first universe it prefers which the module is built for"):
+        def shown(said: List[Text]): List[(Text, List[Text])] =
+          Editing.slices(build(t"editor" :: said)).map { slice => (slice.universe, slice.modules) }
+
+        List
+          ( shown(List(t"  universe sjsir jvm")), shown(List(t"  universe jvm")),
+            shown(List(t"  module plays/hamlet")) )
+
+      . assert:
+          _ == List
+                ( List((t"sjsir", List(t"plays/yorick", t"plays/hamlet", t"plays/ghost"))),
+                  List((t"jvm", List(t"plays/yorick", t"plays/hamlet")), (t"sjsir", List(t"plays/ghost"))),
+                  List((t"jvm", List(t"plays/hamlet"))) )
+
+      test(m"an editor chooses a case for every module which has its option"):
+        val chosen = build(List(t"editor", t"  set mood sane"))
+        (recipe(chosen, Editing.choices(chosen))(0), Editing.choices(build(Nil)).nil)
+
+      . assert(_ == (List(t"-Yexplicit-nulls"), true))
+
+      test(m"the specimen's editor prefers two universes and chooses a case"):
+        decoded(document(t"build.tel")).editor.lay((List[Text](), List[Text](), List[(Text, Text)]())): editor =>
+          (editor.preferred, editor.module, editor.set.map { selection => (selection.option, selection.`case`) })
+
+      . assert(_ == (List(t"jvm", t"sjsir"), Nil, List((t"optimization", t"debug"))))
+
+      test(m"what an editor names is in the build, and is named once"):
+        def codes(said: List[Text]): List[Text] = found(elsinore(t"editor" :: said)).map(_(0))
+
+        List
+          ( codes(List(t"  module plays/lear")),
+            codes(List(t"  module plays/hamlet", t"  module plays/hamlet")),
+            codes(List(t"  universe jvm llvm")),
+            codes(List(t"  universe jvm jvm")),
+            codes(List(t"  set humour black")),
+            codes(List(t"  set mood mad")),
+            codes(List(t"  set mood sane", t"  set mood antic")),
+            codes(List(t"  universe sjsir jvm", t"  module plays/hamlet", t"  set mood sane")) )
+
+      . assert:
+          _ == List
+                ( List(t"↯/f.35.10.1"), List(t"↯/f.35.10.2"), List(t"↯/f.35.10.3"),
+                  List(t"↯/f.35.10.4"), List(t"↯/f.35.10.5"), List(t"↯/f.35.10.6"),
+                  List(t"↯/f.35.10.7"), Nil )
+
+      test(m"a command may not be called editor, which is fury's own"):
+        found(elsinore(Nil).sub(t"command dev", t"command editor")).map(_(0))
+
+      . assert(_ == List(t"↯/f.35.4.12"))
+
+    suite(m"A build which is kept up"):
+      def scratch(): Text = java.nio.file.Files.createTempDirectory("fury-kept").nn.toString.tt
+
+      def write(file: Text, text: Text): Unit =
+        val path = java.nio.file.Paths.get(file.s).nn
+        java.nio.file.Files.createDirectories(path.getParent)
+        java.nio.file.Files.write(path, text.s.getBytes("UTF-8"))
+
+      test(m"a file which is new, is gone or is otherwise has changed, and no other"):
+        val root = scratch()
+        val files = List(t"a", t"b", t"c", t"d").map { name => t"$root/$name.scala" }
+        List(t"a", t"b", t"c").each { name => write(t"$root/$name.scala", name) }
+        val before = Rebuilding.seen(files)
+        write(t"$root/b.scala", t"bb")
+        java.nio.file.Files.delete(java.nio.file.Paths.get(t"$root/c.scala".s))
+        write(t"$root/d.scala", t"d")
+        val after = Rebuilding.seen(files)
+
+        ( Rebuilding.changed(before, before), Rebuilding.changed(before, after).map(_.skip(root.length + 1)) )
+
+      . assert(_ == (Nil, List(t"b.scala", t"c.scala", t"d.scala")))
+
+      test(m"the directories listened to are those of the files and of the globs, which exist"):
+        val root = scratch()
+        write(t"$root/src/core/a.scala", t"a")
+        java.nio.file.Files.createDirectories(java.nio.file.Paths.get(t"$root/src/test".s))
+
+        val inputs =
+          Rebuilding.inputs
+            ( root, List(t"$root/src/core/a.scala", t"$root/src/core/a.scala"),
+              List(t"src/core/*.scala", t"src/test/**", t"doc/*.md", t"*.tel") )
+
+        ( inputs.files.map(_.skip(root.length + 1)),
+          inputs.directories.map { directory => if directory == root then t"." else directory.skip(root.length + 1) } )
+
+      . assert(_ == (List(t"src/core/a.scala"), List(t".", t"src/core", t"src/test")))
+
+      test(m"a plan is made from the sources of each of its steps, as its options are chosen"):
+        val root = scratch()
+
+        List(t"yorick/Skull", t"hamlet/Prince", t"sanity/Reason", t"ghost/Father").each: name =>
+          write(t"$root/src/$name.scala", name)
+
+        val build =
+          decoded:
+            List
+              ( t"tel 1.0", t"", t"project plays", t"  module yorick",
+                t"    source src/yorick/*.scala", t"  module hamlet", t"    source src/hamlet/*.scala",
+                t"    include yorick", t"    option mood", t"      case antic", t"      case sane",
+                t"        source src/sanity/*.scala", t"  module ghost",
+                t"    source src/ghost/*.scala", t"" )
+            . join(t"\n").read[Tel]
+
+        List(Recipe.Choices(), Recipe.Choices(everywhere = Map(t"mood" -> t"sane"))).map: choices =>
+          Rebuilding.sources(build, List(t"plays/hamlet"), Plan.jvm, choices, root)(0)
+          . map(_.skip(root.length + 1)).order(_.s)
+
+      . assert:
+          _ == List
+                ( List(t"src/hamlet/Prince.scala", t"src/yorick/Skull.scala"),
+                  List(t"src/hamlet/Prince.scala", t"src/sanity/Reason.scala", t"src/yorick/Skull.scala") )
+
+      test(m"two builds which give the compiler of one step different things are found, and no others"):
+        def told(options: List[Text]): Rebuilding.Told = Rebuilding.Told(t"key", options)
+
+        val mine: Map[Text, Rebuilding.Told] =
+          Map
+            ( t"plays/hamlet for jvm" -> told(List(t"-deprecation", t"-Wunused:all")),
+              t"plays/yorick for jvm" -> told(List(t"-deprecation")),
+              t"plays/lear for jvm"   -> told(List(t"-feature")) )
+
+        val theirs: Map[Text, Rebuilding.Told] =
+          Map
+            ( t"plays/hamlet for jvm"   -> told(List(t"-Yexplicit-nulls", t"-deprecation")),
+              t"plays/yorick for jvm"   -> told(List(t"-deprecation")),
+              t"plays/hamlet for sjsir" -> told(List(t"-scalajs")) )
+
+        Rebuilding.differences(t"the editor", mine, List((t"command dev", theirs))).map: difference =>
+          (difference.step, difference.other, difference.mine, difference.theirs)
+
+      . assert:
+          _ == List
+                ( ( t"plays/hamlet for jvm", t"command dev", List(t"-Wunused:all"),
+                    List(t"-Yexplicit-nulls") ) )
 
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):
