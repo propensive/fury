@@ -61,6 +61,7 @@ object Builds:
   final class Watch
     ( val id:      Text,
       val label:   Text,
+      val root:    Text,
       val started: Long,
       val steps:   Dag[Text],
       val weights: Map[Text, Double] ):
@@ -130,14 +131,30 @@ object Builds:
   private val watches: juc.ConcurrentLinkedDeque[Watch] = juc.ConcurrentLinkedDeque()
   private val serial: juca.AtomicLong = juca.AtomicLong(0L)
 
-  // A build which is starting: its steps, each named by its reference and pointing at those
-  // it needs, and the weight of each, which is how much of the chart is its.
-  def open(label: Text, steps: Dag[Text], weights: Map[Text, Double]): Watch =
+  // A build which is starting, of the build file in `root`: its steps, each named by its
+  // reference and pointing at those it needs, and the weight of each, which is how much of the
+  // chart is its.
+  def open(label: Text, root: Text, steps: Dag[Text], weights: Map[Text, Double]): Watch =
     val number: Long = serial.incrementAndGet()
-    val watch = new Watch(t"$number", label, java.lang.System.currentTimeMillis, steps, weights)
+
+    val watch =
+      new Watch(t"$number", label, root, java.lang.System.currentTimeMillis, steps, weights)
+
     watches.addFirst(watch)
     while watches.size > kept do watches.pollLast()
     watch
+
+  // What a build is given when nobody at a terminal asked for it (`Construction.unattended`):
+  // whoever did ask sets `halt` to abandon it, as leaving its board would, and is told here of
+  // each watch it opens, since one asking may be for several universes, each a build.
+  final class Unattended():
+    val halt: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    private val opened: juc.ConcurrentLinkedQueue[Watch] = juc.ConcurrentLinkedQueue()
+
+    def note(watch: Watch): Unit = opened.add(watch)
+
+    // The watches opened so far, the first first.
+    def watches: List[Watch] = List.build: all => opened.forEach { watch => all.add(watch.nn) }
 
   // Every build which is kept, the newest first.
   def all: List[Watch] =

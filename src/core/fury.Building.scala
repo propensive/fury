@@ -128,6 +128,13 @@ object Building:
       case only :: Nil if only != Plan.jvm => only
       case _                               => Plan.jvm
 
+  // What carries out one plan of a build: the build, the plan, the root of the project, the
+  // artifacts chosen of each module, the universe which was asked for, and the ledger.
+  private type Constructing =
+    (Model.Build, Plan.Planned, Text, Map[Text, List[Text]], Text, Construction.Ledger) =>
+      Exit | BuildFailed.type
+
+  // The build, for whoever asked for it at a terminal.
   def run
     ( directory: Text,
       targets:   List[Text],
@@ -136,6 +143,37 @@ object Building:
       artifacts: List[Text] = Nil,
       fresh:     Boolean    = false )
     ( using Stdio, Console, Environment, Monitor, Resident )
+  :   Outcome =
+
+    conduct(directory, targets, asked, width, artifacts, fresh):
+      (build, plan, root, chosen, universe, ledger) =>
+        Construction.run(build, plan, root, width, chosen, universe, fresh, ledger)
+
+  // The build, with nobody at a terminal to see it (`Construction.unattended`).
+  def unattended
+    ( directory: Text,
+      targets:   List[Text],
+      asked:     Optional[Text],
+      width:     Int,
+      artifacts: List[Text],
+      fresh:     Boolean,
+      asking:    Builds.Unattended )
+    ( using Stdio, Environment, Monitor )
+  :   Outcome =
+
+    conduct(directory, targets, asked, width, artifacts, fresh):
+      (build, plan, root, chosen, universe, ledger) =>
+        Construction.unattended(build, plan, root, width, chosen, universe, fresh, ledger, asking)
+
+  private def conduct
+    ( directory: Text,
+      targets:   List[Text],
+      asked:     Optional[Text],
+      width:     Int,
+      artifacts: List[Text],
+      fresh:     Boolean )
+    ( construct: Constructing )
+    ( using Stdio, Environment )
   :   Outcome =
 
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
@@ -256,7 +294,7 @@ object Building:
                           val count: Int = needed.count { _ => true }
                           Out.println(t"fury: for $universe, which $count of the modules are had for as well:")
                           Out.println(t"")
-                          Construction.run(build, plan, root, width, Map(), universe, fresh, ledger)
+                          construct(build, plan, root, Map(), universe, ledger)
 
                   val outcomes: List[Outcome] = plans.map: plan =>
                     if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
@@ -270,7 +308,8 @@ object Building:
                       val what: Text = t"this is the plan for ${plan.universe}"
                       Out.println(t"fury: $label $what, which nothing builds yet")
                       Unfinished
-                    else Construction.run(build, plan, root, width, chosen, universe, fresh, ledger)
+                    else
+                      construct(build, plan, root, chosen, universe, ledger)
 
                   // A module's LIRA file is made when every universe it has a section for is
                   // built: of what each made, the first of them its root.

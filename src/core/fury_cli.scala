@@ -48,7 +48,8 @@ import threads.platformThreads
 // `~/.config/fury/config.tel`. That file has one role — how the Fury program runs on this
 // machine (daemon, web front-end, swarm membership) — and never affects what a build produces
 // (fury.md §11). The daemon is a node of the Pyrocosm swarm, as every tool's is: `fury swarm`
-// and its subcommands come from `Tool`.
+// and its subcommands come from `Tool`. It serves an MCP server too (`McpServer`), which every
+// Fury daemon runs, and which the machine's hub serves with every other tool's.
 val Fury: Tool =
   Tool
     ( t"fury",
@@ -56,7 +57,7 @@ val Fury: Tool =
         t"and runs them through tools, memoized in the content-addressed store, on this " +
         t"machine or across a swarm of them.",
       web      = Watching.web,
-      services = List(Farm.service) )
+      services = List(Farm.service, McpServer.service) )
 
 object ui:
   val Check = Subcommand("check", "parse and validate the build file")
