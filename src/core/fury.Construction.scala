@@ -224,6 +224,8 @@ object Construction:
   // Where what is built of the build file in a directory is kept.
   def home(root: Text)(using Environment): Text = t"$store/${Digests.of(root)}"
 
+  // The plan carried out for whoever asked for it at a terminal: behind a board, where the
+  // terminal will show one, which they may leave to abandon the build.
   def run
     ( build:   Model.Build,
       plan:    Plan.Planned,
@@ -235,6 +237,55 @@ object Construction:
       ledger:  Optional[Ledger]      = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | BuildFailed.type =
+
+    val board: Optional[Board] = Boards.board(t"fury: build ${plan.label}")
+
+    conduct(build, plan, root, columns, chosen, asked, fresh, ledger, board, Unset): work =>
+      board.lay(work()): (board: Board) =>
+        unsafely:
+          supervise:
+            recover:
+              case Terminal.Error() => work()
+
+            . protect(board.showBoard()(work()))
+
+  // The plan carried out with nobody at a terminal to see it, as the daemon carries out a
+  // build it was asked for from elsewhere (`Headless`): there is no board, each step is
+  // printed as it ends, and the build is abandoned by whoever asked for it (`asking`).
+  def unattended
+    ( build:   Model.Build,
+      plan:    Plan.Planned,
+      root:    Text,
+      columns: Int,
+      chosen:  Map[Text, List[Text]],
+      asked:   Optional[Text],
+      fresh:   Boolean,
+      ledger:  Optional[Ledger],
+      asking:  Builds.Unattended )
+    ( using Stdio, Environment, Monitor )
+  :   Exit | BuildFailed.type =
+
+    conduct(build, plan, root, columns, chosen, asked, fresh, ledger, Unset, asking)(_())
+
+  // `shown` is given the work, and carries it out as it is to be seen: behind the board, or
+  // as it is.
+  private def conduct
+    ( build:   Model.Build,
+      plan:    Plan.Planned,
+      root:    Text,
+      columns: Int,
+      chosen:  Map[Text, List[Text]],
+      asked:   Optional[Text],
+      fresh:   Boolean,
+      ledger:  Optional[Ledger],
+      board:      Optional[Board],
+      unattended: Optional[Builds.Unattended] )
+    ( shown: (() -> Map[Plan.Step, Verdict]) => Map[Plan.Step, Verdict] )
+    ( using Stdio, Environment, Monitor )
+  :   Exit | BuildFailed.type =
+
+    // Whether the build is abandoned: its board was left, or whoever asked for it said so.
+    def halted: Boolean = board.let(_.aborted).or(false) || unattended.let(_.halt.get).or(false)
 
     val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe)
     val order: List[Plan.Step] = plan.steps.linearized
@@ -517,7 +568,6 @@ object Construction:
             if hash == actual then Nil
             else List(t"${need.module} has the hash $actual, and not $hash which the build file gives")
 
-    val board: Optional[Board] = Boards.board(t"fury: build ${plan.label}")
     val journal: Journal = Journal(board, columns)
 
     // The artifacts to make once their module is built: those of each module the build is of
@@ -790,7 +840,9 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         unsafely:
           Dag(shown.map(_.reference).to[Set]) { reference => named.at(reference).lay(Set[Text]())(needs(_)) }
 
-      Builds.open(plan.label, steps, weights)
+      val opened: Builds.Watch = Builds.open(plan.label, root, steps, weights)
+      unattended.let(_.note(opened))
+      opened
 
     def laid(globs: List[Text]): List[(Text, Text)] =
       globs.bind: glob =>
@@ -1118,7 +1170,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       def settled(step: Plan.Step): Boolean =
         plan.steps.successors(step).to[List].exists { need => !verdicts.defines(need) } == false
 
-      val abandoned: Boolean = board.let(_.aborted).or(false)
+      val abandoned: Boolean = halted
 
       val ready: Optional[Plan.Step] =
         if abandoned || (locals.get >= width && Farm.spare == 0) then Unset
@@ -1173,7 +1225,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     def link(verdicts: Map[Plan.Step, Verdict]): Unit = products.each: (step, product) =>
       val name: Text = t"${step.reference} ${product.path}"
-      val abandoned: Boolean = board.let(_.aborted).or(false)
+      val abandoned: Boolean = halted
 
       // Where an artifact is, which is by the universe it is made from.
       def place(step: Plan.Step, product: Model.Product): Text =
@@ -1327,27 +1379,20 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     val work: () -> Map[Plan.Step, Verdict] =
       scala.caps.unsafe.unsafeAssumePure(() => outcome)
 
-    val verdicts: Map[Plan.Step, Verdict] =
-      board.lay(outcome): (board: Board) =>
-        unsafely:
-          supervise:
-            recover:
-              case Terminal.Error() => work()
-
-            . protect(board.showBoard()(work()))
+    val verdicts: Map[Plan.Step, Verdict] = shown(work)
 
     val steps: Int = order.count { _ => true }
     val built: Int = order.count { step => verdicts.at(step).let(_.done).or(false) }
 
     watch.close:
-      if board.let(_.aborted).or(false) then Builds.abandoned
+      if halted then Builds.abandoned
       else if built < steps || unlinked.get > 0 then Builds.failed
       else Builds.built
     val links: Int = products.count { _ => true }
 
     journal.replay()
     Out.println(t"")
-    if board.let(_.aborted).or(false) then Out.println(t"fury: the build was abandoned")
+    if halted then Out.println(t"fury: the build was abandoned")
 
     val time: Text = seconds(now() - began)
 

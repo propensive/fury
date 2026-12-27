@@ -1499,7 +1499,7 @@ project plays
           unsafely(Dag(Set(t"elsinore", t"hamlet", t"ophelia", t"yorick")) { step => needs.at(step).or(Set()) })
 
         Builds.open
-          ( t"elsinore", steps,
+          ( t"elsinore", t"/denmark", steps,
             Map(t"elsinore" -> 1.0, t"hamlet" -> 4.0, t"ophelia" -> 2.0, t"yorick" -> 1.0) )
 
       test(m"what a build says of a step it left out of its watch is not kept"):

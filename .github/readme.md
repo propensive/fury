@@ -671,6 +671,22 @@ a fifth of the time.
 The builds are the daemon's memory of them and no more: the latest fifty, until it stops.
 What a compiler said of a step is not shown here yet, and nor is an artifact being linked.
 
+### Agents
+
+The daemon is an [MCP](https://modelcontextprotocol.io/) server, built on Soundness's
+synesthesia, which every Fury daemon serves from its start. The machine's Pyrocosm hub serves
+its tools at one address with those of every other Pyrocosm tool, each under its tool's name:
+
+```sh
+claude mcp add --transport http pyrocosm http://localhost:8090/mcp
+```
+
+`fury_builds` and `fury_build` say what the daemon has built and is building, step by step;
+`fury_check` and `fury_modules` say what is wrong with a build file and what it declares;
+`fury_launch` starts a build and answers at once, `fury_launched` follows it and has all it
+printed, and `fury_cancel` abandons it. [The guide](/doc/guide/agents.md) has the rest, and is
+the server's `fury://docs` resource.
+
 ## What is kept
 
 Each step's output is kept as a LIRA file, in a directory of its own under `fury/store` in the
