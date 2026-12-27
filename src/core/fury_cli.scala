@@ -67,6 +67,7 @@ object ui:
   val Engine = Subcommand("engine", "say whether builds are paused, or pause or resume them")
   val Pause = Subcommand("pause", "start no more steps, in any build, until resumed")
   val Resume = Subcommand("resume", "let builds start steps again")
+  val Boost = Subcommand("boost", "put a build, by its name, before every other")
   val Edit = Subcommand("edit", "rewrite the build file, keeping what it says")
   val Reduce = Subcommand("reduce", "delete each dependency a module has anyway")
   val Hash = Subcommand("hash", "fetch each file named by its address, and write its hash")
@@ -183,14 +184,22 @@ private def dispatch()
     case ui.Engine() :: ui.Pause() :: _ =>
       ambient:
         val already: Boolean = Scheduling.paused.getAndSet(true)
-        val active: Int = Scheduling.active.get
 
-        val still: Text =
-          if active == 0 then t"nothing is being compiled"
-          else if active == 1 then t"1 step is being compiled, and will go on to its end"
-          else t"$active steps are being compiled, and will go on to their end"
+        // What is being compiled goes on to its end, and the command waits for it, so that
+        // whatever follows it has the machine to itself.
+        val quiet: Boolean = Construction.settle()
+        val paused: Text = if already then t"were paused already" else t"are paused"
 
-        Out.println(t"fury: builds ${if already then t"were paused already" else t"are paused"}; $still")
+        if quiet then Out.println(t"fury: builds $paused, and nothing is being compiled")
+        else Out.println(t"fury: builds $paused, though ${Scheduling.active.get} of their steps are still being compiled")
+
+        Exit.Ok
+
+    case ui.Engine() :: ui.Boost() :: name :: _ =>
+      ambient:
+        Halting.boost(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
+          Out.println(t"fury: ${halt.name}, ${halt.label}, now comes before every other build")
+
         Exit.Ok
 
     case ui.Engine() :: ui.Resume() :: _ =>
@@ -205,11 +214,18 @@ private def dispatch()
         val steps: Text = if active == 1 then t"1 step is" else t"$active steps are"
         val state: Text = if Scheduling.paused.get then t"paused" else t"not paused"
         Out.println(t"fury: builds are $state; $steps being compiled")
+
+        // The builds under way, in the order they come in: the first has the machine first.
+        Halting.ranked.each: halt =>
+          val boosted: Text = if halt.boosted then t", boosted" else t""
+          val waiting: Text = if halt.wanting.get > 0 then t", ${halt.wanting.get} waiting" else t""
+          Out.println(t"  ${halt.name}: ${halt.label}; ${halt.compiling.get} compiling$waiting$boosted")
+
         Exit.Ok
 
     case ui.Engine() :: _ =>
       ambient:
-        Out.println(t"Usage: fury engine [pause|resume]")
+        Out.println(t"Usage: fury engine [pause|resume|boost <build>]")
         Tool.UsageError
 
     case ui.Telemetry() :: _ =>

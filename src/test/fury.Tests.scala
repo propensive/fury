@@ -861,6 +861,59 @@ project plays
 
       . assert(_ == ((0, 3, 5), (5, 1, 0), 2))
 
+      test(m"builds under way are each called a different animal, and one never opened is not called"):
+        val builds = List.range(0, 30).map { index => Halting.open(t"sonnet $index", t"/stratford") }
+        val names = builds.map(_.name)
+        val distinct = names.to[Set].size
+        val animal = names.count { name => Halting.animals.has(name) }
+        val found = Halting.named(builds.head.or(Halting.Halt()).name).let(_.label)
+        builds.each(_.close())
+        (distinct, animal, found, Halting.Halt(t"lear", t"/dover").name)
+
+      . assert(_ == (30, 25, t"sonnet 0", t""))
+
+      test(m"a build which is boosted comes before every other, the last boosted first"):
+        val first = Halting.open(t"hamlet", t"/elsinore")
+        val second = Halting.open(t"lear", t"/dover")
+        val third = Halting.open(t"macbeth", t"/dunsinane")
+        first.wanting.set(1)
+        second.wanting.set(1)
+        third.wanting.set(1)
+        val before = (Halting.elder(first), Halting.elder(third))
+        Halting.boost(third.name)
+        val boosted = (Halting.elder(first), Halting.elder(third), third.boosted)
+        Halting.boost(second.name)
+        val order = Halting.ranked.map(_.label).filter { label => List(t"hamlet", t"lear", t"macbeth").has(label) }
+        val nobody = Halting.boost(t"unicorn").absent
+        first.close()
+        second.close()
+        third.close()
+        (before, boosted, order, nobody)
+
+      . assert(_ == ((0, 2), (1, 0, true), List(t"lear", t"macbeth", t"hamlet"), true))
+
+      test(m"a fixed number of steps is for every build of the daemon together"):
+        val hamlet = task(t"hamlet", 4000L, 10.0)
+        val fixed = Scheduling.Policy.Fixed(4, Scheduling.Order.Planned)
+        val others = Scheduling.State(1, 0, 1, 4, 0.0, 0.0)
+        val room = Scheduling.State(1, 0, 1, 3, 0.0, 0.0)
+        (Scheduling.decide(fixed, List(hamlet), others).absent, Scheduling.decide(fixed, List(hamlet), room).present)
+
+      . assert(_ == (true, true))
+
+      test(m"what every build under way has left is forecast together"):
+        val first = Halting.open(t"hamlet", t"/elsinore")
+        val second = Halting.open(t"lear", t"/dover")
+        first.pending.set(List(Scheduling.Pending(t"a:hamlet", 10.0, 10.0, Nil, false)))
+        second.pending.set(List(Scheduling.Pending(t"b:lear", 10.0, 10.0, Nil, false)))
+        val both = Halting.pending.count { pending => pending.step == t"a:hamlet" || pending.step == t"b:lear" }
+        second.close()
+        val one = Halting.pending.count { pending => pending.step == t"a:hamlet" || pending.step == t"b:lear" }
+        first.close()
+        (both, one)
+
+      . assert(_ == (2, 1))
+
       test(m"a model is read as it was written"):
         val model = Scheduling.Model(8)
         model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0), (2, 4.0)))))

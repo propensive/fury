@@ -398,7 +398,7 @@ object Scheduling:
       decide(Model.here, ready, state)
 
     case Policy.Fixed(width, order) =>
-      if ready.nil || (state.local >= width && state.spare == 0) then Unset else
+      if ready.nil || (state.local.max(state.active) >= width && state.spare == 0) then Unset else
         var best: Optional[Task] = Unset
 
         ready.each: task =>

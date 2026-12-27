@@ -246,6 +246,62 @@ object Construction:
   // Where the scripts a macro links of a step's quotes are kept, between builds.
   def scripts(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"scripts").encode
 
+  // Waits for every step which is being compiled to end, once the daemon is paused and no
+  // more are started: behind a board with one gauge, of how far those steps have got
+  // together, where there is a screen for one. It is `false` if the board was left before
+  // they had ended, which leaves the daemon paused all the same.
+  def settle()(using Stdio, Console, Environment, Monitor, Resident): Boolean =
+    val seen: java.util.HashSet[Advance] = java.util.HashSet()
+    val board: Optional[Board] = Boards.board(t"fury: pausing builds")
+
+    def left: Boolean = board.let(_.aborted).or(false)
+
+    // How far the steps which were being compiled have got: each counts alike, one which
+    // has ended as done.
+    def gauge(): Unit =
+      seen.addAll(Band.active)
+      var done: Double = 0.0
+      var over: Int = 0
+
+      seen.forEach: advance =>
+        if advance != null then
+          if advance.over then
+            done += 1.0
+            over += 1
+          else done += advance.state.get.nn.complete.max(0.0).min(1.0)
+
+      val count: Int = seen.size
+      val steps: Text = if count == 1 then t"1 step" else t"$count steps"
+
+      board.let: board =>
+        board.interface.activities() =
+          List
+            ( pyrocosm.Activity
+                ( t"pausing",
+                  pyrocosm.Inline.text(t"$over of $steps which were being compiled have ended"),
+                  pyrocosm.Status.Fraction(if count == 0 then 1.0 else done/count) ) )
+          . to[Sequence]
+
+    def idle: Boolean = Band.active.isEmpty && Scheduling.active.get <= 0
+
+    def waited(): Boolean =
+      while !idle && !left do
+        gauge()
+        try Thread.sleep(100) catch case _: Exception => ()
+
+      gauge()
+      idle
+
+    val work: () -> Boolean = scala.caps.unsafe.unsafeAssumePure(() => waited())
+
+    board.lay(waited()): (board: Board) =>
+      unsafely:
+        supervise:
+          recover:
+            case Terminal.Error() => work()
+
+          . protect(board.showBoard()(work()))
+
   def store(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
 
   // Where what is built of the build file in a directory is kept.
@@ -674,7 +730,7 @@ object Construction:
       // before this one has steps waiting.
       val standing: Text =
         if Scheduling.paused.get then t", paused"
-        else if halt.wanting.get > 0 && Halting.elder(halt) > 0 then t", behind an earlier build"
+        else if halt.wanting.get > 0 && Halting.elder(halt) > 0 then t", behind another build"
         else t""
 
       val whole: pyrocosm.Activity =
@@ -694,10 +750,13 @@ object Construction:
 
       board.interface.activities() = (compiling + linked + List(whole)).to[Sequence]
 
+    // What the build is called, by which `fury engine boost` knows it.
+    val called: Text = if halt.name == t"" then t"" else t", as ${halt.name}"
+
     Caching.sweep()
     if Universes.base(plan.universe) == Rust.universe
-    then journal.line(t"fury: building ${plan.label} for ${plan.universe} with rustc")
-    else journal.line(t"fury: building ${plan.label} with Scala ${Dotty.version}")
+    then journal.line(t"fury: building ${plan.label} for ${plan.universe} with rustc$called")
+    else journal.line(t"fury: building ${plan.label} with Scala ${Dotty.version}$called")
 
     val unapplied: List[Text] =
       distinct(order.bind { step => recipes.at(step).lay(List[Text]())(_.unapplied) })
@@ -880,7 +939,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         unsafely:
           Dag(shown.map(_.reference).to[Set]) { reference => named.at(reference).lay(Set[Text]())(needs(_)) }
 
-      Builds.open(plan.label, steps, weights)
+      Builds.open(plan.label, steps, weights, halt.name)
 
     def laid(globs: List[Text]): List[(Text, Text)] =
       globs.bind: glob =>
@@ -1487,6 +1546,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           val model: Scheduling.Model = Scheduling.Model.here
           val rate: Double = model.rate(Scheduling.active.get.max(1))
           var pending: List[Scheduling.Pending] = Nil
+          val mine: Text = t"${halt.name}/${plan.universe}:"
 
           def add(step: Plan.Step, begun: Boolean): Unit =
             val task: Scheduling.Task = tasked(step)
@@ -1497,13 +1557,19 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                 (task.work - (now - since)/1000.0*rate).max(task.work*0.1)
 
             val needs: List[Text] =
-              plan.steps.successors(step).to[List].filter { need => !verdicts.defines(need) }.map(_.reference)
+              plan.steps.successors(step).to[List].filter { need => !verdicts.defines(need) }
+              . map { need => t"$mine${need.reference}" }
 
-            pending = Scheduling.Pending(step.reference, work, task.chain, needs, begun) :: pending
+            pending = Scheduling.Pending(t"$mine${step.reference}", work, task.chain, needs, begun) :: pending
 
           waiting.each(add(_, false))
           running.each { running => add(running.step, true) }
-          aimed = Scheduling.aim(model, pending, telemetry.outside/Scheduling.appetite)
+
+          // The forecast is of every build the daemon is carrying out, since the machine is
+          // theirs together: each says what it has left, and all aim for the same number.
+          halt.pending.set(pending)
+          val all: List[Scheduling.Pending] = if halt.name == t"" then pending + Halting.pending else Halting.pending
+          aimed = Scheduling.aim(model, all, telemetry.outside/Scheduling.appetite)
           aimedAt = ended
           aimedWhen = now
           aimed

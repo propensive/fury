@@ -32,6 +32,7 @@
                                                                                                   */
 package fury
 
+import java.util.concurrent as juc
 import java.util.concurrent.atomic as juca
 
 import soundness.*
@@ -71,6 +72,7 @@ final class Band(linger: Long = 500L):
 
   def begin(step: Plan.Step): Advance = synchronized:
     val advance: Advance = Advance(step)
+    Band.active.add(advance)
     val known: List[Advance] = rows.get.nn
 
     rows.set:
@@ -79,7 +81,9 @@ final class Band(linger: Long = 500L):
 
     advance
 
-  def end(advance: Advance, now: Long): Unit = advance.ended.set(now.max(0L))
+  def end(advance: Advance, now: Long): Unit =
+    advance.ended.set(now.max(0L))
+    Band.active.remove(advance)
 
   // The rows at a moment, once any which is due to go by then has gone.
   def shown(now: Long): List[Advance] = synchronized:
@@ -91,3 +95,8 @@ final class Band(linger: Long = 500L):
         shrunk.set(now)
 
     rows.get.nn
+
+object Band:
+  // Every step which is being compiled, for whichever build of the daemon: what a pause
+  // waits for.
+  val active: java.util.Set[Advance] = juc.ConcurrentHashMap.newKeySet[Advance]().nn

@@ -282,9 +282,12 @@ final class Watching():
     case _                => Inline.glyph(Tone.Accent, pyrocosm.Glyph.Running)
 
   private def item(watch: Builds.Watch): Block.Item =
+    // A build is known by the animal its invocation is called, which comes first.
+    val title: Text = if watch.name == t"" then watch.label else t"${watch.name} · ${watch.label}"
+
     val name: Inline =
-      if selected == watch.id then Inline.Toned(Tone.Accent, List(Inline.Strong(Inline.text(watch.label))))
-      else Inline.Textual(watch.label)
+      if selected == watch.id then Inline.Toned(Tone.Accent, List(Inline.Strong(Inline.text(title))))
+      else Inline.Textual(title)
 
     val steps: Text = if watch.count == 1 then t"1 step" else t"${watch.count} steps"
     val held: Text = if Scheduling.paused.get then t", paused" else t""

@@ -103,7 +103,7 @@ fury schedule fixed 3 critical
 ```tabular
 column  Schedule
 column  What it does
-row  `fixed <count>`  compiles no more than that many steps on this machine at once
+row  `fixed <count>`  compiles no more than that many steps on this machine at once, for all its builds together
 row  `unbounded`      compiles every step as soon as it can be
 row  `learned`        compiles as many at once as this machine has been seen to gain by
 ```
@@ -161,13 +161,16 @@ machine quiet for something which needs it so, such as a benchmark:
 fury engine pause
 ```
 
+A step which is being compiled is not interrupted, so the command waits until each has
+ended, behind a single gauge of how far they have got together, and then says:
+
 ```
-fury: builds are paused; 2 steps are being compiled, and will go on to their end
+fury: builds are paused, and nothing is being compiled
 ```
 
-A step which is being compiled is not interrupted, so the machine is quiet once those have
-ended; `fury engine` alone says how many still are. A build which is paused says so on its
-board and on the page [`fury serve`](swarm.md) serves, and waits; one which is started while builds are paused
+What follows it has the machine to itself. Leaving the gauge, with Escape or Ctrl+C, ends
+the wait and not the pause. A build which is paused says so on its board and on the page
+[`fury serve`](swarm.md) serves, and waits; one which is started while builds are paused
 waits from the start. Nothing is linked either, and a machine of a [swarm](swarm.md) which
 is paused compiles nothing for the others, who compile it themselves.
 
@@ -180,6 +183,49 @@ fury: builds are resumed
 ```
 
 A pause lasts until it is resumed, or the daemon stops: a daemon which starts is not paused.
+
+### Which build comes first
+
+Every build is called an animal for as long as it runs, which it says as it starts, and the
+page `fury serve` serves has it before each build in its list:
+
+```
+fury: building plays/hamlet with Scala 3.11.0, as zebra
+```
+
+`fury engine` alone says whether builds are paused, and lists those under way in the order
+they come in:
+
+```sh
+fury engine
+```
+
+```
+fury: builds are not paused; 6 steps are being compiled
+  zebra: the build of plays/hamlet; 4 compiling, 3 waiting
+  otter: the build of plays/lear; 2 compiling
+```
+
+The builds of a daemon have the machine between them: together they compile as many steps
+at once as one build would, by the [schedule](#when-each-step-is-compiled), and a step of
+one build is started whenever there is room for it. What room there is goes first to the
+build which began first, so that it is over as soon as it can be, and the others have the
+room it does not use; no room is kept empty for its sake. A build which has steps waiting
+behind another's says so on its board:
+
+```
+214 of 351 steps done, behind another build
+```
+
+`fury engine boost` puts a build before every other, by its name:
+
+```sh
+fury engine boost otter
+```
+
+```
+fury: otter, the build of plays/lear, now comes before every other build
+```
 
 ### A build in the background
 
@@ -344,15 +390,7 @@ with the same options reports what the compiler said without compiling them agai
 
 `fury build --force` compiles them regardless.
 
-Of builds running at the same time, the one which began first comes first: a build which
-began after another starts no step while the earlier one has a step ready and waiting. So
-the first of several builds is over as soon as it would be alone, or nearly, and the others
-have what room it leaves, where sharing the machine evenly would have them all end late
-together. A build which is waiting for that reason says so on its board:
-
-```
-214 of 351 steps done, behind an earlier build
-```
+Which of several builds has the machine first is [another matter](#which-build-comes-first).
 
 ### What a command cannot do yet
 

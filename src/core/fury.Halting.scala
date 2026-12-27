@@ -34,6 +34,8 @@ package fury
 
 import soundness.*
 
+import sortingAlgorithms.timsort
+
 import java.util.concurrent as juc
 import java.util.concurrent.atomic as juca
 
@@ -81,6 +83,20 @@ object Halting:
     def stopped: Boolean = asked.get
     def stop(): Unit = asked.set(true)
 
+    // What the invocation is called, for as long as it is under way: an animal no other
+    // has. One which was never opened has no name.
+    private val named: juca.AtomicReference[Text] = juca.AtomicReference(t"")
+    def name: Text = named.get.nn
+
+    // Where the invocation comes among those under way: the least first. It is the order
+    // they began in, until one is boosted, which puts it before every other.
+    private[Halting] val rank: juca.AtomicLong = juca.AtomicLong(id)
+    def boosted: Boolean = rank.get < 0L
+
+    // What the invocation has yet to finish, as a forecast needs it, for whichever build
+    // works out how many steps the daemon should be compiling for all of them.
+    val pending: juca.AtomicReference[List[Scheduling.Pending]] = juca.AtomicReference(Nil)
+
     // How many steps the invocation has ready and has not started: what it would compile
     // now, if it were let.
     val wanting: juca.AtomicInteger = juca.AtomicInteger(0)
@@ -89,12 +105,15 @@ object Halting:
     val compiling: juca.AtomicInteger = juca.AtomicInteger(0)
 
     // The invocation is beginning, and `fury cancel` may stop it until it is closed.
-    def open(): Unit = live.put(java.lang.Long.valueOf(id), this)
+    def open(): Unit = live.synchronized:
+      if name == t"" then named.set(fresh())
+      live.put(java.lang.Long.valueOf(id), this)
 
     // The invocation is over, and there is no longer anything of it to stop.
     def close(): Unit =
       wanting.set(0)
       compiling.set(0)
+      pending.set(Nil)
       live.remove(java.lang.Long.valueOf(id))
 
   private val serial: juca.AtomicLong = juca.AtomicLong(0L)
@@ -112,25 +131,89 @@ object Halting:
   def under: List[Halt] = List.build[Halt]: halts =>
     live.values.nn.forEach { halt => if halt != null && !halt.stopped then halts.add(halt) }
 
-  // How many steps the invocations which began before one have ready and have not started.
-  // The build which began first has the machine first, so that of several builds one is
-  // over as soon as it can be, and not all of them late together.
+  // The animals invocations are named after, as Flame names its sessions.
+  val animals: List[Text] =
+    List
+      ( t"aardvark", t"badger", t"cheetah", t"dolphin", t"eagle", t"ferret", t"gazelle",
+        t"heron", t"ibis", t"jaguar", t"koala", t"lemur", t"marmot", t"newt", t"otter",
+        t"penguin", t"quokka", t"raccoon", t"salmon", t"tapir", t"urchin", t"vulture",
+        t"walrus", t"yak", t"zebra" )
+
+  private val chooser: java.util.Random = java.util.Random()
+
+  private def taken(name: Text): Boolean =
+    var found: Boolean = false
+    live.values.nn.forEach { halt => if halt != null && halt.name == name then found = true }
+    found
+
+  // An animal which no invocation under way is called: any of those free, or, should every
+  // one be taken, one of them with a number after it.
+  private def fresh(): Text =
+    val free: List[Text] = animals.filter(!taken(_))
+
+    def pick(names: List[Text]): Text =
+      var index: Int = chooser.nextInt(names.count { _ => true }.max(1))
+      var chosen: Text = t"build"
+
+      names.each: name =>
+        if index == 0 then chosen = name
+        index -= 1
+
+      chosen
+
+    if !free.nil then pick(free) else
+      val base: Text = pick(animals)
+      var number: Int = 2
+      while taken(t"$base$number") do number += 1
+      t"$base$number"
+
+  // The invocation under way which is called `name`.
+  def named(name: Text): Optional[Halt] =
+    var found: Optional[Halt] = Unset
+    live.values.nn.forEach { halt => if halt != null && halt.name == name then found = halt }
+    found
+
+  private val boosts: juca.AtomicLong = juca.AtomicLong(0L)
+
+  // The invocation called `name` is put before every other, the last to be boosted first.
+  def boost(name: Text): Optional[Halt] =
+    named(name).let: halt =>
+      halt.rank.set(boosts.decrementAndGet())
+      halt
+
+  // How many steps the invocations which come before one have ready and have not started.
+  // They come in the order they began, but for those which were boosted. Every build is
+  // let compile as many steps as the machine has room for between them all, so a build has a
+  // step waiting only when there is no room; what room there is goes to whichever comes
+  // first, so that of several builds one is over as soon as it can be, and no room is left
+  // empty for its sake.
   def elder(halt: Halt): Int =
     var count: Int = 0
+    val rank: Long = halt.rank.get
 
-    live.headMap(java.lang.Long.valueOf(halt.id)).nn.values.nn.forEach: other =>
-      if other != null && !other.stopped then count += other.wanting.get
+    live.values.nn.forEach: other =>
+      if other != null && !other.stopped && other.rank.get < rank then count += other.wanting.get
 
     count
+
+  // The invocations under way, in the order they come in.
+  def ranked: List[Halt] = under.order(_.rank.get)
+
+  // What every invocation under way has yet to finish, together.
+  def pending: List[Scheduling.Pending] =
+    var all: List[Scheduling.Pending] = Nil
+    live.values.nn.forEach { halt => if halt != null && !halt.stopped then all = halt.pending.get.nn + all }
+    all
 
   // How many steps are being compiled for the invocations which began after one. A build
   // does not count them against itself: they had the room while it had nothing ready, and
   // it does not wait for them to end before it starts what it now has.
   def younger(halt: Halt): Int =
     var count: Int = 0
+    val rank: Long = halt.rank.get
 
-    live.tailMap(java.lang.Long.valueOf(halt.id), false).nn.values.nn.forEach: other =>
-      if other != null then count += other.compiling.get
+    live.values.nn.forEach: other =>
+      if other != null && other.rank.get > rank then count += other.compiling.get
 
     count
 
