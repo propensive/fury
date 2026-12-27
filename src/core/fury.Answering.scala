@@ -138,7 +138,8 @@ object Answering:
   private def launch(launch: Headless.Launch): Api.Launch =
     Api.Launch
       ( launch.id, launch.workspace, launch.targets, launch.universe, instant(launch.started),
-        launch.elapsed, launch.running, if launch.running then Unset else launch.outcome,
+        launch.elapsed, launch.running, launch.joined,
+        if launch.running then Unset else launch.outcome,
         if launch.reason == t"" then Unset else launch.reason, launch.output,
         launch.asking.watches.map(build(_)) )
 

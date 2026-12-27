@@ -90,8 +90,13 @@ Things to know:
 - A launched build is the daemon's own. It has no terminal, and its environment is the
   daemon's, which is that of the `fury` command which started the daemon.
 - Two launches of the same modules of the same build file, for the same universe, are one
-  build while the first is being carried out: the second is answered with the first. A build
-  asked for at a terminal is not counted, and is carried out as well.
+  build while the first is being carried out: the second is answered with the first.
+- A launch of what somebody at a terminal is already having built, with `fury build`, joins
+  their build and starts none: its `joined` is true, and it is followed as any launch is, by
+  its `running`, its `outcome` and its `builds`. What that build prints is on their terminal,
+  so the launch's `output` is empty, and `cancel` answers `false`, since the build is theirs
+  to abandon. A `fury build` at a terminal does not join a launch in its turn: it is carried
+  out as well.
 - A launch which is cancelled finishes the steps being compiled, and starts no more.
 - The builds and the launches are the latest fifty of each, until the daemon stops, and their
   ids start again with the daemon.
