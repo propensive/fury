@@ -41,4 +41,4 @@ import pyrocosm.Harness
 def runTests(): Unit =
   // What the tests build is nothing to learn from, and is not recorded among real builds.
   Telemetry.mute()
-  Harness.main(scala.Array(), Tests)
+  Harness.main(scala.Array(), Tests, McpTests)

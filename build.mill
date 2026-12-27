@@ -167,6 +167,7 @@ object settings:
     mvn"dev.propensive:revolution-semver:$soundness",        // the versions instances declare
     mvn"dev.propensive:stratiform-core:$soundness",          // TEL rendering and BinTEL
     mvn"dev.propensive:syndesis-core:$soundness",            // mDNS discovery of an inviting machine
+    mvn"dev.propensive:synesthesia-core:$soundness",         // the MCP server
     mvn"dev.propensive:tasseomancy-core:$soundness")         // the chart of a build's steps
 
   // The Pyrocosm family's standard command line (`Tool.standard`: about, install, quit, config
@@ -180,6 +181,7 @@ object settings:
     mvn"dev.propensive:pyrocosm-remote:$pyrocosm",   // machines, the TLS peer, the channel
     mvn"dev.propensive:pyrocosm-bus:$pyrocosm",      // the swarm's wire types
     mvn"dev.propensive:pyrocosm-swarm:$pyrocosm",    // the swarm every daemon is a node of
+    mvn"dev.propensive:pyrocosm-mcp:$pyrocosm",      // the MCP server, as a service of the daemon
     mvn"dev.propensive:pyrocosm-web:$pyrocosm")
 
   // The test module's extra surface: a `Suite` and the BinTEL event stream a host reads.
@@ -307,6 +309,10 @@ object fury extends Project:
 
     def publishedSchemas = Task.Source(mill.api.BuildCtx.workspaceRoot / "schemas" / "build")
 
+    // The MCP server's documentation, `doc/guide/agents.md`, travels in the jar as
+    // `fury/agents.md`, which the server serves as the `fury://docs` resource.
+    def agentsGuide = Task.Source(mill.api.BuildCtx.workspaceRoot / "doc" / "guide" / "agents.md")
+
     // Mill gives an overriding task its own dest (the parent's is `resources.super/…`), so the
     // copies land in this task's dest, which is added to the parent's list rather than replacing it.
     override def resources = Task:
@@ -317,6 +323,7 @@ object fury extends Project:
       os.list(publishedSchemas().path).filter(_.ext == "tel").foreach: path =>
         os.copy.over(path, directory / "build" / path.last, createFolders = true)
 
+      os.copy.over(agentsGuide().path, Task.dest / "fury" / "agents.md", createFolders = true)
       super.resources() ++ Seq(PathRef(Task.dest))
 
   // The invocation point, ALONE in its own module (`src/launcher/fury_launcher.scala` — just the

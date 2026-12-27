@@ -267,10 +267,16 @@ object Halting:
   // the byte, and Ctrl+D beside it, on the input of an invocation whose input is a terminal.
   // Whatever else is typed is discarded. Nothing is read where a board has the keys.
   def keys(halt: Halt)(using resident: Resident, stdio: Stdio): Unit =
-    if resident.cliInput == ethereal.Terminus.Terminal then
-      try
-        while stdio.in.available() > 0 do
-          val byte: Int = stdio.in.read()
-          if byte == 3 || byte == 4 then halt.stop()
+    if typed then read(halt)
 
-      catch case _: Exception => ()
+  // Whether the invocation's input is a terminal, whose keys may stop a build.
+  def typed(using resident: Resident): Boolean = resident.cliInput == ethereal.Terminus.Terminal
+
+  // The keys which have been typed, read whoever's terminal it is.
+  def read(halt: Halt)(using stdio: Stdio): Unit =
+    try
+      while stdio.in.available() > 0 do
+        val byte: Int = stdio.in.read()
+        if byte == 3 || byte == 4 then halt.stop()
+
+    catch case _: Exception => ()

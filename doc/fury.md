@@ -408,6 +408,21 @@ bare `fury log` shows the instance's own (§5). Pages: the run
 list, a run's DAG with step states, diagnostics and retained workspace paths, and the
 swarm's members, budgets, loads and in-flight steps, live over WebSocket.
 
+**Agents ask the same daemon over MCP.** The daemon is a Model Context Protocol server
+(`McpServer`, on synesthesia), served at `/mcp` by a service of its own, `mcp`, which runs
+whenever the daemon does and takes a free port unless `mcp-port` names one; the web
+front-end answers at the same path where it is running. An agent does not go to that port:
+Pyrocosm's hub finds each tool's `mcp` service by its advert and answers for all of them
+at one endpoint, `http://localhost:8090/mcp`, where Fury's tools are `fury_builds` and so
+on, beside Fume's. The tools answer in JSON with what the daemon itself knows — `builds`
+and `build` from the builds the web pages chart, `check` and `modules` from the build
+file at or above a `workspace` — and `launch` has a build carried out by the daemon
+itself, with no terminal: it answers at once, `launched` follows it and keeps what the
+build printed, and `cancel` abandons it as leaving its board would. A launch of what is
+already being built is referred to that build and starts none: to the earlier launch, or,
+where somebody at a terminal asked for it, to a launch which joins theirs. Every tool which
+reads a project names its `workspace`, since the endpoint is the machine's and not a project's.
+
 ## 11. Configuration: files with one role each
 
 Every configuration file has **one clear role, and every setting in it must be justified
@@ -598,6 +613,9 @@ Kept here so they are not relitigated; the section that explains each is in brac
 20. Two requests to compile the same thing are always one compilation: the second is
     referred to the first. A build which is kept up warns when another compiles a step
     differently (§5).
+21. One MCP endpoint for the machine, at Pyrocosm's hub: Fury serves its own tools on an
+    always-on `mcp` service which the hub aggregates under `fury_`; a build an agent
+    starts is the daemon's own, followed by polling and not held open (§10).
 
 ## 14. Layout
 

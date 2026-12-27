@@ -181,6 +181,20 @@ object Building:
       case only :: Nil if only != Plan.jvm => only
       case _                               => Plan.jvm
 
+  // What carries out one plan of a build: the build, the plan, the root of the project, the
+  // artifacts chosen of each module, the universe which was asked for, and the ledger.
+  private type Constructing =
+    (Model.Build, Plan.Planned, Text, Map[Text, List[Text]], Text, Construction.Ledger) =>
+      Exit | BuildFailed.type | BuildCancelled.type
+
+  // The directory of the build file at or above `directory`, as the one place it is, however
+  // it was come to: by this two askings are known to be of the same build file.
+  def root(directory: Text): Text =
+    val found: Text = Buildfile.locate(directory).let(_.parent).let(_.encode).or(directory)
+    safely(java.io.File(found.s).getCanonicalPath.nn.tt).or(found)
+
+  // The build, for whoever asked for it at a terminal. It is known for as long as it is
+  // carried out (`Builds.ask`), so that another asking for the same can be referred to it.
   def run
     ( directory: Text,
       targets:   List[Text],
@@ -191,6 +205,74 @@ object Building:
       halt:      Halting.Halt = Halting.Halt(),
       quiet:     Boolean    = false )
     ( using Stdio, Console, Environment, Monitor, Resident )
+  :   Outcome =
+
+    val asking: Builds.Asking = Builds.ask(root(directory), targets, asked, artifacts, fresh)
+
+    answered(asking):
+      conduct(directory, targets, asked, width, artifacts, fresh, halt):
+        (build, plan, root, chosen, universe, ledger) =>
+          Construction.run
+            ( build, plan, root, width, chosen, universe, fresh, ledger, halt = halt, quiet = quiet,
+              asking = asking )
+
+  // The build, with nobody at a terminal to see it (`Construction.unattended`), for an
+  // `asking` which whoever asked has made already, to follow it by.
+  def unattended
+    ( directory: Text,
+      width:     Int,
+      asking:    Builds.Asking )
+    ( using Stdio, Environment, Monitor )
+  :   Outcome =
+
+    val fresh: Boolean = asking.fresh
+
+    // It is a build like any other to those beside it: it has a name, and its place among them.
+    val halt: Halting.Halt = Halting.open(label(asking.targets), directory, background = true)
+
+    try
+      answered(asking):
+        conduct(directory, asking.targets, asking.universe, width, asking.artifacts, fresh, halt):
+          (build, plan, root, chosen, universe, ledger) =>
+            Construction.unattended
+              ( build, plan, root, width, chosen, universe, fresh, ledger, asking, halt )
+
+    finally halt.close()
+
+  // An asking is over when its build is, however that ends: abandoned, where it was told to
+  // halt or a board of it was left; built; or failed, for the reason the outcome gives.
+  private def answered(asking: Builds.Asking)(outcome: => Outcome): Outcome =
+    try
+      val result: Outcome = outcome
+
+      val abandoned: Boolean =
+        asking.halt.get || asking.watches.exists(_.outcome == Builds.abandoned)
+
+      if abandoned || result == BuildCancelled then asking.close(Builds.abandoned, t"")
+      else if result == Exit.Ok then asking.close(Builds.built, t"")
+      else asking.close(Builds.failed, reason(result))
+
+      result
+    finally asking.close(Builds.failed, t"the build could not be carried out")
+
+  // Why a build ended as it did, where that is not that a step of it failed.
+  private def reason(outcome: Outcome): Text =
+    if outcome == NoBuildFile then NoBuildFile.description
+    else if outcome == CheckFailed then CheckFailed.description
+    else if outcome == NoPlan then NoPlan.description
+    else if outcome == Unfinished then Unfinished.description
+    else t""
+
+  private def conduct
+    ( directory: Text,
+      targets:   List[Text],
+      asked:     Optional[Text],
+      width:     Int,
+      artifacts: List[Text],
+      fresh:     Boolean,
+      halt:      Halting.Halt )
+    ( construct: Constructing )
+    ( using Stdio, Environment )
   :   Outcome =
 
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
@@ -311,10 +393,8 @@ object Building:
                           val count: Int = needed.count { _ => true }
                           Out.println(t"fury: for $universe, which $count of the modules are had for as well:")
                           Out.println(t"")
-                          if halt.stopped then BuildCancelled else
-                            Construction.run
-                              ( build, plan, root, width, Map(), universe, fresh, ledger, halt = halt,
-                                quiet = quiet )
+                          if halt.stopped then BuildCancelled
+                          else construct(build, plan, root, Map(), universe, ledger)
 
                   // A build which was cancelled builds nothing more, for any universe.
                   val outcomes: List[Outcome] = plans.map: plan =>
@@ -331,9 +411,7 @@ object Building:
                         Out.println(t"fury: $label $what, which nothing builds yet")
                         Unfinished
                       else
-                        Construction.run
-                          ( build, plan, root, width, chosen, universe, fresh, ledger, halt = halt,
-                            quiet = quiet )
+                        construct(build, plan, root, chosen, universe, ledger)
 
                   // A module's LIRA file is made when every universe it has a section for is
                   // built: of what each made, the first of them its root.

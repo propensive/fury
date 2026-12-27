@@ -1,0 +1,122 @@
+# Agents, and the MCP server
+
+Fury's daemon is a [Model Context Protocol](https://modelcontextprotocol.io/) server, through
+which an agent asks what has been built and is being built, what a [build file] declares and
+what is wrong with it, and has a build carried out. It answers in JSON, and every answer is
+of what the daemon itself knows: the builds are those the [page which shows
+builds](swarm.md#watching-a-build) charts.
+
+## Connecting
+
+There is nothing to configure. Every Fury daemon serves its tools from its start, and the
+machine's Pyrocosm hub serves them at one address with those of every other Pyrocosm tool
+whose daemon is running, each under its tool's name: Fury's `builds` is `fury_builds`, and
+Fume's `runs` is `fume_runs`.
+
+```sh
+claude mcp add --transport http pyrocosm http://localhost:8090/mcp
+```
+
+Any client which speaks MCP's streamable HTTP transport connects the same way. The address is
+the hub's, which is `http://localhost:8090` unless that port was taken when the hub started.
+
+Things to know:
+
+- The daemon starts with the first `fury` command, and the hub with the first daemon. A
+  client which connects before then finds nothing there, and one which listed the tools
+  before Fury's daemon started lists them again to see Fury's.
+- A daemon serves its own tools on a port of its own as well, which `mcp-port` in
+  `~/.config/fury/config.tel` chooses, and at `/fury/mcp` on the hub while `fury serve` is
+  serving. Their names there have no `fury_` before them.
+- `fury quit` stops the server with the daemon.
+
+## Tools
+
+A parameter with a `?` after it may be left out. A `workspace` is a directory, absolute, and
+names the build file at or above it, as the directory a `fury` command is run in does.
+
+```tabular
+column  Tool
+column  Parameters
+column  Answers with
+row  `builds`    `workspace?`, `limit?`                         the builds the daemon has carried out and is carrying out, those in flight first; those of one build file, where `workspace` is given; twenty, where `limit` is not
+row  `build`     `id`                                           one build: each [step] with how it stands, how far its compiler has got, and the steps it needs
+row  `check`     `workspace`                                    what `fury check` finds in the build file: each error and warning with its code, its place, and the lines it is about
+row  `modules`   `workspace`                                    the [modules][module] and [commands][command] the build file declares
+row  `launch`    `workspace`, `targets`, `universe?`, `fresh?`  starts a build of the modules `targets`, each as `project/module`, and answers at once with the launch
+row  `launched`  `id`                                           a launch: whether it is running, how it ended, all it has printed, and the builds it started
+row  `cancel`    `id`                                           abandons a launch; `true` if it was running
+```
+
+A tool which cannot answer fails with a message which says why, after its code:
+`↯/f.33.24.1 no build is known as 12; builds lists those which are kept`.
+
+```tabular
+column  Code
+column  What happened
+row  `↯/f.33.24.1`  no build has that id
+row  `↯/f.33.24.2`  no launch has that id
+row  `↯/f.33.24.3`  there is no build file at or above the workspace
+row  `↯/f.33.24.4`  the build file has errors, which `check` lists
+row  `↯/f.33.24.5`  no module was named to build
+```
+
+There is one resource, `fury://docs`, which is this page.
+
+## Having a build carried out
+
+`launch` does not wait for the build. It answers at once with a launch, whose `id` names it;
+`launched` is then asked, as often as is wanted, until its `running` is false.
+
+A build an agent starts is a build like any other to those beside it: it is called an animal,
+`fury engine` lists it, and it may be [paused](commands.md#pausing-builds) or put
+[before the others](commands.md#which-build-comes-first) by that name.
+
+```json
+{ "workspace": "/home/will/plays", "targets": ["plays/hamlet"] }
+```
+
+A launch has an `outcome` once it is over: `built`, `failed`, or `abandoned` where it was
+cancelled. Its `output` is what `fury build` would have printed: each step as it ends, every
+compiler diagnostic, and the artifacts which were made. Where a launch failed before anything
+was built, its `reason` says why: the build file has errors, say, or names no such module.
+
+`universe` builds for that [universe], where the JVM is otherwise built for, and `fresh`
+compiles every step and uses nothing which is [kept][cache], as `--universe` and `--no-cache`
+do for `fury build`.
+
+A launch starts a build for each universe which is built, and lists them as its `builds`;
+`build` shows any one of them step by step. The same builds are listed by `builds`, with those
+which were asked for at a terminal.
+
+Things to know:
+
+- A launched build is the daemon's own. It has no terminal, and its environment is the
+  daemon's, which is that of the `fury` command which started the daemon.
+- Two launches of the same modules of the same build file, for the same universe, are one
+  build while the first is being carried out: the second is answered with the first.
+- A launch of what somebody at a terminal is already having built, with `fury build`, joins
+  their build and starts none: its `joined` is true, and it is followed as any launch is, by
+  its `running`, its `outcome` and its `builds`. What that build prints is on their terminal,
+  so the launch's `output` is empty, and `cancel` answers `false`, since the build is theirs
+  to abandon. A `fury build` at a terminal does not join a launch in its turn: it is carried
+  out as well.
+- A launch which is cancelled finishes the steps being compiled, and starts no more.
+- The builds and the launches are the latest fifty of each, until the daemon stops, and their
+  ids start again with the daemon.
+- A [command] of the build file cannot be launched yet: only modules can.
+
+## What is answered
+
+An instant is ISO 8601 text in UTC, and a duration is in milliseconds.
+
+```tabular
+column  Field
+column  Its values
+row  a build's or a launch's `outcome`  `built`, `failed` or `abandoned`; absent while it is running
+row  a step's `standing`                `waiting`, `compiling`, `done`, `failed`, or `skipped` since a step it needs was not built
+row  a diagnostic's `severity`          `error` or `warning`
+```
+
+Each tool publishes the schema of what it answers with, which a client reads when it lists
+the tools.

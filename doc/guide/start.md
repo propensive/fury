@@ -4,8 +4,9 @@ Fury builds a project from a [build file], `build.tel`, which says what the proj
 [modules][module] are and what each is made from. This page installs Fury, writes a first
 build file and builds it. The pages after it cover the [build file](build-file.md) in full,
 [toolchains](toolchains.md), [universes](universes.md), [artifacts](artifacts.md),
-[commands](commands.md), [Rust](rust.md), the [cache](cache.md) and [building on several
-machines](swarm.md); the [reference](reference.md) lists every keyword and subcommand.
+[commands](commands.md), [Rust](rust.md), the [cache](cache.md), [building on several
+machines](swarm.md) and [agents](agents.md); the [reference](reference.md) lists every keyword
+and subcommand.
 
 ## Installing
 

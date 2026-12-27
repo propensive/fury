@@ -131,5 +131,6 @@ listen                  # accept other machines whenever the daemon runs
 listen-port 8092        # where; 8092 is the default
 connect linux-box       # keep a connection to a machine open
 serve                   # serve the page which shows builds
+mcp-port 8095           # where an agent's tools are served; a free port is the default
 log-level fine          # what `fury log` shows
 ```

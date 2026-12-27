@@ -61,6 +61,7 @@ object Builds:
   final class Watch
     ( val id:      Text,
       val label:   Text,
+      val root:    Text,
       val started: Long,
       val steps:   Dag[Text],
       val weights: Map[Text, Double],
@@ -131,15 +132,108 @@ object Builds:
   private val watches: juc.ConcurrentLinkedDeque[Watch] = juc.ConcurrentLinkedDeque()
   private val serial: juca.AtomicLong = juca.AtomicLong(0L)
 
-  // A build which is starting: its steps, each named by its reference and pointing at those
-  // it needs, and the weight of each, which is how much of the chart is its.
-  // `name` is what its invocation is called, where it has a name.
-  def open(label: Text, steps: Dag[Text], weights: Map[Text, Double], name: Text = t""): Watch =
+  // A build which is starting, of the build file in `root`: its steps, each named by its
+  // reference and pointing at those it needs, and the weight of each, which is how much of the
+  // chart is its. `name` is what its invocation is called, where it has a name.
+  def open(label: Text, root: Text, steps: Dag[Text], weights: Map[Text, Double], name: Text = t"")
+  :   Watch =
+
     val number: Long = serial.incrementAndGet()
-    val watch = new Watch(t"$number", label, java.lang.System.currentTimeMillis, steps, weights, name)
+
+    val watch =
+      new Watch(t"$number", label, root, java.lang.System.currentTimeMillis, steps, weights, name)
+
     watches.addFirst(watch)
     while watches.size > kept do watches.pollLast()
     watch
+
+  // One asking for a build, at a terminal or from elsewhere, for as long as it is carried
+  // out and after: of the build file in `root`, of the modules `targets`, for the universe
+  // which was asked for where one was, of the artifacts which were chosen where any were, and
+  // whether afresh. The build tells it of each watch it opens, since one asking may be for
+  // several universes, each a build; and whoever asked sets `halt` to abandon it, where they
+  // are at no terminal whose board they could leave.
+  //
+  // An asking which is being carried out is found by another for the same (`asked`), so that
+  // the second can be referred to the first and nothing is built twice.
+  final class Asking
+    ( val root:      Text,
+      val targets:   List[Text],
+      val universe:  Optional[Text],
+      val artifacts: List[Text],
+      val fresh:     Boolean ):
+
+    val started: Long = java.lang.System.currentTimeMillis
+    val halt: juca.AtomicBoolean = juca.AtomicBoolean(false)
+
+    private val opened: juc.ConcurrentLinkedQueue[Watch] = juc.ConcurrentLinkedQueue()
+    private val outcomes: juca.AtomicReference[Text] = juca.AtomicReference(t"")
+    private val reasons: juca.AtomicReference[Text] = juca.AtomicReference(t"")
+    private val endings: juca.AtomicLong = juca.AtomicLong(0L)
+
+    def note(watch: Watch): Unit = opened.add(watch)
+
+    // The watches opened so far, the first first.
+    def watches: List[Watch] = List.build: all => opened.forEach { watch => all.add(watch.nn) }
+
+    def outcome: Text = outcomes.get.nn
+    def reason: Text = reasons.get.nn
+    def running: Boolean = outcome == t""
+
+    // How long it has taken, or took, in milliseconds.
+    def elapsed: Long =
+      val end: Long = endings.get
+      (if end == 0L then java.lang.System.currentTimeMillis else end) - started
+
+    // Whether this is an asking for the same as another would be.
+    def same
+      ( root:      Text,
+        targets:   List[Text],
+        universe:  Optional[Text],
+        artifacts: List[Text],
+        fresh:     Boolean )
+    :   Boolean =
+
+      this.root == root && this.universe == universe && this.fresh == fresh &&
+        this.targets.to[Set] == targets.to[Set] && this.artifacts.to[Set] == artifacts.to[Set]
+
+    // The asking is over, as `outcome`, for `reason` where it has one. It is over only once.
+    def close(outcome: Text, reason: Text): Unit =
+      if outcomes.compareAndSet(t"", outcome) then
+        reasons.set(reason)
+        endings.set(java.lang.System.currentTimeMillis)
+        askings.remove(this)
+
+  private val askings: juc.ConcurrentLinkedDeque[Asking] = juc.ConcurrentLinkedDeque()
+
+  // An asking which is starting, known from now until it is over to any other for the same.
+  def ask
+    ( root:      Text,
+      targets:   List[Text],
+      universe:  Optional[Text],
+      artifacts: List[Text],
+      fresh:     Boolean )
+  :   Asking =
+
+    val asking: Asking = Asking(root, targets, universe, artifacts, fresh)
+    askings.addFirst(asking)
+    asking
+
+  // The asking for the same which is being carried out, where there is one: the first of
+  // them, should there be several.
+  def asked
+    ( root:      Text,
+      targets:   List[Text],
+      universe:  Optional[Text],
+      artifacts: List[Text],
+      fresh:     Boolean )
+  :   Optional[Asking] =
+
+    val running: List[Asking] =
+      List.build: all => askings.forEach { asking => all.add(asking.nn) }
+
+    running.reverse.seek: asking =>
+      asking.running && asking.same(root, targets, universe, artifacts, fresh)
 
   // Every build which is kept, the newest first.
   def all: List[Watch] =

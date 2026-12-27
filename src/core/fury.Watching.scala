@@ -203,11 +203,13 @@ object Watching:
       val minute: Int = time.getMinute
       t"${time.getHour}:${if minute < 10 then t"0" else t""}$minute"
 
-  // The front-end answers nothing but its own pages.
-  private val unanswered: Http.Request -> Optional[Http.Response] = _ => Unset
+  // Beyond its own pages the front-end answers `/mcp`, as the MCP server: a hub older than
+  // the server's own service finds a tool's server here.
+  private val fallback: Http.Request -> Optional[Http.Response] =
+    request => McpServer.service.answer(request)
 
   val web: Tool.Web =
-    WebService(0, 0.1*Second, unanswered): () =>
+    WebService(0, 0.1*Second, fallback): () =>
       val watching = new Watching()
 
       // A page is first drawn from what the session has when it opens, so it is brought

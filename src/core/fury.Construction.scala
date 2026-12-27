@@ -313,6 +313,10 @@ object Construction:
   // Where what is built of the build file in a directory is kept.
   def home(root: Text)(using Environment): Text = t"$store/${Digests.of(root)}"
 
+  // The plan carried out for whoever asked for it at a terminal: behind a board, where the
+  // terminal will show one, which they may leave to abandon the build. Their `asking` is told
+  // of the build, as it is of one nobody is at a terminal for. A build in the background
+  // (`quiet`) has no terminal, and so no board.
   def run
     ( build:   Model.Build,
       plan:    Plan.Planned,
@@ -325,8 +329,67 @@ object Construction:
       choices: Recipe.Choices        = Recipe.Choices(),
       record:  Optional[Rebuilding.Account] = Unset,
       halt:    Halting.Halt          = Halting.Halt(),
-      quiet:   Boolean               = false )
+      quiet:   Boolean               = false,
+      asking:  Optional[Builds.Asking] = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
+  :   Exit | BuildFailed.type | BuildCancelled.type =
+
+    val board: Optional[Board] = if quiet then Unset else Boards.board(t"fury: build ${plan.label}")
+    val typed: Boolean = !quiet && Halting.typed
+
+    conduct
+      ( build, plan, root, columns, chosen, asked, fresh, ledger, choices, record, halt, quiet, board,
+        asking, typed ): work =>
+      board.lay(work()): (board: Board) =>
+        unsafely:
+          supervise:
+            recover:
+              case Terminal.Error() => work()
+
+            . protect(board.showBoard()(work()))
+
+  // The plan carried out with nobody at a terminal to see it, as the daemon carries out a
+  // build it was asked for from elsewhere (`Headless`): there is no board, each step is
+  // printed as it ends, and the build is abandoned by whoever asked for it (`asking`).
+  def unattended
+    ( build:   Model.Build,
+      plan:    Plan.Planned,
+      root:    Text,
+      columns: Int,
+      chosen:  Map[Text, List[Text]],
+      asked:   Optional[Text],
+      fresh:   Boolean,
+      ledger:  Optional[Ledger],
+      asking:  Builds.Asking,
+      halt:    Halting.Halt )
+    ( using Stdio, Environment, Monitor )
+  :   Exit | BuildFailed.type | BuildCancelled.type =
+
+    conduct
+      ( build, plan, root, columns, chosen, asked, fresh, ledger, Recipe.Choices(), Unset, halt, true,
+        Unset, asking, false )
+      ( _() )
+
+  // `shown` is given the work, and carries it out as it is to be seen: behind the board, or
+  // as it is. `typed` is that someone is at a terminal, whose keys stop a build with no board.
+  private def conduct
+    ( build:    Model.Build,
+      plan:     Plan.Planned,
+      root:     Text,
+      columns:  Int,
+      chosen:   Map[Text, List[Text]],
+      asked:    Optional[Text],
+      fresh:    Boolean,
+      ledger:   Optional[Ledger],
+      choices:  Recipe.Choices,
+      record:   Optional[Rebuilding.Account],
+      halt:     Halting.Halt,
+      quiet:    Boolean,
+      board:    Optional[Board],
+      asking:   Optional[Builds.Asking],
+      typed:    Boolean )
+    ( shown: (() -> Map[Plan.Step, Verdict]) => Map[Plan.Step, Verdict] )
+    ( using Stdio, Environment, Monitor )
   :   Exit | BuildFailed.type | BuildCancelled.type =
 
     val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe, choices)
@@ -610,12 +673,12 @@ object Construction:
             if hash == actual then Nil
             else List(t"${need.module} has the hash $actual, and not $hash which the build file gives")
 
-    // A build in the background has no terminal, and so no board.
-    val board: Optional[Board] = if quiet then Unset else Boards.board(t"fury: build ${plan.label}")
     val journal: Journal = Journal(board, columns)
 
-    // Whether the build has been cancelled: by its board, or by whatever stops its invocation.
-    def cancelled: Boolean = halt.stopped || board.let(_.aborted).or(false)
+    // Whether the build has been cancelled: by its board, by whatever stops its invocation, or
+    // by whoever asked for it from elsewhere.
+    def cancelled: Boolean =
+      halt.stopped || board.let(_.aborted).or(false) || asking.let(_.halt.get).or(false)
 
     // The steps this build is waiting on, each by its name; and when the build was first
     // seen to be cancelled, which is 0 until it is.
@@ -630,7 +693,7 @@ object Construction:
     // has waited as long as it will for them to end: which is no time at all where none of
     // them is being stopped, each being wanted by another build.
     def overdue(): Boolean =
-      if board.absent && !quiet then Halting.keys(halt)
+      if board.absent && typed then Halting.read(halt)
 
       if !cancelled then false else
         halted.compareAndSet(0L, now())
@@ -945,7 +1008,9 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         unsafely:
           Dag(shown.map(_.reference).to[Set]) { reference => named.at(reference).lay(Set[Text]())(needs(_)) }
 
-      Builds.open(plan.label, steps, weights, halt.name)
+      val opened: Builds.Watch = Builds.open(plan.label, root, steps, weights, halt.name)
+      asking.let(_.note(opened))
+      opened
 
     def laid(globs: List[Text]): List[(Text, Text)] =
       globs.bind: glob =>
@@ -1844,14 +1909,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     val work: () -> Map[Plan.Step, Verdict] =
       scala.caps.unsafe.unsafeAssumePure(() => outcome)
 
-    val verdicts: Map[Plan.Step, Verdict] =
-      board.lay(outcome): (board: Board) =>
-        unsafely:
-          supervise:
-            recover:
-              case Terminal.Error() => work()
-
-            . protect(board.showBoard()(work()))
+    val verdicts: Map[Plan.Step, Verdict] = shown(work)
 
     val steps: Int = order.count { _ => true }
     val built: Int = order.count { step => verdicts.at(step).let(_.done).or(false) }
