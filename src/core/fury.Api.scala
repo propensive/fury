@@ -79,6 +79,11 @@ object Api:
     t"how the step stands: `waiting`, `compiling`, `done`, `failed`, or `skipped` since a step " +
       t"it needs was not built"
 
+  private[fury] val joinedMemo: Text =
+    t"whether it joined a build of the same which somebody at a terminal was already having " +
+      t"carried out: what that build prints is on their terminal and not in `output`, and " +
+      t"`cancel` does not abandon it"
+
   private[fury] val outputMemo: Text =
     t"what `fury build` would have printed so far: each step as it ends, and every compiler " +
       t"diagnostic"
@@ -196,6 +201,8 @@ object Api:
       elapsed: Long,
       @memo(t"whether it is still being carried out")
       running: Boolean,
+      @memo(joinedMemo)
+      joined: Boolean,
       @memo(t"how it ended: `built`, `failed` or `abandoned`; absent while it runs")
       outcome: Optional[Text],
       @memo(t"why it failed, where it failed before anything was built")

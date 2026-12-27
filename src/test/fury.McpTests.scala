@@ -224,6 +224,60 @@ object McpTests extends Suite(m"Fury MCP tests"):
           val reason: Text = t"the build has no plan"
           answer == (List(t"lira/nonesuch"), false, t"failed", reason, true, false)
 
+      test(m"a launch joins a build somebody at a terminal is having carried out"):
+        project(source): root =>
+          val terminal: Builds.Asking =
+            Builds.ask(Building.root(root), List(t"lira/nonesuch"), Unset, Nil, false)
+
+          val launch: Api.Launch = Answering.launch(root, List(t"lira/nonesuch"), Unset, Unset)
+          val again: Api.Launch = Answering.launch(root, List(t"lira/nonesuch"), Unset, Unset)
+          val cancelled: Boolean = Answering.cancel(launch.id)
+          terminal.close(Builds.built, t"")
+          val ended: Api.Launch = Answering.launched(launch.id)
+
+          ( launch.joined, launch.running, again.id == launch.id, cancelled, terminal.halt.get,
+            ended.running, ended.outcome, ended.output )
+
+      . assert(_ == (true, true, true, false, false, false, t"built", t""))
+
+      test(m"a launch joins no build which is over, or is of something else"):
+        project(source): root =>
+          val over: Builds.Asking =
+            Builds.ask(Building.root(root), List(t"lira/nonesuch"), Unset, Nil, false)
+
+          over.close(Builds.built, t"")
+
+          val others: List[Builds.Asking] =
+            List
+              ( Builds.ask(Building.root(root), List(t"lira/other"), Unset, Nil, false),
+                Builds.ask(Building.root(root), List(t"lira/nonesuch"), t"nir", Nil, false),
+                Builds.ask(Building.root(root), List(t"lira/nonesuch"), Unset, List(t"x"), false),
+                Builds.ask(Building.root(root), List(t"lira/nonesuch"), Unset, Nil, true),
+                Builds.ask(t"/elsewhere", List(t"lira/nonesuch"), Unset, Nil, false) )
+
+          val launch: Api.Launch = Answering.launch(root, List(t"lira/nonesuch"), Unset, Unset)
+          wait(100)(!Answering.launched(launch.id).running)
+          others.each(_.close(Builds.built, t""))
+          val ended: Api.Launch = Answering.launched(launch.id)
+          (launch.joined, ended.outcome, ended.reason)
+
+      . assert(_ == (false, t"failed", t"the build has no plan"))
+
+      test(m"a build asked for at a terminal is known only while it is carried out"):
+        val asking: Builds.Asking =
+          Builds.ask(t"/denmark", List(t"plays/hamlet"), Unset, Nil, false)
+
+        val during: Boolean =
+          Builds.asked(t"/denmark", List(t"plays/hamlet"), Unset, Nil, false).present
+
+        asking.close(Builds.abandoned, t"")
+        asking.close(Builds.built, t"")
+
+        ( during, Builds.asked(t"/denmark", List(t"plays/hamlet"), Unset, Nil, false).present,
+          asking.outcome )
+
+      . assert(_ == (true, false, t"abandoned"))
+
     suite(m"The server"):
       val client: Text = t"""{"name":"test","version":"0"}"""
 

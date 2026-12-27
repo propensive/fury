@@ -134,7 +134,14 @@ object Building:
     (Model.Build, Plan.Planned, Text, Map[Text, List[Text]], Text, Construction.Ledger) =>
       Exit | BuildFailed.type
 
-  // The build, for whoever asked for it at a terminal.
+  // The directory of the build file at or above `directory`, as the one place it is, however
+  // it was come to: by this two askings are known to be of the same build file.
+  def root(directory: Text): Text =
+    val found: Text = Buildfile.locate(directory).let(_.parent).let(_.encode).or(directory)
+    safely(java.io.File(found.s).getCanonicalPath.nn.tt).or(found)
+
+  // The build, for whoever asked for it at a terminal. It is known for as long as it is
+  // carried out (`Builds.ask`), so that another asking for the same can be referred to it.
   def run
     ( directory: Text,
       targets:   List[Text],
@@ -145,25 +152,52 @@ object Building:
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
-    conduct(directory, targets, asked, width, artifacts, fresh):
-      (build, plan, root, chosen, universe, ledger) =>
-        Construction.run(build, plan, root, width, chosen, universe, fresh, ledger)
+    val asking: Builds.Asking = Builds.ask(root(directory), targets, asked, artifacts, fresh)
 
-  // The build, with nobody at a terminal to see it (`Construction.unattended`).
+    answered(asking):
+      conduct(directory, targets, asked, width, artifacts, fresh):
+        (build, plan, root, chosen, universe, ledger) =>
+          Construction.run(build, plan, root, width, chosen, universe, fresh, ledger, asking)
+
+  // The build, with nobody at a terminal to see it (`Construction.unattended`), for an
+  // `asking` which whoever asked has made already, to follow it by.
   def unattended
     ( directory: Text,
-      targets:   List[Text],
-      asked:     Optional[Text],
       width:     Int,
-      artifacts: List[Text],
-      fresh:     Boolean,
-      asking:    Builds.Unattended )
+      asking:    Builds.Asking )
     ( using Stdio, Environment, Monitor )
   :   Outcome =
 
-    conduct(directory, targets, asked, width, artifacts, fresh):
-      (build, plan, root, chosen, universe, ledger) =>
-        Construction.unattended(build, plan, root, width, chosen, universe, fresh, ledger, asking)
+    val fresh: Boolean = asking.fresh
+
+    answered(asking):
+      conduct(directory, asking.targets, asking.universe, width, asking.artifacts, fresh):
+        (build, plan, root, chosen, universe, ledger) =>
+          Construction.unattended(build, plan, root, width, chosen, universe, fresh, ledger, asking)
+
+  // An asking is over when its build is, however that ends: abandoned, where it was told to
+  // halt or a board of it was left; built; or failed, for the reason the outcome gives.
+  private def answered(asking: Builds.Asking)(outcome: => Outcome): Outcome =
+    try
+      val result: Outcome = outcome
+
+      val abandoned: Boolean =
+        asking.halt.get || asking.watches.exists(_.outcome == Builds.abandoned)
+
+      if abandoned then asking.close(Builds.abandoned, t"")
+      else if result == Exit.Ok then asking.close(Builds.built, t"")
+      else asking.close(Builds.failed, reason(result))
+
+      result
+    finally asking.close(Builds.failed, t"the build could not be carried out")
+
+  // Why a build ended as it did, where that is not that a step of it failed.
+  private def reason(outcome: Outcome): Text =
+    if outcome == NoBuildFile then NoBuildFile.description
+    else if outcome == CheckFailed then CheckFailed.description
+    else if outcome == NoPlan then NoPlan.description
+    else if outcome == Unfinished then Unfinished.description
+    else t""
 
   private def conduct
     ( directory: Text,
