@@ -937,6 +937,37 @@ project plays
 
       . assert(_ == (2, 1))
 
+      test(m"a step's link is never absent while it is put elsewhere, and is left where it says the same"):
+        val directory = java.nio.file.Files.createTempDirectory("fury-point").nn
+        val one = java.nio.file.Files.createDirectory(directory.resolve("hamlet")).nn
+        val other = java.nio.file.Files.createDirectory(directory.resolve("lear")).nn
+        val link = directory.resolve("classes").nn
+        Caching.point(link.toString.tt, one.toString.tt)
+        val missing = java.util.concurrent.atomic.AtomicInteger(0)
+        val going = java.util.concurrent.atomic.AtomicBoolean(true)
+
+        val watcher: Runnable = () =>
+          while going.get do
+            if !java.nio.file.Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS) then missing.incrementAndGet()
+
+        val thread = Thread(watcher)
+        thread.start()
+
+        List.range(0, 2000).each: index =>
+          Caching.point(link.toString.tt, (if index%2 == 0 then other else one).toString.tt)
+
+        going.set(false)
+        thread.join()
+
+        // A link which says the same already is not touched.
+        val before = java.nio.file.Files.getLastModifiedTime(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        Caching.point(link.toString.tt, one.toString.tt)
+        val untouched = java.nio.file.Files.getLastModifiedTime(link, java.nio.file.LinkOption.NOFOLLOW_LINKS) == before
+        val left = if untouched then java.nio.file.Files.list(directory).nn.count else -1L
+        (missing.get, java.nio.file.Files.readSymbolicLink(link) == one, left)
+
+      . assert(_ == (0, true, 3L))
+
       test(m"a model is read as it was written"):
         val model = Scheduling.Model(8)
         model.learn(List(Scheduling.Observation(t"jvm plays/hamlet", 4000L, List((1, 10.0), (2, 4.0)))))
