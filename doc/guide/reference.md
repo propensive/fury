@@ -229,6 +229,7 @@ row  `module`     the step, as `<project>/<module>`
 row  `universe`   the universe it is built for
 row  `option`     an option its compiler is given; one line for each
 row  `classpath`  a universe, a tab, and one entry of the classpath the step's [crossed](universes.md#a-dependency-in-another-universe-as-well) includes have there
+row  `plugin`     a universe, a tab, and the compiler plugin a step is compiled with there, where it has one (Scala Native's)
 row  `cache`      a directory a macro may keep what it makes in, between builds
 ```
 
