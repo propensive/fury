@@ -104,6 +104,39 @@ object Scheduling:
       case _ =>
         Unset
 
+  // The words a policy is named by, offered as a command line is completed: how many steps
+  // are compiled at once, and after that the order they are taken in, which `learned` has
+  // none of. Nothing is offered for the count which follows `fixed`.
+  def suggest(arguments: List[Argument])(using Cli): Unit =
+    def word(name: Text, description: Text): Suggestion =
+      Suggestion(name, description, operand = true)
+
+    val sizes: List[Suggestion] =
+      List
+        ( word(t"fixed", t"compile no more than a number of steps at once, as `fixed 4`"),
+          word(t"unbounded", t"compile every step as soon as it can be"),
+          word(t"learned", t"compile as many at once as this machine has been seen to gain by") )
+
+    val orders: List[Suggestion] =
+      List
+        ( word(t"planned", t"start the step which is earliest in the build's plan"),
+          word(t"critical", t"start the step which the longest chain of steps waits for"),
+          word(t"largest", t"start the step with the most source of its own") )
+
+    arguments match
+      case size :: rest =>
+        summon[Cli].suggest(size, sizes, t"", t"")
+
+        val order: Optional[Argument] = (size(), rest) match
+          case (t"fixed", _ :: order :: _) => order
+          case (t"unbounded", order :: _)  => order
+          case _                           => Unset
+
+        order.let(summon[Cli].suggest(_, orders, t"", t""))
+
+      case _ =>
+        ()
+
   // Whether some words say nothing, which asks what the policy is, or name a policy.
   def asked(words: List[Text]): Boolean =
     val said: List[Text] = words.filter(_ != t"")

@@ -56,12 +56,18 @@ import soundness.*
 object Editing:
   object ui:
     val Editor = Subcommand("editor", "build what an editor is shown, and again as its files change")
+    val Once = Switch("once", false, Nil, "build once, and not again as files change")
 
   // What a build which is kept up for an editor is called, where it is spoken of.
   val label: Text = t"the editor"
 
   // The build is carried out once, and is not kept up.
-  val once: Text = t"--once"
+  val once: Text = Flag.serialize(ui.Once.name)
+
+  // The option of `fury editor`, offered as a command line is completed, unless it is given.
+  def suggest(words: List[Text])(using Cli): Unit =
+    summon[Cli].register(ui.Once, Discoverable.noSuggestions[Unit], Unset)
+    if words.has(once) then summon[Cli].present(ui.Once)
 
   // Modules which are compiled for one universe.
   case class Slice(universe: Text, modules: List[Text])

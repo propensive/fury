@@ -94,7 +94,8 @@ A module is built by its name, which is its project's name, a `/`, and its own:
 fury build plays/hamlet
 ```
 
-Tab-completion offers the modules of the build file.
+[Tab-completion](reference.md#tab-completion) offers the modules of the build file, and the
+options of `build`.
 
 ### The plan
 

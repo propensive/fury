@@ -177,6 +177,30 @@ row  `fury upgrade`                 upgrades Fury to its newest release
 row  `fury quit`                    stops the daemon
 ```
 
+## Tab-completion
+
+Once `fury install` has been run, the shell completes a `fury` command line, and says what
+each thing it offers is:
+
+```tabular
+column  After
+column  What is offered
+row  `fury`                               every subcommand, and each command the build file declares
+row  `fury build`                         the modules of the build file, but for those named already
+row  `fury build --universe`              the universes Fury knows of, and those the build file names
+row  `fury build --artifact`              the artifacts of the modules named, or of every module if none is
+row  `fury schedule`                      `fixed`, `unbounded` and `learned`; and after the first two, the orders
+row  `fury engine pause`                  the builds under way which are not paused
+row  `fury engine resume`                 the builds under way which are paused
+row  `fury engine boost`                  the builds under way which have not been put first
+row  `fury <command>`                     the command's arguments, but for those given already
+row  `fury <command> <argument>`          the cases of the option the argument names, if it names one
+```
+
+A word which begins with a `-` is completed to an option of the subcommand before it, and an
+option which is given is not offered again, unless it may be repeated. A value is completed
+after its option's `=` as it is after a space.
+
 ## Exit statuses
 
 ```tabular
