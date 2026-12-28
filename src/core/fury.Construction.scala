@@ -574,6 +574,13 @@ object Construction:
                   seen.add(entry(0))
                   once.add(entry) )
 
+    // The compiler plugin of each universe a step crosses to which is compiled with one, as
+    // it is kept: what a macro must give a compiler of its own to compile for that universe.
+    def plugged(recipe: Recipe): List[(Text, Text)] =
+      recipe.crossings.map(_.universe).to[Set].to[List].bind: universe =>
+        Backend.of(universe).let(_.plugin).let(Fetching.kept(fetched, _)).lay(List[(Text, Text)]()): jar =>
+          List((universe, jar))
+
     def uncrossed(recipe: Recipe): List[Text] =
       recipe.crossings.bind: crossing =>
         val name: Text = crossing.step.reference
@@ -584,7 +591,8 @@ object Construction:
     // What a step's macros may know of how it is built, as a file whose name is its key, so
     // that it is another file whenever anything in it is otherwise: the module and its
     // universe, each option its compiler is given, and each entry of the classpath it has
-    // for another universe, with somewhere to keep what is linked from it.
+    // for another universe and the plugin that universe is compiled with, with somewhere to
+    // keep what is linked from it.
     def manifest(recipe: Recipe, key: Text, told: List[Text]): Optional[Text] =
       val file: Text = t"$home/manifests/$key.manifest"
 
@@ -594,6 +602,7 @@ object Construction:
             t"universe\t${realms.at(recipe.step).or(plan.universe)}" ) +
           told.map { option => t"option\t$option" } +
           crossed(recipe).bind { (universe, entries) => entries.map { entry => t"classpath\t$universe\t${entry(0)}" } } +
+          plugged(recipe).map { (universe, jar) => t"plugin\t$universe\t$jar" } +
           List(t"cache\t${Construction.scripts}")
 
       path(file).let: target =>

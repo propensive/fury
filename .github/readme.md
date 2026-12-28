@@ -327,6 +327,7 @@ The file's name is the step's key, so it is another file whenever anything in it
 | `universe` | the universe it is built for |
 | `option` | an option its compiler is given, once for each |
 | `classpath` | a universe, a tab, and an entry of the classpath the step's crossed includes have there |
+| `plugin` | a universe, a tab, and the compiler plugin a step is compiled with there, where it has one |
 | `cache` | a directory a macro may keep what it makes in, between builds |
 
 ```
