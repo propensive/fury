@@ -254,7 +254,7 @@ file declares: `check` says that a build file means something, not that it can y
 
 `fury build <project>/<module>` plans the build of one module, shows the plan, and carries it
 out. Tab-completion offers the modules of the `build.tel` at or above the working
-directory. The plan is a DAG of steps, one for each module of the build the named module needs:
+directory, the options of `build`, and the universes and artifacts those are given. The plan is a DAG of steps, one for each module of the build the named module needs:
 those it includes, the one it assembles, and those its toolchain's constituents are built from,
 as a compiler plugin the build builds is. It is drawn in lanes, each step beneath those it needs,
 without the edges which others imply:

@@ -239,6 +239,14 @@ object Halting:
   // The invocations under way, in the order they come in.
   def ranked: List[Halt] = under.order(_.rank.get)
 
+  // The invocations under way which are admitted, by their names and with what each is, as
+  // suggestions for an argument which names one.
+  def suggest(argument: Argument)(admit: Halt => Boolean)(using Cli): Unit =
+    val builds: List[Suggestion] = ranked.filter(admit(_)).map: halt =>
+      Suggestion(halt.name, halt.label, operand = true)
+
+    summon[Cli].suggest(argument, builds, t"", t"")
+
   // What every invocation under way has yet to finish, together.
   def pending: List[Scheduling.Pending] =
     var all: List[Scheduling.Pending] = Nil

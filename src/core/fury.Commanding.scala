@@ -63,8 +63,8 @@ object Commanding:
   // The subcommands which are Fury's own, or Pyrocosm's for every tool.
   val reserved: Set[Text] =
     Set
-      ( t"check", t"build", t"cancel", t"edit", t"editor", t"cache", t"about", t"install", t"quit",
-        t"upgrade", t"swarm", t"serve", t"stop" )
+      ( t"check", t"build", t"cancel", t"schedule", t"engine", t"telemetry", t"edit", t"editor",
+        t"cache", t"about", t"install", t"quit", t"upgrade", t"swarm", t"serve", t"stop" )
 
   // The commands of the build file at or above a directory, but for any with a name of Fury's
   // own, which `fury check` refuses.
@@ -138,22 +138,72 @@ object Commanding:
 
     (values, faults)
 
-  // The arguments of a command, as suggestions for each word after its name which is not the
-  // value of the argument before it.
-  def suggest(command: Model.Command, arguments: List[Argument])(using Cli): Unit =
-    val offered: List[Suggestion] = command.argument.map: argument =>
-      Suggestion(argument.name, argument.default.let { default => t"by default, $default" })
+  // The cases an argument may be given: those of the option it names which the command's
+  // modules have, each once. An argument which names no option may be given anything.
+  private def cases(build: Optional[Model.Build], command: Model.Command, argument: Model.Argument)
+  :   List[Suggestion] =
 
-    def recur(arguments: List[Argument], value: Boolean): Unit = arguments match
+    val found: List[Text] = argument.option.lay(List[Text]()): option =>
+      build.lay(List[Text]()): build =>
+        val declared: Map[Text, Model.Module] = modules(build)
+
+        (command.build.map(_.module) + command.run.map(_.module)).bind: module =>
+          declared.at(module).lay(List[Text]()): module =>
+            options(module).filter(_.name == option).bind(_.`case`.map(_.name))
+
+    val each: List[Text] = List.build: each =>
+      val seen: Set[Text] = Set.build: seen =>
+        found.each: name =>
+          if !seen.has(name) then
+            seen.add(name)
+            each.add(name)
+
+    each.map: name =>
+      val description: Optional[Text] = if argument.default == name then t"the default" else Unset
+      Suggestion(name, description, operand = true)
+
+  // What a command's line is offered as it is completed: its arguments, at each word which
+  // is not the value of the argument before it, but for those it has been given; and for the
+  // value of an argument which names an option, after it or after its `=`, the cases of that
+  // option. The value after an `=` is offered alone, since whatever is offered for a part of
+  // a word is put after the part before it.
+  def suggest(command: Model.Command, arguments: List[Argument], directory: Text)(using Cli): Unit =
+    val build: Optional[Model.Build] = Buildfile.in(directory).let(_.build)
+
+    def name(word: Text): Text =
+      val equals: Int = word.s.indexOf('=')
+      if equals < 0 then word else word.keep(equals)
+
+    val said: List[Text] = arguments.map: (argument: Argument) => name(argument())
+
+    def offered(word: Text): List[Suggestion] = command.argument.bind: argument =>
+      if argument.name != word && said.has(argument.name) then Nil else
+        List(Suggestion(argument.name, argument.default.let { default => t"by default, $default" }))
+
+    def recur(arguments: List[Argument], awaited: Optional[Model.Argument]): Unit = arguments match
       case argument :: rest =>
-        if !value then summon[Cli].suggest(argument, offered, t"", t"")
         val word: Text = argument()
-        recur(rest, !value && command.argument.exists(_.name == word))
+        val key: Text = name(word)
+        val named: Optional[Model.Argument] = command.argument.seek(_.name == key)
+
+        awaited match
+          case expected: Model.Argument if !word.starts(t"--") =>
+            summon[Cli].suggest(argument, cases(build, command, expected), t"", t"")
+            recur(rest, Unset)
+
+          case _ =>
+            if key != word then
+              val values: List[Suggestion] = named.lay(List[Suggestion]())(cases(build, command, _))
+              summon[Cli].suggest(argument, values, t"", t"")
+              recur(rest, Unset)
+            else
+              summon[Cli].suggest(argument, offered(word), t"", t"")
+              recur(rest, named)
 
       case _ =>
         ()
 
-    recur(arguments, false)
+    recur(arguments, Unset)
 
   // What a command builds: its modules, each once, where it is first named; the universes
   // they are built for; the artifacts each chooses; and the cases each chooses of its options.

@@ -75,6 +75,12 @@ object ui:
   val Cache = Subcommand("cache", "say what is kept of earlier builds, or clear it")
   val Clear = Subcommand("clear", "delete everything which is kept of earlier builds")
 
+  // The subcommands which are Fury's own, as its usage lists them: each is matched in
+  // `dispatch`, which is what offers it as a command line is completed, and none may be the
+  // name of a command of a build file (`Commanding.reserved`).
+  val own: List[Subcommand] =
+    List(Check, Build, Cancel, Schedule, Engine, Telemetry, Editing.ui.Editor, Edit, Cache)
+
 object Client uses parasite.threads, surveillance.Watcher:
   def run(): Unit =
     // The completions executive supervises under the global `threads`, a capability it declares it
@@ -165,24 +171,30 @@ private def dispatch()
 
         Exit.Ok
 
-    // The policy the daemon's builds are scheduled by, which a build takes as it starts.
-    case ui.Schedule() :: rest if Scheduling.asked(rest.map { (argument: Argument) => argument() }) =>
+    // The policy the daemon's builds are scheduled by, which a build takes as it starts. The
+    // words which name one are offered here, as a command line is completed.
+    case ui.Schedule() :: rest =>
+      Scheduling.suggest(rest)
       val words: List[Text] = rest.map { (argument: Argument) => argument() }.filter(_ != t"")
 
-      ambient:
-        Scheduling.parse(words).let(Scheduling.choose(_))
-        val now: Text = if words.nil then t"" else t" now"
-        Out.println(t"fury: builds are$now scheduled as `${Scheduling.policy.name}`")
-        Exit.Ok
-
-    case ui.Schedule() :: _ =>
-      ambient:
-        Out.println(t"Usage: fury schedule [fixed <count>|unbounded] [planned|critical|largest]")
-        Tool.UsageError
+      if Scheduling.asked(words) then
+        ambient:
+          Scheduling.parse(words).let(Scheduling.choose(_))
+          val now: Text = if words.nil then t"" else t" now"
+          Out.println(t"fury: builds are$now scheduled as `${Scheduling.policy.name}`")
+          Exit.Ok
+      else
+        ambient:
+          Out.println(t"Usage: fury schedule [fixed <count>|unbounded] [planned|critical|largest]")
+          Tool.UsageError
 
     // Every build of the daemon starts nothing new while it is paused, which leaves the
-    // machine quiet for as long as something else needs it so.
+    // machine quiet for as long as something else needs it so. A build is named by the word
+    // after `pause`, `resume` or `boost`, and those it might be are offered for that word as a
+    // command line is completed: whether or not any of it is written yet, so in each case.
     case ui.Engine() :: ui.Pause() :: name :: _ if name() != t"" =>
+      Halting.suggest(name)(!_.paused.get)
+
       ambient:
         Halting.pause(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
           // What the build is compiling goes on to its end, and the command waits for it.
@@ -192,7 +204,9 @@ private def dispatch()
 
         Exit.Ok
 
-    case ui.Engine() :: ui.Pause() :: _ =>
+    case ui.Engine() :: ui.Pause() :: rest =>
+      rest.head.let(Halting.suggest(_)(!_.paused.get))
+
       ambient:
         val already: Boolean = Scheduling.paused.getAndSet(true)
 
@@ -207,18 +221,24 @@ private def dispatch()
         Exit.Ok
 
     case ui.Engine() :: ui.Resume() :: name :: _ if name() != t"" =>
+      Halting.suggest(name)(_.paused.get)
+
       ambient:
         Halting.resume(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
           Out.println(t"fury: ${halt.name}, ${halt.label}, is resumed")
 
         Exit.Ok
 
-    case ui.Engine() :: ui.Resume() :: _ =>
+    case ui.Engine() :: ui.Resume() :: rest =>
+      rest.head.let(Halting.suggest(_)(_.paused.get))
+
       ambient:
         Out.println(t"fury: builds ${if Halting.resume() then t"are resumed" else t"were not paused"}")
         Exit.Ok
 
     case ui.Engine() :: ui.Boost() :: name :: _ =>
+      Halting.suggest(name)(!_.boosted)
+
       ambient:
         Halting.boost(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
           Out.println(t"fury: ${halt.name}, ${halt.label}, now comes before every other build")
@@ -253,6 +273,7 @@ private def dispatch()
 
     case Editing.ui.Editor() :: rest =>
       val words: List[Text] = rest.map { (argument: Argument) => argument() }
+      Editing.suggest(words)
       val halt: Halting.Halt = halting(Editing.label, summon[Cli].workingDirectory.directory())
 
       // A build which is kept up waits on the command line for Ctrl+C, so it holds the `Cli`
@@ -328,7 +349,7 @@ private def dispatch()
 
       commands.seek { command => Commanding.subcommand(command).unapply(head) } match
         case command: Model.Command =>
-          Commanding.suggest(command, rest)
+          Commanding.suggest(command, rest, directory)
           val words: List[Text] = rest.map { (argument: Argument) => argument() }
           val halt: Halting.Halt = halting(t"command ${command.name}", directory)
 
@@ -352,7 +373,7 @@ private def dispatch()
             finally halt.close()
 
         case _ =>
-          ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, ui.Schedule, ui.Engine, Editing.ui.Editor, ui.Edit) + subcommands))
+          ambient(Fury.usage(ui.own + subcommands))
 
     case _ =>
       val directory: Text = summon[Cli].workingDirectory.directory()
@@ -360,4 +381,4 @@ private def dispatch()
       val subcommands: List[Subcommand] =
         Commanding.declared(directory).map(Commanding.subcommand(_))
 
-      ambient(Fury.usage(List(ui.Check, ui.Build, ui.Cancel, ui.Schedule, ui.Engine, Editing.ui.Editor, ui.Edit) + subcommands))
+      ambient(Fury.usage(ui.own + subcommands))
