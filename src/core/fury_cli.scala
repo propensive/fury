@@ -175,46 +175,24 @@ private def dispatch()
 
       val targets: List[Text] = asked.operands
 
-      // A build asks the `Resident` whether it has a terminal to draw on, and `ambient` is
-      // given the `Resident` too, to ask it the same of what is printed: separation checking
-      // refuses that. Each is vouched pure, since the two do not contend for it: `ambient` does
-      // no more than call it.
-      //
       // A build in the background is not this invocation's to stop: only `fury cancel` does.
       if !asked.strays.nil then
         ambient(Fury.misuse(t"fury build [options] <project>/<module>...", asked.strays))
       else if asked.background then
-        val work: (Stdio, Environment, Text) -> Building.Outcome =
-          scala.caps.unsafe.unsafeAssumePure:
-            (stdio: Stdio, environment: Environment, directory: Text) =>
-              given Stdio = stdio
-              given Environment = environment
-
-              Building.background
-                ( directory, targets, asked.universe, width, asked.artifacts, asked.fresh )
-
         ambient:
-          work(summon[Stdio], summon[Environment], summon[WorkingDirectory].directory())
+          Building.background
+            ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
+              asked.artifacts, asked.fresh )
       else
         val halt: Halting.Halt = halting(Building.label(targets), directory)
-
-        val work: (Stdio, Console, Environment, Text) -> Building.Outcome =
-          scala.caps.unsafe.unsafeAssumePure:
-            (stdio: Stdio, console: Console, environment: Environment, directory: Text) =>
-              given Stdio = stdio
-              given Console = console
-              given Environment = environment
-
-              Building.run
-                ( directory, targets, asked.universe, width, asked.artifacts, asked.fresh, halt )
 
         ambient:
           try
             halt.open()
 
-            work
-              ( summon[Stdio], summon[Console], summon[Environment],
-                summon[WorkingDirectory].directory() )
+            Building.run
+              ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
+                asked.artifacts, asked.fresh, halt )
 
           finally halt.close()
 
@@ -261,19 +239,10 @@ private def dispatch()
     case ui.Engine() :: ui.Pause() :: name :: _ if name() != t"" =>
       Halting.suggest(name)(!_.paused.get)
 
-      // As a build is: what waits for the steps under way asks the `Resident` for a screen.
-      val settle: (Stdio, Console, Environment, Text) -> Boolean =
-        scala.caps.unsafe.unsafeAssumePure:
-          (stdio: Stdio, console: Console, environment: Environment, name: Text) =>
-            given Stdio = stdio
-            given Console = console
-            given Environment = environment
-            Construction.settle(name)
-
       ambient:
         Halting.pause(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
           // What the build is compiling goes on to its end, and the command waits for it.
-          if settle(summon[Stdio], summon[Console], summon[Environment], halt.name)
+          if Construction.settle(halt.name)
           then Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, and nothing is being compiled for it")
           else Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, though ${halt.compiling.get} of its steps are still being compiled")
 
@@ -282,21 +251,12 @@ private def dispatch()
     case ui.Engine() :: ui.Pause() :: rest =>
       rest.head.let(Halting.suggest(_)(!_.paused.get))
 
-      // As a build is: what waits for the steps under way asks the `Resident` for a screen.
-      val settle: (Stdio, Console, Environment) -> Boolean =
-        scala.caps.unsafe.unsafeAssumePure:
-          (stdio: Stdio, console: Console, environment: Environment) =>
-            given Stdio = stdio
-            given Console = console
-            given Environment = environment
-            Construction.settle()
-
       ambient:
         val already: Boolean = Scheduling.paused.getAndSet(true)
 
         // What is being compiled goes on to its end, and the command waits for it, so that
         // whatever follows it has the machine to itself.
-        val quiet: Boolean = settle(summon[Stdio], summon[Console], summon[Environment])
+        val quiet: Boolean = Construction.settle()
         val paused: Text = if already then t"were paused already" else t"are paused"
 
         if quiet then Out.println(t"fury: builds $paused, and nothing is being compiled")
@@ -364,26 +324,11 @@ private def dispatch()
       val surplus: Boolean = !said(rest).nil
       val halt: Halting.Halt = halting(Editing.label, summon[Cli].workingDirectory.directory())
 
-      // A build which is kept up waits on the command line for Ctrl+C, so it holds the `Cli`
-      // which `ambient` is given too, and separation checking refuses that. It is vouched
-      // pure, since the two do not contend for it: `ambient` does no more than call it.
-      val work: (Stdio, Console, Environment, Text) -> Building.Outcome =
-        scala.caps.unsafe.unsafeAssumePure:
-          (stdio: Stdio, console: Console, environment: Environment, directory: Text) =>
-            given Stdio = stdio
-            given Console = console
-            given Environment = environment
-            Editing.run(directory, width, !once, halt)
-
       ambient:
         if !refused.nil || surplus then Fury.misuse(t"fury editor [--once]", refused) else
           try
             halt.open()
-
-            work
-              ( summon[Stdio], summon[Console], summon[Environment],
-                summon[WorkingDirectory].directory() )
-
+            Editing.run(summon[WorkingDirectory].directory(), width, !once, halt)
           finally halt.close()
 
     case ui.Cache() :: ui.Clear() :: rest =>
@@ -455,23 +400,10 @@ private def dispatch()
           val words: List[Text] = rest.map { (argument: Argument) => argument() }
           val halt: Halting.Halt = halting(t"command ${command.name}", directory)
 
-          // As `fury editor` is, since a command may be kept up too.
-          val work: (Stdio, Console, Environment, Text) -> Commanding.Outcome =
-            scala.caps.unsafe.unsafeAssumePure:
-              (stdio: Stdio, console: Console, environment: Environment, directory: Text) =>
-                given Stdio = stdio
-                given Console = console
-                given Environment = environment
-                Commanding.run(directory, command, words, width, halt)
-
           ambient:
             try
               halt.open()
-
-              work
-                ( summon[Stdio], summon[Console], summon[Environment],
-                  summon[WorkingDirectory].directory() )
-
+              Commanding.run(summon[WorkingDirectory].directory(), command, words, width, halt)
             finally halt.close()
 
         case _ =>
