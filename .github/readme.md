@@ -286,13 +286,13 @@ is reported as it ends, with what its compiler said of it, in the plan's order:
 
 ```
 fury: building abacist/core with Scala 3.11.0-73957e0a02a6938a-pro-1.12.0
-  ✓ beneficence/plugin: 5 files in 2.8s
-  ✓ proscenium/universal: 1 file in 0.9s
-  ✓ proscenium/core: 26 files in 6.1s
+  ✓ beneficence/plugin: 5 files in 2s
+  ✓ proscenium/universal: 1 file in 900ms
+  ✓ proscenium/core: 26 files in 6s
 ▌ △ lib/proscenium/src/core/proscenium.Hashtable.scala:35:25: warning ↯/p.1.198
 ▌ unused import
   …
-fury: built abacist/core: 38 steps in 27.8s, into ~/.cache/fury/build/6663590d…
+fury: built abacist/core: 38 steps in 27s, into ~/.cache/fury/build/6663590d…
 ```
 
 A step is compiled against two kinds of thing. What it includes (`include`) is part of it:
@@ -355,11 +355,15 @@ step is printed as it ends. `fury build --background` starts a build and returns
 showing nothing: it goes on in the daemon until it ends or is cancelled.
 
 What a command was asked for is on standard output: the line which says what was built and
-where, with a line for each artifact made; what `fury check` finds; and what `fury engine`,
-`fury schedule`, `fury cache`, `fury telemetry` and `fury edit` report. Everything else is on
-standard error: the plan, each step as it ends, what a compiler says, and every failure, each
+where, with a line for each artifact made; what `fury check` says a build file declares, and
+how many problems it has; and what `fury engine`, `fury schedule`, `fury cache`, `fury
+telemetry` and `fury edit` report. Everything else is on standard error: the plan, each step
+as it ends, what a compiler says, what is wrong with a build file, and every failure, each
 after `fury:` and its code. Nothing is printed with escape sequences where the output is not a
-terminal, or where `NO_COLOR` is set.
+terminal, or where `NO_COLOR` is set. Where the output is not a terminal, where an agent ran
+the command, or with `--terse`, each thing a compiler or `fury check` has to say is one line,
+`src/Foo.scala:12:5: error: ↯/p.1.7 what is wrong`; and in a GitHub Actions workflow each has
+an annotation beside it.
 
 A step which fails is shown with its errors, each with the lines of its source highlighted; the
 steps which need it are not attempted, and the status is 1. The options a step is compiled with

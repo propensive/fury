@@ -34,7 +34,7 @@ package fury
 
 import soundness.*
 
-import pyrocosm.{operands, strays, Block, Inline, TerminalRenderer, Tone, Tool}
+import pyrocosm.{operands, strays, Block, Inline, Manner, TerminalRenderer, Tone, Tool}
 import pyrocosm.standardRendering.given
 
 // Fury's own exit statuses, which are numbered from 32 as every Pyrocosm tool's are: the rest
@@ -81,9 +81,10 @@ object Building:
     val Artifact =
       Flag[Text]("artifact", true, Nil, "make only the artifact at this path; may be repeated")
 
-    // Every option of `fury build`, and those of them which take a value.
+    // Every option of `fury build`, and those of them which take a value. `--terse` is every
+    // Pyrocosm tool's, for a report of a line for each thing it says (`Manner`).
     val valued: List[Flag | Setting] = List(Universe, Artifact)
-    val all: List[Flag | Setting] = List(Force, Background, Universe, Artifact)
+    val all: List[Flag | Setting] = List(Force, Background, Universe, Artifact, Tool.ui.Terse)
 
   // The modules of a build, as `<project>/<module>`, each with its description, or its
   // project's name.
@@ -122,15 +123,17 @@ object Building:
   // What the words after `fury build` ask for: the modules, which are its operands; the
   // universe, as `--universe=<name>` or as `--universe <name>`; each artifact, as
   // `--artifact=<path>` or `--artifact <path>`; whether nothing which was made before is used
-  // (`--force`); whether the build is started and not waited for (`--background`); and the
-  // options which are none of `fury build`'s (`strays`), for it to refuse.
+  // (`--force`); whether the build is started and not waited for (`--background`); whether its
+  // report is to be terse (`--terse`); and the options which are none of `fury build`'s
+  // (`strays`), for it to refuse.
   case class Asked
     ( operands:   List[Text],
       universe:   Optional[Text],
       artifacts:  List[Text],
       fresh:      Boolean    = false,
       background: Boolean    = false,
-      strays:     List[Text] = Nil )
+      strays:     List[Text] = Nil,
+      terse:      Boolean    = false )
 
   // The words after `fury build`, read, and what they are offered as a command line is
   // completed, which reading an option does for it: at each word which names a module, the
@@ -170,6 +173,7 @@ object Building:
     val made: Text is Discoverable = (operand, tab) => artifacts(build, named)
     val fresh: Boolean = Tool.flagPresent(ui.Force)
     val background: Boolean = Tool.flagPresent(ui.Background)
+    val terse: Boolean = Tool.terse
     val universe: Optional[Text] = cli.parameter[Text](ui.Universe)(using summon, offered)
     val chosen: Boolean = ui.Artifact.present(using cli, interpreter, summon, made)
 
@@ -177,7 +181,7 @@ object Building:
       if !chosen then Nil else cli.locate(ui.Artifact).or(Nil).bind: (argument: Argument) =>
         if operands.exists(_.position == argument.position) then Nil else List(argument())
 
-    Asked(named, universe, paths, fresh, background, arguments.strays(ui.all + more))
+    Asked(named, universe, paths, fresh, background, arguments.strays(ui.all + more), terse)
 
   // What a build of some modules is called, where it is spoken of.
   def label(targets: List[Text]): Text =
@@ -193,13 +197,14 @@ object Building:
       targets:   List[Text],
       asked:     Optional[Text],
       width:     Int,
+      manner:    Manner,
       artifacts: List[Text],
       fresh:     Boolean )
     ( using Stdio, Environment, Monitor, Resident )
   :   Outcome =
 
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
-      reading.build.lay[Outcome](Check.failed(reading, width)): build =>
+      reading.build.lay[Outcome](Check.failed(reading, manner)): build =>
         val halt: Halting.Halt = Halting.open(label(targets), directory, background = true)
         val environment: Environment = summon[Environment]
 
@@ -211,7 +216,7 @@ object Building:
             given Stdio = stdios.muteStdio
             given Console = Console(stdios.muteStdio)
             given Environment = environment
-            run(directory, targets, asked, width, artifacts, fresh, halt, quiet = true)
+            run(directory, targets, asked, width, manner, artifacts, fresh, halt, quiet = true)
             ()
 
           catch case _: Throwable => ()
@@ -263,6 +268,7 @@ object Building:
       targets:   List[Text],
       asked:     Optional[Text],
       width:     Int,
+      manner:    Manner,
       artifacts: List[Text] = Nil,
       fresh:     Boolean    = false,
       halt:      Halting.Halt = Halting.Halt(),
@@ -273,14 +279,15 @@ object Building:
     val asking: Builds.Asking = Builds.ask(root(directory), targets, asked, artifacts, fresh)
 
     answered(asking):
-      conduct(directory, targets, asked, width, artifacts, fresh, halt, asking):
+      conduct(directory, targets, asked, width, manner, artifacts, fresh, halt, asking):
         (build, plan, root, chosen, universe, ledger) =>
           Construction.run
-            ( build, plan, root, width, chosen, universe, fresh, ledger, halt = halt, quiet = quiet,
-              asking = asking )
+            ( build, plan, root, width, manner, chosen, universe, fresh, ledger, halt = halt,
+              quiet = quiet, asking = asking )
 
   // The build, with nobody at a terminal to see it (`Construction.unattended`), for an
-  // `asking` which whoever asked has made already, to follow it by.
+  // `asking` which whoever asked has made already, to follow it by. What it says is kept for
+  // whoever asked to read, which is an agent, so its report is terse.
   def unattended
     ( directory: Text,
       width:     Int,
@@ -296,8 +303,8 @@ object Building:
     try
       answered(asking):
         conduct
-          ( directory, asking.targets, asking.universe, width, asking.artifacts, fresh, halt,
-            asking ):
+          ( directory, asking.targets, asking.universe, width, Manner.Terse, asking.artifacts,
+            fresh, halt, asking ):
           (build, plan, root, chosen, universe, ledger) =>
             Construction.unattended
               ( build, plan, root, width, chosen, universe, fresh, ledger, asking, halt )
@@ -342,6 +349,7 @@ object Building:
       targets:   List[Text],
       asked:     Optional[Text],
       width:     Int,
+      manner:    Manner,
       artifacts: List[Text],
       fresh:     Boolean,
       halt:      Halting.Halt,
@@ -351,8 +359,8 @@ object Building:
   :   Outcome =
 
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
-      reading.build.lay[Outcome](unreadable(asking, Check.failed(reading, width))): build =>
-        if !Check.report(reading, width) then unreadable(asking) else
+      reading.build.lay[Outcome](unreadable(asking, Check.failed(reading, manner))): build =>
+        if !Check.report(reading, manner) then unreadable(asking) else
           val universe: Text = asked.or(this.universe(build, targets))
 
           if !Universes.known(universe) then
@@ -477,7 +485,7 @@ object Building:
                     if halt.stopped then Tool.Aborted else
                       if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Err.println(t"")
                       if plans.count { _ => true } > 1 then Err.println(t"fury: for ${plan.universe}:")
-                      show(plan, width)
+                      show(plan, width, manner)
                       Err.println(t"")
 
                       // The plan is that of any universe, and the building only of some yet.
@@ -575,9 +583,14 @@ object Building:
 
     Block.Graph(vertices, edges)
 
-  def show(plan: Plan.Planned, width: Int)(using Stdio, Environment): Unit =
+  // The plan, said before it is carried out, on standard error, as what a build says of how
+  // it goes is. A terse report has how many steps it is, and not the diagram of them: each
+  // step is a line of its own as it ends.
+  def show(plan: Plan.Planned, width: Int, manner: Manner)(using Stdio, Environment): Unit =
     val count: Int = plan.steps.size
     val steps: Text = if count == 1 then t"1 step" else t"$count steps"
-    Err.println(t"$steps to build ${plan.label}, each beneath those it needs:")
-    Err.println(t"")
-    TerminalRenderer().print(List(graph(plan)), width)
+
+    if manner.terse then Err.println(t"$steps to build ${plan.label}") else
+      Err.println(t"$steps to build ${plan.label}, each beneath those it needs:")
+      Err.println(t"")
+      TerminalRenderer().print(List(graph(plan)), width)

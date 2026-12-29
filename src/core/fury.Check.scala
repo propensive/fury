@@ -34,28 +34,35 @@ package fury
 
 import soundness.*
 
-import pyrocosm.{TerminalRenderer, Tool}
+import pyrocosm.{Manner, TerminalRenderer, Tool}
 import pyrocosm.standardRendering.given
 
 // `fury check` (fury.md §15, step 1): find the build file, read it (`Buildfile`), print what it
 // declares, and then what the lint finds in it (`Lint`), each finding with the lines of the
 // file it is about. Nothing is resolved and nothing is built.
 //
+// What is wrong with the build file is printed as every Pyrocosm tool prints a report
+// (`Fury.report`), in the `manner` the invocation calls for: at a terminal each problem with
+// its lines of the file, and to a pipe, an agent or a workflow a line for each. A problem is
+// on standard error, whichever command found it; what `fury check` was asked for, which is
+// what the build file declares and how many problems it has, is on standard output.
+//
 // A build file which cannot be found is ↯/f.33.1; the others are the errors of what reads and
 // checks it, each reported with its own code.
 object Check:
   type Outcome = Exit | Tool.Missing.type | Tool.Failed.type
 
-  def run(directory: Text, width: Int)(using Stdio, Environment): Outcome =
+  def run(directory: Text, manner: Manner)(using Stdio, Environment): Outcome =
     Buildfile.in(directory).lay[Outcome](missing(directory)): reading =>
-      reading.build.lay[Outcome](failed(reading, width, asked = true)): build =>
+      reading.build.lay[Outcome](failed(reading, manner)): build =>
         summarize(reading.file, build)
-        if report(reading, width, asked = true) then Exit.Ok else Tool.Failed
+        if report(reading, manner, asked = true) then Exit.Ok else Tool.Failed
 
-  // The lint's findings, shown, with how many there are: `false` when any is an error. They
-  // are what `fury check` was asked for (`asked`), and are on standard output; to any other
-  // command they are what is wrong with the build file it needs, and are on standard error.
-  def report(reading: Buildfile.Reading, width: Int, asked: Boolean = false)
+  // The lint's findings, shown, with how many there are: `false` when any is an error. How
+  // many is what `fury check` was asked for (`asked`), and is on standard output; to any
+  // other command it is said of the build file it needs, on standard error, as the findings
+  // are for both.
+  def report(reading: Buildfile.Reading, manner: Manner, asked: Boolean = false)
     ( using Stdio, Environment )
   :   Boolean =
 
@@ -65,14 +72,9 @@ object Check:
     val count: Text = t"$errors errors and $warnings warnings"
 
     if !findings.nil then
-      if asked then
-        Out.println(t"")
-        TerminalRenderer().printOut(findings, width)
-        Out.println(count)
-      else
-        Err.println(t"")
-        TerminalRenderer().print(findings, width)
-        Err.println(count)
+      if !manner.terse then Err.println(t"")
+      Fury.report(findings, manner, TerminalRenderer())
+      if asked then Out.println(count) else Err.println(count)
 
     errors == 0
 
@@ -84,15 +86,11 @@ object Check:
 
   // Each problem as Pyrocosm's diagnostic: the file and the position, the code, the message, the
   // lines of the build file around it highlighted as TEL with the place marked, and, after, the
-  // keyword path it was found at. On standard output for `fury check` (`asked`), as its
-  // findings are, and otherwise on standard error.
-  def failed(reading: Buildfile.Reading, width: Int, asked: Boolean = false)
-    ( using Stdio, Environment )
+  // keyword path it was found at; or, in a terse report, as one line.
+  def failed(reading: Buildfile.Reading, manner: Manner)(using Stdio, Environment)
   :   Tool.Failed.type =
 
-    if asked then TerminalRenderer().printOut(reading.problems, width)
-    else TerminalRenderer().print(reading.problems, width)
-
+    Fury.report(reading.problems, manner, TerminalRenderer())
     Tool.Failed
 
   private def summarize(file: Path on Linux, build: Model.Build)(using Stdio): Unit =

@@ -1856,6 +1856,32 @@ project plays
 
       . assert(_ == (true, true, false, t"replace rank-1", true))
 
+      test(m"a step being compiled is in the theme's colour for a series, as its custom property"):
+        val watch = elsinore()
+        val charted = new Watching.Charted(watch)
+        val first: Text = charted.figure.svg
+        watch.advance(t"hamlet", 0.5)
+        charted.refresh()
+        val property: Text = t"var(--pyro-chart-series-1"
+        (first.contains(property), charted.figure.svg.contains(property))
+
+      . assert(_ == (false, true))
+
+      test(m"the dashboard's own words are in its reader's language, and in English otherwise"):
+        def empty(wanted: List[Text]): Sequence[pyrocosm.Block] =
+          new Watching(pyrocosm.Tongue.locale(wanted)).builds()
+
+        given Locale[pyrocosm.Tongue.Chrome] = pyrocosm.Tongue.locale(List(t"de"))
+
+        def one(text: Text): Sequence[pyrocosm.Block] = Sequence(pyrocosm.Block.paragraph(text))
+
+        ( empty(List(t"fr-CA")) == one(t"Aucune construction pour l'instant."),
+          empty(List(t"cy")) == one(t"No builds yet."),
+          new Watching().builds() == one(t"No builds yet."),
+          Phrases.progress(3, 12)(), Phrases.took(Phrases.stepCount(1)(), t"4s")() )
+
+      . assert(_ == (true, true, true, t"3 von 12 Schritten", t"1 Schritt in 4s"))
+
       test(m"a chart which has not moved sends nothing"):
         val watch = elsinore()
         val charted = new Watching.Charted(watch)

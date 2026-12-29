@@ -35,15 +35,20 @@ package fury
 import soundness.*
 
 import fontMetrics.averageFontMetric
-import pyrocosm.{Action, Activity, Block, Event, Hints, Inline, Interface, Panel, Tone, Tool, hints}
-import pyrocosm.WebService
+import pyrocosm.{Actions, Activity, Audience, Block, Charting, Event, Inline, Interface, Panel}
+import pyrocosm.{Timing, Tone, Tongue, Tool, WebService}
 
 // The web front-end, which the daemon serves at `fury serve`: the builds it has carried out,
 // the newest first, and a chart of the one which is chosen. The chart is an annulus of the
 // build's steps: a band for each rank of them, those which need nothing at the centre, each
 // step a sector of its band as wide as it has sources, and filled as far as its compiler has
 // got. It is drawn once, and from then on only the bands in which something moved are sent,
-// over the socket every Pyrocosm front-end keeps with its page.
+// over the socket every Pyrocosm front-end keeps with its page, which is what a chart of
+// Pyrocosm's does when it is shown again (`Charting.Plot`).
+//
+// What the page says around a build is in its reader's language (`Phrases`), as the chrome
+// about it is, which is Pyrocosm's: each session is opened for an `Audience`, whose locale
+// is the configured `language`, or the one the reader's browser asks for.
 object Watching:
   // A step in the chart: its name, and how much of its band is its. How far it has got is
   // no part of it: it is the same step throughout, so that the chart is laid out once.
@@ -62,10 +67,14 @@ object Watching:
   // The chart is gold at its top left and passes through orange to crimson at its bottom
   // right, whichever band a sector is in. Its grout is white, whatever page it is on: what
   // is behind the sectors is not a sheet of the palette's ground but a white ring which they
-  // cover, but for the grout. A sector for which `active` holds, which are numbered in the
-  // order they are drawn in, is filled in the blue of a gauge in a terminal instead: it is a
-  // step which is being compiled.
-  private val gauge: Color in Srgb = Srgb(0.149, 0.545, 0.824)
+  // cover, but for the grout. Those colours are Fury's own, and are the same on every page.
+  //
+  // A sector for which `active` holds, which are numbered in the order they are drawn in, is
+  // a step which is being compiled, and is filled in the first of the colours the page's
+  // theme gives a chart's series instead: the page is sent it as the theme's custom property
+  // (`Charting.themed`), so it is that colour in light and in dark.
+  private val palette: ChartPalette = Charting.palette()
+  private val gauge: Color in Srgb = palette.series.to[List].head.or(palette.foreground)
 
   def styled(active: Int -> Boolean): Chart.Standard =
     new Chart.Standard
@@ -127,8 +136,6 @@ object Watching:
     unsafely:
       Dag(steps.nodes.map(node(_))) { step => steps.successors(step.name).map(node(_)) }
 
-  private def show(svg: Svg): Text = svg.in[Xml].show
-
   // How often a chart is drawn again, at most: no more often than `fastest`, and for no
   // more than one part in `share` of the time, since a large graph takes long to draw.
   private val fastest: Long = 100L
@@ -136,10 +143,13 @@ object Watching:
 
   // A chart of a build, and the figure it is shown as. The steps are laid out once, when the
   // chart is made, and how far each has got is read from the watch whenever it is drawn.
-  // It is drawn again when the watch has changed, and each band whose drawing is not what
-  // was last sent is sent: the page replaces that band, and the rest stay as they are.
-  final class Charted(watch: Builds.Watch):
+  // It is drawn again when the watch has changed, and shown again (`Charting.Plot`), which
+  // sends each band whose drawing is not what was last sent: the page replaces that band, and
+  // the rest stay as they are.
+  final class Charted(watch: Builds.Watch, locale: Locale[Tongue.Chrome] = Tongue.english):
+    private given Locale[Tongue.Chrome] = locale
     private given Node is Progressive = node => watch.completion(node.name)
+    private given ChartPalette = palette
 
     // The steps in the order their sectors are drawn in, which is how a style knows them.
     private val order: java.util.ArrayList[Text] = java.util.ArrayList()
@@ -150,8 +160,6 @@ object Watching:
     private val chart: Drawn = graph(watch).chart(Annulus())
     chart.fit.bands.each { band => band.sectors.each { sector => order.add(sector.node.name) } }
 
-    private val sent: java.util.HashMap[Text, Text] = java.util.HashMap()
-
     @scala.caps.unsafe.untrackedCaptures
     private var revision: Long = watch.revision
 
@@ -161,10 +169,11 @@ object Watching:
     @scala.caps.unsafe.untrackedCaptures
     private var cost: Long = 0L
 
-    val figure: pyrocosm.Figure =
-      val drawing: Chart.Drawing = chart.drawing
-      drawing.parts.to[List].each { (pair: (Svg.Id, Svg.Figure)) => sent.put(pair(0).text, pair(1).in[Xml].show) }
-      pyrocosm.Figure(Inline.text(t"The steps of ${watch.label}, and how far each has got"), show(drawing.in[Svg]))
+    private val plot: Charting.Plot =
+      val alt: List[Inline] = Inline.text(Phrases.chart(watch.label)())
+      Charting.Plot(alt, chart.drawing)
+
+    val figure: pyrocosm.Figure = plot.figure
 
     def refresh(): Unit = synchronized:
       val latest: Long = watch.revision
@@ -173,35 +182,9 @@ object Watching:
 
       if latest != revision && due then
         revision = latest
-        val drawing: Chart.Drawing = chart.drawing
-        lazy val whole: Text = show(drawing.in[Svg])
-
-        drawing.parts.to[List].each: (pair: (Svg.Id, Svg.Figure)) =>
-          val part: Text = pair(0).text
-          val markup: Text = pair(1).in[Xml].show
-
-          if sent.get(part) != markup then
-            sent.put(part, markup)
-            figure.replace(part, markup, whole)
-
+        plot.show(chart.drawing)
         drawn = java.lang.System.currentTimeMillis
         cost = drawn - began
-
-  private def seconds(millis: Long): Text =
-    if millis < 60000L then t"${millis/1000}.${(millis%1000)/100}s"
-    else t"${millis/60000}m ${(millis%60000)/1000}s"
-
-  // When a build started: how long ago, within the hour, and otherwise the hour it was.
-  private def when(started: Long): Text =
-    val minutes: Long = (java.lang.System.currentTimeMillis - started)/60000L
-
-    if minutes < 1L then t"just now"
-    else if minutes == 1L then t"1 minute ago"
-    else if minutes < 60L then t"$minutes minutes ago"
-    else
-      val time = java.time.Instant.ofEpochMilli(started).nn.atZone(java.time.ZoneId.systemDefault).nn
-      val minute: Int = time.getMinute
-      t"${time.getHour}:${if minute < 10 then t"0" else t""}$minute"
 
   // Beyond its own pages the front-end answers `/mcp`, as the MCP server: a hub older than
   // the server's own service finds a tool's server here.
@@ -209,19 +192,22 @@ object Watching:
     request => McpServer.service.answer(request)
 
   val web: Tool.Web =
-    WebService(0, 0.1*Second, fallback): () =>
-      val watching = new Watching()
+    WebService.attending(0, 0.1*Second, fallback): (audience: Audience) =>
+      val watching = new Watching(audience.locale())
 
       // A page is first drawn from what the session has when it opens, so it is brought
       // up to date before then, and is not blank until its first tick.
       watching.refresh()
       WebService.Session(watching.interface, watching.handle, () => watching.refresh())
 
-final class Watching():
+final class Watching(locale: Locale[Tongue.Chrome] = Tongue.english):
   import Watching.*
 
-  private val actions: java.util.concurrent.ConcurrentHashMap[Text, Action] =
-    java.util.concurrent.ConcurrentHashMap()
+  private given Locale[Tongue.Chrome] = locale
+
+  // The action which chooses each build, by the build's id: the same for as long as the
+  // build is listed, and the build is known again by it when it is pressed.
+  private val actions: Actions.Keyed[Text] = Actions.Keyed: (build: Text) => t"build-$build"
 
   private val charts: java.util.concurrent.ConcurrentHashMap[Text, Charted] =
     java.util.concurrent.ConcurrentHashMap()
@@ -235,41 +221,29 @@ final class Watching():
   @volatile
   private var following: Boolean = true
 
-  @scala.caps.unsafe.untrackedCaptures
-  private var lastBuilds: List[Block] = Nil
-
-  @scala.caps.unsafe.untrackedCaptures
-  private var lastContent: List[Block] = Nil
-
-  @scala.caps.unsafe.untrackedCaptures
-  private var lastDetail: List[Block] = Nil
-
-  @scala.caps.unsafe.untrackedCaptures
-  private var lastActivities: List[Activity] = Nil
-
   val builds: pyrocosm.Live[Sequence[Block]] =
-    pyrocosm.Live(Sequence(Block.paragraph(t"No builds yet.")))
+    pyrocosm.Live(Sequence(Block.paragraph(Phrases.noBuilds())))
 
   val content: pyrocosm.Live[Sequence[Block]] =
-    pyrocosm.Live(Sequence(Block.paragraph(t"Start a build with `fury build`.")))
+    pyrocosm.Live(Sequence(Block.paragraph(Phrases.startWith(t"fury build")())))
 
   val detail: pyrocosm.Live[Sequence[Block]] = pyrocosm.Live(Sequence())
 
-  private def action(build: Text): Action =
-    actions.computeIfAbsent(build, build => Action(t"build-${build.nn}")).nn
-
   private def charted(watch: Builds.Watch): Charted =
-    charts.computeIfAbsent(watch.id, _ => new Charted(watch)).nn
+    charts.computeIfAbsent(watch.id, _ => new Charted(watch, locale)).nn
 
-  // The build an action chooses, if it is one of a build's.
-  private def chosen(action: Action): Optional[Text] =
-    Builds.all.map(_.id).seek { build => actions.get(build) == action }
+  // When a build started, as every tool says it (`Timing.ago`), in the reader's language;
+  // and how long one took, as every tool says a duration (`Timing.show`).
+  private def when(started: Long): Text = Timing.ago(Instant.of[Unix](started), locale)
+
+  private def held(watch: Builds.Watch): Text =
+    if paused(watch) then t", ${Phrases.paused()}" else t""
 
   // A press is of a build in the list, which chooses it. Choosing the newest follows the
   // builds again, so that the next to start is shown as it starts.
   def handle(event: Event): Unit = event match
     case Event.Pressed(action) =>
-      chosen(action).let: build =>
+      actions.key(action).let: build =>
         selected = build
         following = Builds.all.head.let(_.id == build).or(false)
         refresh()
@@ -291,15 +265,16 @@ final class Watching():
     // A build is known by the animal its invocation is called, which comes first.
     val title: Text = if watch.name == t"" then watch.label else t"${watch.name} · ${watch.label}"
 
-    val name: Inline =
-      if selected == watch.id then Inline.Toned(Tone.Accent, List(Inline.Strong(Inline.text(title))))
-      else Inline.Textual(title)
+    val state: Text =
+      if watch.running then t"${Phrases.progress(watch.ended, watch.count)()}${held(watch)}"
+      else Phrases.took(Phrases.stepCount(watch.count)(), Timing.show(watch.elapsed))()
 
-    val steps: Text = if watch.count == 1 then t"1 step" else t"${watch.count} steps"
-    val held: Text = if paused(watch) then t", paused" else t""
-    val state: Text = if watch.running then t"${watch.ended} of $steps$held" else t"$steps in ${seconds(watch.elapsed)}"
     val note: List[Inline] = Inline.text(t"${when(watch.started)} · $state")
-    Block.Item(List(Block.Paragraph(List(standing(watch), Inline.Textual(t" "), name))), action(watch.id), note = note)
+    val content: List[Inline] = List(standing(watch), Inline.Textual(t" "), Inline.Textual(title))
+
+    Block.Item
+      ( List(Block.Paragraph(content)), actions(watch.id), note = note,
+        selected = selected == watch.id )
 
   // A build in flight is a card in the masthead, which opens it.
   private def activity(watch: Builds.Watch): Activity =
@@ -307,8 +282,8 @@ final class Watching():
       ( watch.id,
         Inline.text(watch.label),
         pyrocosm.Status.Fraction(watch.fraction),
-        Inline.Destination.Internal(action(watch.id)),
-        Inline.text(t"${watch.ended} of ${watch.count} steps${if paused(watch) then t", paused" else t""}") )
+        Inline.Destination.Internal(actions(watch.id)),
+        Inline.text(t"${Phrases.progress(watch.ended, watch.count)()}${held(watch)}") )
 
   private def named(heading: Text, tone: Tone, steps: List[Text]): List[Block] =
     if steps.nil then Nil else
@@ -328,53 +303,44 @@ final class Watching():
   // gauge.
   private def account(watch: Builds.Watch): List[Block] =
     val outcome: Inline = watch.outcome match
-      case Builds.built     => Inline.Toned(Tone.Success, Inline.text(t"built"))
-      case Builds.failed    => Inline.Toned(Tone.Failure, Inline.text(t"failed"))
-      case Builds.abandoned => Inline.Toned(Tone.Warning, Inline.text(t"abandoned"))
+      case Builds.built     => Inline.Toned(Tone.Success, Inline.text(Phrases.built()))
+      case Builds.failed    => Inline.Toned(Tone.Failure, Inline.text(Phrases.failed()))
+      case Builds.abandoned => Inline.Toned(Tone.Warning, Inline.text(Phrases.abandoned()))
       case _                =>
-        if paused(watch) then Inline.Toned(Tone.Warning, Inline.text(t"paused"))
-        else Inline.Toned(Tone.Accent, Inline.text(t"building"))
+        if paused(watch) then Inline.Toned(Tone.Warning, Inline.text(Phrases.paused()))
+        else Inline.Toned(Tone.Accent, Inline.text(Phrases.building()))
 
-    val time: Text = if watch.running then t"" else t", in ${seconds(watch.elapsed)}"
-    val summary: List[Inline] = List(outcome, Inline.Textual(t"  ${watch.ended} of ${watch.count} steps$time"))
+    val progress: Text = Phrases.progress(watch.ended, watch.count)()
+
+    val said: Text =
+      if watch.running then progress else Phrases.took(progress, Timing.show(watch.elapsed))()
+
+    val summary: List[Inline] = List(outcome, Inline.Textual(t"  $said"))
 
     List(Block.Paragraph(summary)) +
-      named(t"Compiling", Tone.Accent, watch.standing(Builds.Standing.Compiling)) +
-      named(t"Failed", Tone.Failure, watch.standing(Builds.Standing.Failed)) +
-      named(t"Not attempted", Tone.Warning, watch.standing(Builds.Standing.Skipped))
+      named(Phrases.compiling(), Tone.Accent, watch.standing(Builds.Standing.Compiling)) +
+      named(Phrases.failures(), Tone.Failure, watch.standing(Builds.Standing.Failed)) +
+      named(Phrases.notAttempted(), Tone.Warning, watch.standing(Builds.Standing.Skipped))
 
-  // What has changed is shown again. It is called a few times a second for as long as a
-  // page is open, and whenever a build is chosen.
+  // What has changed is shown again: each panel is given what it now holds, and sends it
+  // only if that is not what it held (`settle`). It is called a few times a second for as
+  // long as a page is open, and whenever a build is chosen. An action of a build which is
+  // no longer kept is forgotten.
   def refresh(): Unit = synchronized:
     val all: List[Builds.Watch] = Builds.all
     if following || selected.absent then all.head.let { watch => selected = watch.id }
+    actions.retain: (build: Text) => all.exists(_.id == build)
 
     val listing: List[Block] =
-      if all.nil then List(Block.paragraph(t"No builds yet."))
+      if all.nil then List(Block.paragraph(Phrases.noBuilds()))
       else List(Block.Listing(false, all.map(item)))
 
-    if listing != lastBuilds then
-      lastBuilds = listing
-      builds() = listing.to[Sequence]
-
-    val activities: List[Activity] = all.filter(_.running).map(activity)
-
-    if activities != lastActivities then
-      lastActivities = activities
-      interface.activities() = activities.to[Sequence]
+    builds.settle(listing.to[Sequence])
+    interface.activities.settle(all.filter(_.running).map(activity).to[Sequence])
 
     selected.let { build => all.seek(_.id == build) }.let: watch =>
-      val blocks: List[Block] = report(watch)
-
-      if blocks != lastContent then
-        lastContent = blocks
-        content() = blocks.to[Sequence]
-
-      val said: List[Block] = account(watch)
-
-      if said != lastDetail then
-        lastDetail = said
-        detail() = said.to[Sequence]
+      content.settle(report(watch).to[Sequence])
+      detail.settle(account(watch).to[Sequence])
 
   val interface: Interface =
     Interface
@@ -383,7 +349,7 @@ final class Watching():
           ( Panel
               ( Panel.Id(t"builds"),
                 Panel.Role.Navigation,
-                Inline.text(t"Builds"),
+                Inline.text(Phrases.builds()),
                 builds,
                 Panel.Priority.Important ),
             Panel
@@ -395,6 +361,6 @@ final class Watching():
             Panel
               ( Panel.Id(t"steps"),
                 Panel.Role.Detail,
-                Inline.text(t"Steps"),
+                Inline.text(Phrases.steps()),
                 detail,
                 Panel.Priority.Important ) ) )

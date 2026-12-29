@@ -34,7 +34,7 @@ package fury
 
 import soundness.*
 
-import pyrocosm.Tool
+import pyrocosm.{Manner, Tool}
 
 // What an editor is shown of the build (`fury editor`).
 //
@@ -137,16 +137,21 @@ object Editing:
 
     Rebuilding.inputs(root, file + found.bind(_(0)), found.bind(_(1)))
 
-  def run(directory: Text, width: Int, kept: Boolean, halt: Halting.Halt = Halting.Halt())
+  def run
+    ( directory: Text,
+      width:     Int,
+      manner:    Manner,
+      kept:      Boolean,
+      halt:      Halting.Halt = Halting.Halt() )
     ( using Stdio, Console, Environment, Monitor, Resident, Watcher )
   :   Building.Outcome =
 
     def once(first: Boolean, record: Optional[Rebuilding.Account]): Building.Outcome =
       Buildfile.in(directory).lay[Building.Outcome](Check.missing(directory)): reading =>
-        reading.build.lay[Building.Outcome](Check.failed(reading, width)): build =>
-          if !Check.report(reading, width) then Tool.Failed else
+        reading.build.lay[Building.Outcome](Check.failed(reading, manner)): build =>
+          if !Check.report(reading, manner) then Tool.Failed else
             val root: Text = reading.file.parent.let(_.encode).or(t"/")
-            carry(build, root, width, first, record, halt)
+            carry(build, root, width, manner, first, record, halt)
 
     if !kept then once(true, Unset) else
       Buildfile.locate(directory).lay[Building.Outcome](Check.missing(directory)): file =>
@@ -181,6 +186,7 @@ object Editing:
     ( build:  Model.Build,
       root:   Text,
       width:  Int,
+      manner: Manner,
       first:  Boolean,
       record: Optional[Rebuilding.Account],
       halt:   Halting.Halt )
@@ -217,7 +223,7 @@ object Editing:
 
           case plan: Plan.Planned =>
             Construction.run
-              ( build, plan, root, width, none, slice.universe, choices = choices, record = record,
-                halt = halt )
+              ( build, plan, root, width, manner, none, slice.universe, choices = choices,
+                record = record, halt = halt )
 
       outcomes.seek(_ != Exit.Ok).or(Exit.Ok)

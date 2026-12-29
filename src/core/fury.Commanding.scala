@@ -34,7 +34,7 @@ package fury
 
 import soundness.*
 
-import pyrocosm.{CliBolts, Tool}
+import pyrocosm.{CliBolts, Manner, Tool}
 
 // A `command` of the build file is a subcommand of `fury`: `command test` is run as `fury
 // test`, and is offered when a command line is completed, as each of its arguments is.
@@ -325,6 +325,7 @@ object Commanding:
       command:   Model.Command,
       words:     List[Text],
       width:     Int,
+      manner:    Manner,
       halt:      Halting.Halt = Halting.Halt() )
     ( using Stdio, Console, Environment, Monitor, Resident, Watcher )
   :   Outcome =
@@ -333,8 +334,8 @@ object Commanding:
     // it has since changed.
     def once(first: Boolean, record: Optional[Rebuilding.Account]): Outcome =
       Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
-        reading.build.lay[Outcome](Check.failed(reading, width)): build =>
-          if !Check.report(reading, width) then Tool.Failed else
+        reading.build.lay[Outcome](Check.failed(reading, manner)): build =>
+          if !Check.report(reading, manner) then Tool.Failed else
             val current: Model.Command = build.command.seek(_.name == command.name).or(command)
             val (values, faults) = read(current, words)
             val wrong: List[Text] = faults + (if faults.nil then unchosen(build, current, values) else Nil)
@@ -347,7 +348,7 @@ object Commanding:
               Fury.misuse(synopsis(current))
             else
               val root: Text = reading.file.parent.let(_.encode).or(t"/")
-              carry(build, current, values, root, width, first, record, halt)
+              carry(build, current, values, root, width, manner, first, record, halt)
 
     if command.watch.nil then once(true, Unset) else
       Buildfile.locate(directory).lay[Outcome](Check.missing(directory)): file =>
@@ -375,6 +376,7 @@ object Commanding:
       values:  Map[Text, Text],
       root:    Text,
       width:   Int,
+      manner:  Manner,
       first:   Boolean                       = true,
       record:  Optional[Rebuilding.Account]  = Unset,
       halt:    Halting.Halt                  = Halting.Halt() )
@@ -410,11 +412,11 @@ object Commanding:
 
           // A command which is kept up shows its plan once, and not each time it is built.
           if first then
-            Building.show(plan, width)
+            Building.show(plan, width, manner)
             Err.println(t"")
 
           Construction.run
-            ( build, plan, root, width, chosen, choices = scope.choices, record = record,
+            ( build, plan, root, width, manner, chosen, choices = scope.choices, record = record,
               halt = halt )
 
     val built: Building.Outcome =

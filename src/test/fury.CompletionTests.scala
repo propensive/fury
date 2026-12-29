@@ -172,6 +172,18 @@ object CompletionTests extends Suite(m"Fury completion tests"):
                   (List(t"plays/hamlet"), true, true, t""),
                   (List(t"plays/hamlet"), false, true, t"sjsir") )
 
+      test(m"a terse report is asked for by either name of the option, and is no module"):
+        val each: List[Building.Asked] =
+          List
+            ( asked(t"plays/hamlet"), asked(t"--terse", t"plays/hamlet"),
+              asked(t"plays/hamlet", t"-t") )
+
+        each.map: asked => (asked.operands, asked.terse, asked.strays)
+
+      . assert: read =>
+          val module: List[Text] = List(t"plays/hamlet")
+          read == List((module, false, Nil), (module, true, Nil), (module, true, Nil))
+
       test(m"an option which is none of its own is no module, and is what it refuses"):
         val asked: Building.Asked = this.asked(t"--no-cache", t"plays/hamlet", t"-x", t"--no-cache")
         (asked.operands, asked.fresh, asked.strays)
@@ -207,8 +219,10 @@ object CompletionTests extends Suite(m"Fury completion tests"):
         project(): root => (built(root, t"-"), built(root, t"plays/hamlet", t"--"))
 
       . assert:
-          _ == ( List(t"--artifact", t"--background", t"--force", t"--universe", t"-f"),
-                 List(t"--artifact", t"--background", t"--force", t"--universe") )
+          _ == ( List
+                  ( t"--artifact", t"--background", t"--force", t"--terse", t"--universe", t"-f",
+                    t"-t" ),
+                 List(t"--artifact", t"--background", t"--force", t"--terse", t"--universe") )
 
       test(m"an option which is given is not offered again, unless it may be repeated"):
         project(): root =>
@@ -216,8 +230,8 @@ object CompletionTests extends Suite(m"Fury completion tests"):
             built(root, t"--artifact", t"hamlet.jar", t"--a") )
 
       . assert:
-          _ == ( List(t"--artifact", t"--background", t"--universe"),
-                 List(t"--artifact", t"--force"), List(t"--artifact") )
+          _ == ( List(t"--artifact", t"--background", t"--terse", t"--universe"),
+                 List(t"--artifact", t"--force", t"--terse"), List(t"--artifact") )
 
       test(m"a module is offered after an option which takes no value"):
         project(): root => (built(root, t"--force", t""), built(root, t"--background", t"plays/y"))
@@ -266,7 +280,9 @@ object CompletionTests extends Suite(m"Fury completion tests"):
           (built(scratch.encode, t""), built(scratch.encode, t"--universe", t"s"))
 
       . assert:
-          _ == ( List(t"--artifact", t"--background", t"--force", t"--universe", t"-f"),
+          _ == ( List
+                  ( t"--artifact", t"--background", t"--force", t"--terse", t"--universe", t"-f",
+                    t"-t" ),
                  List(t"sjsir") )
 
     suite(m"Completing `fury editor`"):

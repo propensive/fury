@@ -40,8 +40,8 @@ import soundness.*
 import filesystemBackends.javaBaseFilesystem
 import probates.cancelProbate
 import threads.platformThreads
-import pyrocosm.{Block, Board, Boards, Digests, Filing, Notices, TerminalRenderer, Tool}
-import pyrocosm.Boards.{show as showBoard}
+import pyrocosm.{Block, Board, Boards, Digests, Filing, Manner, Notices, TerminalRenderer}
+import pyrocosm.{Timing, Tool}
 import pyrocosm.standardRendering.given
 
 // The plan, carried out, for the JVM, Scala.js or Scala Native (`Backend`): each step's
@@ -93,9 +93,13 @@ object Construction:
   // How long a build which was cancelled waits for its compilers to stop, in milliseconds.
   private val grace: Long = 2000L
 
-  // What Fury asks of the compiler for its own sake, neither of which changes anything that is
-  // compiled: the code of each diagnostic, and its message with its markup.
-  private val reporting: List[Text] = List(t"-Zbolt-codes", t"-Zsemantic-diagnostics")
+  // What Fury asks of the compiler for its own sake, none of which changes anything that is
+  // compiled: the code of each diagnostic, its message with its markup, and no colour. A
+  // compiler colours its messages with escape sequences unless it is told not to, whoever is
+  // to read them, and they would be in what is printed to a pipe and in a terse line; what is
+  // coloured at a terminal is coloured from the markup, by whatever renders it.
+  private val reporting: List[Text] =
+    List(t"-Zbolt-codes", t"-Zsemantic-diagnostics", t"-color:never")
 
   // What answers a coordinate from beyond the build, or nothing.
   private def supplied(include: Model.Dependency): Optional[List[Text]] =
@@ -162,26 +166,50 @@ object Construction:
 
   private def now(): Long = java.lang.System.currentTimeMillis
 
-  // What the build has to say, in order: a line, or blocks for the renderer. With no board each
-  // is printed as it comes; with one, each is shown on it, and kept to be printed after it.
+  // What the build has to say, in order: a line, what a compiler found, or the trace of one
+  // which crashed. With no board each is printed as it comes; with one, each is shown on it,
+  // and kept to be printed after it.
+  //
+  // All of it is on standard error, since it is how the build went and not what it made. What
+  // a compiler found is printed as every Pyrocosm tool prints a report (`Fury.report`), in the
+  // build's `manner`: each diagnostic with its lines of the source at a terminal, and as one
+  // line, `src/Foo.scala:12:5: error: ↯/p.1.7 what is wrong`, to a pipe, an agent or a
+  // workflow, which has an annotation for it too. A trace is no diagnostic, and a report
+  // would print it as a result, on standard output; so it is printed here, plainly in a terse
+  // report, where a line which is empty is left out as well.
   private enum Entry:
     case Line(text: Text)
-    case Blocks(blocks: List[Block])
+    case Found(diagnostics: List[Block])
+    case Trace(blocks: List[Block])
 
-  private final class Journal(board: Optional[Board], columns: Int)(using Stdio):
+  private final class Journal(board: Optional[Board], columns: Int, manner: Manner)
+    ( using Stdio, Environment ):
+
     private val kept: java.util.concurrent.ConcurrentLinkedQueue[Entry] =
       java.util.concurrent.ConcurrentLinkedQueue()
 
     private def print(entry: Entry): Unit = entry match
-      case Entry.Line(text)     => Err.println(text)
-      case Entry.Blocks(blocks) => TerminalRenderer().print(blocks, columns)
+      case Entry.Line(text) =>
+        if text != t"" || !manner.terse then Err.println(text)
+
+      case Entry.Found(diagnostics) =>
+        Fury.report(diagnostics, manner, TerminalRenderer())
+
+      case Entry.Trace(blocks) =>
+        if manner.terse then Err.println(TerminalRenderer().plain(blocks, columns))
+        else TerminalRenderer().print(blocks, columns)
 
     def line(text: Text): Unit = board.lay(print(Entry.Line(text))): board =>
       kept.add(Entry.Line(text))
       if text != t"" then board.append(Block.paragraph(text))
 
-    def blocks(blocks: List[Block]): Unit = board.lay(print(Entry.Blocks(blocks))): board =>
-      kept.add(Entry.Blocks(blocks))
+    def found(diagnostics: List[Block]): Unit =
+      board.lay(print(Entry.Found(diagnostics))): board =>
+        kept.add(Entry.Found(diagnostics))
+        diagnostics.each(board.append(_))
+
+    def trace(blocks: List[Block]): Unit = board.lay(print(Entry.Trace(blocks))): board =>
+      kept.add(Entry.Trace(blocks))
       blocks.each(board.append(_))
 
     def replay(): Unit = kept.to[List].each(print(_))
@@ -294,15 +322,9 @@ object Construction:
       gauge()
       idle
 
-    val work: () -> Boolean = scala.caps.unsafe.unsafeAssumePure(() => waited())
-
-    board.lay(waited()): (board: Board) =>
-      unsafely:
-        supervise:
-          recover:
-            case Terminal.Error() => work()
-
-          . protect(board.showBoard()(work()))
+    // Behind the board, where there is one; a terminal which will not show it costs the
+    // board and not the wait (`Boards.showing`).
+    unsafely(supervise(Boards.showing(board)(waited())))
 
   def store(using Environment): Text = unsafely(Fury.cachePath(t"build").assume).encode
 
@@ -318,6 +340,7 @@ object Construction:
       plan:    Plan.Planned,
       root:    Text,
       columns: Int,
+      manner:  Manner,
       chosen:  Map[Text, List[Text]] = Map(),
       asked:   Optional[Text]        = Unset,
       fresh:   Boolean               = false,
@@ -330,23 +353,20 @@ object Construction:
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
-    val board: Optional[Board] = if quiet then Unset else Boards.board(t"fury: build ${plan.label}")
+    // A board is a rich report's: a terse one has each step as a line when it ends.
+    val board: Optional[Board] =
+      if quiet then Unset else Boards.board(t"fury: build ${plan.label}", manner)
+
     val typed: Boolean = !quiet && Halting.typed
 
     conduct
-      ( build, plan, root, columns, chosen, asked, fresh, ledger, choices, record, halt, quiet, board,
-        asking, typed ): work =>
-      board.lay(work()): (board: Board) =>
-        unsafely:
-          supervise:
-            recover:
-              case Terminal.Error() => work()
-
-            . protect(board.showBoard()(work()))
+      ( build, plan, root, columns, manner, chosen, asked, fresh, ledger, choices, record, halt,
+        quiet, board, asking, typed ): work =>
+      unsafely(supervise(Boards.showing(board)(work())))
 
   // The plan carried out with nobody at a terminal to see it, as the daemon carries out a
   // build it was asked for from elsewhere (`Headless`): there is no board, each step is
-  // printed as it ends, and the build is abandoned by whoever asked for it (`asking`).
+  // printed as it ends, tersely, and the build is abandoned by whoever asked for it (`asking`).
   def unattended
     ( build:   Model.Build,
       plan:    Plan.Planned,
@@ -362,8 +382,8 @@ object Construction:
   :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
     conduct
-      ( build, plan, root, columns, chosen, asked, fresh, ledger, Recipe.Choices(), Unset, halt, true,
-        Unset, asking, false )
+      ( build, plan, root, columns, Manner.Terse, chosen, asked, fresh, ledger, Recipe.Choices(),
+        Unset, halt, true, Unset, asking, false )
       ( _() )
 
   // `shown` is given the work, and carries it out as it is to be seen: behind the board, or
@@ -373,6 +393,7 @@ object Construction:
       plan:     Plan.Planned,
       root:     Text,
       columns:  Int,
+      manner:   Manner,
       chosen:   Map[Text, List[Text]],
       asked:    Optional[Text],
       fresh:    Boolean,
@@ -678,7 +699,7 @@ object Construction:
             if hash == actual then Nil
             else List(t"${need.module} has the hash $actual, and not $hash which the build file gives")
 
-    val journal: Journal = Journal(board, columns)
+    val journal: Journal = Journal(board, columns, manner)
 
     // Whether the build has been cancelled: by its board, by whatever stops its invocation, or
     // by whoever asked for it from elsewhere.
@@ -1455,15 +1476,11 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           case Compiler.Result.Crash(trace) =>
             if running.follow.present then again else Verdict.Crashed(trace)
 
-    def seconds(millis: Long): Text =
-      val tenths: Long = millis/100
-      t"${tenths/10}.${tenths%10}s"
-
     def notices(notices: List[Compiler.Notice]): Unit =
       val diagnostics: List[Block] = rendered(notices.map(brief(_)), root)
 
       if !diagnostics.nil then
-        journal.blocks(diagnostics)
+        journal.found(diagnostics)
         journal.line(t"")
 
     def report(step: Plan.Step, verdict: Verdict): Unit =
@@ -1481,17 +1498,17 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       case Verdict.Compiled(found, sources, millis, origin) =>
         val files: Text = if sources == 1 then t"1 file" else t"$sources files"
         val from: Text = origin.lay(t"") { origin => t", $origin" }
-        journal.line(t"  ✓ ${step.reference}: $files in ${seconds(millis)}$from")
+        journal.line(t"  ✓ ${step.reference}: $files in ${Timing.show(millis)}$from")
         notices(found)
 
       case Verdict.Failed(found, millis, origin) =>
         val from: Text = origin.lay(t"") { origin => t", $origin" }
-        journal.line(t"  ✗ ${step.reference}: failed in ${seconds(millis)}$from")
+        journal.line(t"  ✗ ${step.reference}: failed in ${Timing.show(millis)}$from")
         notices(found)
 
       case Verdict.Crashed(trace) =>
         journal.line(t"  ✗ ${step.reference}: the compiler crashed")
-        trace.let { trace => journal.blocks(List(Block.Trace.of(trace))) }
+        trace.let: trace => journal.trace(List(Block.Trace.of(trace)))
 
       case Verdict.Cancelled =>
         journal.line(t"  - ${step.reference}: cancelled")
@@ -1865,12 +1882,12 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
         result match
           case Linking.Linked.Done(file, bytes, millis, said) =>
-            journal.line(t"  ✓ $name: ${bytes/1024} KiB in ${seconds(millis)}, at $file")
+            journal.line(t"  ✓ $name: ${bytes/1024} KiB in ${Timing.show(millis)}, at $file")
             said.each { message => journal.line(t"      $message") }
 
           case Linking.Linked.Failed(said, millis) =>
             unlinked.incrementAndGet()
-            journal.line(t"  ✗ $name: not made, in ${seconds(millis)}")
+            journal.line(t"  ✗ $name: not made, in ${Timing.show(millis)}")
             said.each { message => journal.line(t"      $message") }
 
       ended.incrementAndGet()
@@ -1934,7 +1951,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     journal.replay()
     Err.println(t"")
-    val time: Text = seconds(now() - began)
+    val time: Text = Timing.show(now() - began)
 
     val artifacts: Text =
       if links == 0 then t"" else if links == 1 then t" and 1 artifact" else t" and $links artifacts"

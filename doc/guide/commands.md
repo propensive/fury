@@ -19,7 +19,13 @@ row  `--universe <name>`  builds for that universe, where the JVM is otherwise b
 row  `--artifact <path>`  makes only the artifact at that path; may be repeated
 row  `--force`, `-f`      compiles every step, using nothing which is kept, and keeps what it makes in its place
 row  `--background`       starts the build and returns at once, showing nothing of it
+row  `--terse`, `-t`      reports each thing a compiler says as one plain line, with no board and no diagram of the plan
 ```
+
+A report is terse without `--terse` where the output is not a terminal, or where an agent
+ran the command; and in a GitHub Actions workflow each line has an annotation beside it,
+which GitHub shows against its line of the source. `fury check` and `fury editor` take
+`--terse` too.
 
 An option's value may follow it after a space or an `=`, so `--universe sjsir` and
 `--universe=sjsir` are the same. An option which is none of these is refused, as it is by
@@ -62,7 +68,7 @@ each step being compiled. Those steps are listed as cancelled, and the status is
 ```
   - plays/yorick: cancelled
 
-fury: the build of plays/hamlet was cancelled: 0 of 2 steps were built, in 4.0s
+fury: the build of plays/hamlet was cancelled: 0 of 2 steps were built, in 4s
 ```
 
 Nothing of a step which was stopped is kept. Its compiler writes to a directory which
@@ -358,7 +364,7 @@ obviates is not yet acted on.
 ### Running a command again as files change
 
 A command with a `watch` line is carried out, and then again whenever a file it watches
-changes, until Ctrl+C or [`fury cancel`](#stopping-a-build):
+changes, until Ctrl+C or [`fury cancel`](#stopping-a-build), when it ends with status 130:
 
 ```tel fuel
 highlight  watch *  every file the command is built from
@@ -389,7 +395,7 @@ from the same sources with the same options, the second waits for the first and 
 what it made and what its compiler said:
 
 ```
-  ✓ plays/yorick: 1 file in 5.7s, as it was compiled for another build, of plays/hamlet
+  ✓ plays/yorick: 1 file in 5s, as it was compiled for another build, of plays/hamlet
 ```
 
 Two builds which give a module's compiler different options compile it apart. A build
@@ -404,7 +410,7 @@ A step which fails is remembered while the daemon runs, so a build of the same s
 with the same options reports what the compiler said without compiling them again:
 
 ```
-  ✗ plays/yorick: failed in 35.4s, as when it was last compiled
+  ✗ plays/yorick: failed in 35s, as when it was last compiled
 ```
 
 `fury build --force` compiles them regardless.
@@ -456,7 +462,8 @@ fury editor
 ```
 
 `fury editor` compiles what an editor is shown, from the files as they are saved, and
-again whenever one of them or the build file changes, until Ctrl+C or `fury cancel`.
+again whenever one of them or the build file changes, until Ctrl+C or `fury cancel`, when
+it ends with status 130.
 Nothing is linked: an editor is shown what compilers say, and not what is made. `fury
 editor --once` compiles it once and ends, with the statuses of `fury build`. A crate is
 not compiled for an editor yet.

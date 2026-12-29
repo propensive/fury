@@ -182,7 +182,8 @@ object settings:
     mvn"dev.propensive:pyrocosm-bus:$pyrocosm",      // the swarm's wire types
     mvn"dev.propensive:pyrocosm-swarm:$pyrocosm",    // the swarm every daemon is a node of
     mvn"dev.propensive:pyrocosm-mcp:$pyrocosm",      // the MCP server, as a service of the daemon
-    mvn"dev.propensive:pyrocosm-web:$pyrocosm")
+    mvn"dev.propensive:pyrocosm-web:$pyrocosm",
+    mvn"dev.propensive:pyrocosm-charts:$pyrocosm")   // a chart in the theme's colours, redrawn
 
   // The test module's extra surface: a `Suite` and the BinTEL event stream a host reads.
   def testDeps(soundness: String) = soundnessDeps(soundness) ++ Seq(
