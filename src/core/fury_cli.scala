@@ -37,7 +37,7 @@ import soundness.*
 // `pyrocosm.Tool` is imported explicitly, so that it outranks the `Tool` the `soundness.*`
 // wildcard exports (anthology's); `standard` is a package-level extension on it.
 import interpreters.posixInterpreter
-import pyrocosm.{ambient, operands, strays, Manner, Tool}
+import pyrocosm.{ambient, operands, strays, Attend, Manner, Tool}
 import systems.javaBaseSystem
 import threads.platformThreads
 
@@ -119,17 +119,24 @@ object Client uses parasite.threads, surveillance.Watcher:
 // It is given the `Watcher` which a build that is kept up listens to its directories with:
 // a top-level definition can carry no `uses` clause, so `Client`, which has one, gives it.
 // What stops the builds of this invocation (`Halting`), which Ctrl+C does: the signal, where
-// the terminal sends one. `fury cancel` may stop it too, between its being opened and closed,
-// which is while the command runs: a command line which is only being completed opens nothing.
-private def halting(label: Text, directory: Text)(using Cli): Halting.Halt =
+// the terminal sends one, which Pyrocosm watches for as it does for every tool (`Attend`),
+// and tells the invocation of. `fury cancel` may stop it too, between its being opened and
+// closed, which is while the command runs: a command line which is only being completed
+// opens nothing.
+//
+// What stops the invocation is told of the signal on the thread which delivers it, and only
+// sets a flag; it is vouched pure, as what a watch is given must be.
+private case class Stopping(halt: Halting.Halt, watch: Attend.Watch):
+  // How a command which may be stopped ends: with `Tool.Aborted`, status 130, where it was
+  // stopped, by the signal, by a key of its terminal, by its board being left or by `fury
+  // cancel`, whatever it had made by then; and as it ended, otherwise.
+  def outcome[ended >: Tool.Aborted.type](result: ended): ended =
+    if halt.stopped then Tool.Aborted else watch.outcome(result)
+
+private def halting(label: Text, directory: Text)(using Cli): Stopping =
   val halt: Halting.Halt = Halting.Halt(label, directory)
-
-  trap:
-    case profanity.Signal(Interrupt.Int, _, _, _) =>
-      halt.stop()
-      Signal.Response.Accept
-
-  halt
+  val stop: () -> Unit = scala.caps.unsafe.unsafeAssumePure { () => halt.stop() }
+  Stopping(halt, Attend.watch(stop))
 
 // How `fury engine` is written, for whoever writes it otherwise.
 private object Engine:
@@ -187,15 +194,17 @@ private def dispatch()
             ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
               Manner.detect(asked.terse), asked.artifacts, asked.fresh )
       else
-        val halt: Halting.Halt = halting(Building.label(targets), directory)
+        val stopping: Stopping = halting(Building.label(targets), directory)
+        val halt: Halting.Halt = stopping.halt
 
         ambient:
           try
             halt.open()
 
-            Building.run
-              ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
-                Manner.detect(asked.terse), asked.artifacts, asked.fresh, halt )
+            stopping.outcome[Building.Outcome]:
+              Building.run
+                ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
+                  Manner.detect(asked.terse), asked.artifacts, asked.fresh, halt )
 
           finally halt.close()
 
@@ -326,7 +335,11 @@ private def dispatch()
       val terse: Boolean = Tool.terse
       val refused: List[Text] = unknown(rest, List(Editing.ui.Once, Tool.ui.Terse))
       val surplus: Boolean = !said(rest).nil
-      val halt: Halting.Halt = halting(Editing.label, summon[Cli].workingDirectory.directory())
+
+      val stopping: Stopping =
+        halting(Editing.label, summon[Cli].workingDirectory.directory())
+
+      val halt: Halting.Halt = stopping.halt
 
       ambient:
         if !refused.nil || surplus then Fury.misuse(t"fury editor [--once] [--terse]", refused)
@@ -334,8 +347,10 @@ private def dispatch()
           try
             halt.open()
 
-            Editing.run
-              ( summon[WorkingDirectory].directory(), width, Manner.detect(terse), !once, halt )
+            stopping.outcome[Building.Outcome]:
+              Editing.run
+                ( summon[WorkingDirectory].directory(), width, Manner.detect(terse), !once,
+                  halt )
 
           finally halt.close()
 
@@ -406,7 +421,8 @@ private def dispatch()
         case command: Model.Command =>
           Commanding.suggest(command, rest, directory)
           val words: List[Text] = rest.map { (argument: Argument) => argument() }
-          val halt: Halting.Halt = halting(t"command ${command.name}", directory)
+          val stopping: Stopping = halting(t"command ${command.name}", directory)
+          val halt: Halting.Halt = stopping.halt
 
           ambient:
             try
@@ -414,9 +430,10 @@ private def dispatch()
 
               // The words after a command of the build file are its own, so `--terse` is
               // not read of them: its report is terse where it would be without being asked.
-              Commanding.run
-                ( summon[WorkingDirectory].directory(), command, words, width, Manner.detect(),
-                  halt )
+              stopping.outcome[Commanding.Outcome]:
+                Commanding.run
+                  ( summon[WorkingDirectory].directory(), command, words, width,
+                    Manner.detect(), halt )
 
             finally halt.close()
 

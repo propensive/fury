@@ -41,7 +41,6 @@ import filesystemBackends.javaBaseFilesystem
 import probates.cancelProbate
 import threads.platformThreads
 import pyrocosm.{Block, Board, Boards, Digests, Filing, Manner, Notices, TerminalRenderer, Tool}
-import pyrocosm.Boards.{show as showBoard}
 import pyrocosm.standardRendering.given
 
 // The plan, carried out, for the JVM, Scala.js or Scala Native (`Backend`): each step's
@@ -318,15 +317,9 @@ object Construction:
       gauge()
       idle
 
-    val work: () -> Boolean = scala.caps.unsafe.unsafeAssumePure(() => waited())
-
-    board.lay(waited()): (board: Board) =>
-      unsafely:
-        supervise:
-          recover:
-            case Terminal.Error() => work()
-
-          . protect(board.showBoard()(work()))
+    // Behind the board, where there is one; a terminal which will not show it costs the
+    // board and not the wait (`Boards.showing`).
+    unsafely(supervise(Boards.showing(board)(waited())))
 
   def store(using Environment): Text = unsafely(Fury.cachePath(t"build").assume).encode
 
@@ -364,13 +357,7 @@ object Construction:
     conduct
       ( build, plan, root, columns, manner, chosen, asked, fresh, ledger, choices, record, halt,
         quiet, board, asking, typed ): work =>
-      board.lay(work()): (board: Board) =>
-        unsafely:
-          supervise:
-            recover:
-              case Terminal.Error() => work()
-
-            . protect(board.showBoard()(work()))
+      unsafely(supervise(Boards.showing(board)(work())))
 
   // The plan carried out with nobody at a terminal to see it, as the daemon carries out a
   // build it was asked for from elsewhere (`Headless`): there is no board, each step is

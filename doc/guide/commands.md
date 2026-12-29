@@ -364,7 +364,7 @@ obviates is not yet acted on.
 ### Running a command again as files change
 
 A command with a `watch` line is carried out, and then again whenever a file it watches
-changes, until Ctrl+C or [`fury cancel`](#stopping-a-build):
+changes, until Ctrl+C or [`fury cancel`](#stopping-a-build), when it ends with status 130:
 
 ```tel fuel
 highlight  watch *  every file the command is built from
@@ -462,7 +462,8 @@ fury editor
 ```
 
 `fury editor` compiles what an editor is shown, from the files as they are saved, and
-again whenever one of them or the build file changes, until Ctrl+C or `fury cancel`.
+again whenever one of them or the build file changes, until Ctrl+C or `fury cancel`, when
+it ends with status 130.
 Nothing is linked: an editor is shown what compilers say, and not what is made. `fury
 editor --once` compiles it once and ends, with the statuses of `fury build`. A crate is
 not compiled for an editor yet.
