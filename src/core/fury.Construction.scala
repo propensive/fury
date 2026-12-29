@@ -93,9 +93,13 @@ object Construction:
   // How long a build which was cancelled waits for its compilers to stop, in milliseconds.
   private val grace: Long = 2000L
 
-  // What Fury asks of the compiler for its own sake, neither of which changes anything that is
-  // compiled: the code of each diagnostic, and its message with its markup.
-  private val reporting: List[Text] = List(t"-Zbolt-codes", t"-Zsemantic-diagnostics")
+  // What Fury asks of the compiler for its own sake, none of which changes anything that is
+  // compiled: the code of each diagnostic, its message with its markup, and no colour. A
+  // compiler colours its messages with escape sequences unless it is told not to, whoever is
+  // to read them, and they would be in what is printed to a pipe and in a terse line; what is
+  // coloured at a terminal is coloured from the markup, by whatever renders it.
+  private val reporting: List[Text] =
+    List(t"-Zbolt-codes", t"-Zsemantic-diagnostics", t"-color:never")
 
   // What answers a coordinate from beyond the build, or nothing.
   private def supplied(include: Model.Dependency): Optional[List[Text]] =
