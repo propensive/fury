@@ -204,7 +204,8 @@ private def dispatch()
             stopping.outcome[Building.Outcome]:
               Building.run
                 ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
-                  Manner.detect(asked.terse), asked.artifacts, asked.fresh, halt )
+                  Manner.detect(asked.terse), asked.artifacts, asked.fresh, halt,
+                  watch = stopping.watch )
 
           finally halt.close()
 
@@ -250,31 +251,36 @@ private def dispatch()
 
     case ui.Engine() :: ui.Pause() :: name :: _ if name() != t"" =>
       Halting.suggest(name)(!_.paused.get)
+      val watch: Attend.Watch = Attend.watch()
 
       ambient:
         Halting.pause(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
           // What the build is compiling goes on to its end, and the command waits for it.
-          if Construction.settle(halt.name)
+          if Construction.settle(halt.name, watch)
           then Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, and nothing is being compiled for it")
           else Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, though ${halt.compiling.get} of its steps are still being compiled")
 
-        Exit.Ok
+        watch.outcome[Exit | Tool.Aborted.type](Exit.Ok)
 
     case ui.Engine() :: ui.Pause() :: rest =>
       rest.head.let(Halting.suggest(_)(!_.paused.get))
+
+      // The wait is behind a board, which may be left: the command was then interrupted,
+      // and ends as one which was, with the builds paused all the same.
+      val watch: Attend.Watch = Attend.watch()
 
       ambient:
         val already: Boolean = Scheduling.paused.getAndSet(true)
 
         // What is being compiled goes on to its end, and the command waits for it, so that
         // whatever follows it has the machine to itself.
-        val quiet: Boolean = Construction.settle()
+        val quiet: Boolean = Construction.settle(watch = watch)
         val paused: Text = if already then t"were paused already" else t"are paused"
 
         if quiet then Out.println(t"fury: builds $paused, and nothing is being compiled")
         else Out.println(t"fury: builds $paused, though ${Scheduling.active.get} of their steps are still being compiled")
 
-        Exit.Ok
+        watch.outcome[Exit | Tool.Aborted.type](Exit.Ok)
 
     case ui.Engine() :: ui.Resume() :: name :: _ if name() != t"" =>
       Halting.suggest(name)(_.paused.get)
@@ -350,7 +356,7 @@ private def dispatch()
             stopping.outcome[Building.Outcome]:
               Editing.run
                 ( summon[WorkingDirectory].directory(), width, Manner.detect(terse), !once,
-                  halt )
+                  halt, stopping.watch )
 
           finally halt.close()
 
@@ -434,7 +440,7 @@ private def dispatch()
               stopping.outcome[Commanding.Outcome]:
                 Commanding.run
                   ( summon[WorkingDirectory].directory(), command, words, width,
-                    Manner.detect(), halt )
+                    Manner.detect(), halt, stopping.watch )
 
             finally halt.close()
 

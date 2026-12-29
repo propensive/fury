@@ -40,8 +40,8 @@ import soundness.*
 import filesystemBackends.javaBaseFilesystem
 import probates.cancelProbate
 import threads.platformThreads
-import pyrocosm.{Block, Board, Boards, Digests, Filing, Manner, Notices, TerminalRenderer}
-import pyrocosm.{Timing, Tool}
+import pyrocosm.{Attend, Block, Board, Boards, Digests, Filing, Manner, Notices}
+import pyrocosm.{TerminalRenderer, Timing, Tool}
 import pyrocosm.standardRendering.given
 
 // The plan, carried out, for the JVM, Scala.js or Scala Native (`Backend`): each step's
@@ -275,9 +275,14 @@ object Construction:
   // together, where there is a screen for one. It is `false` if the board was left before
   // they had ended, which leaves the daemon paused all the same.
   // With `only`, it is the steps of the build of that name alone which are waited for.
-  def settle(only: Optional[Text] = Unset)(using Stdio, Console, Environment, Monitor, Resident): Boolean =
+  // The invocation's `watch` is told when the board is left, as it is told of the signal.
+  def settle(only: Optional[Text] = Unset, watch: Optional[Attend.Watch] = Unset)
+    ( using Stdio, Console, Environment, Monitor, Resident )
+  :   Boolean =
+
     val seen: java.util.HashSet[Advance] = java.util.HashSet()
     val board: Optional[Board] = Boards.board(t"fury: pausing builds")
+    watch.let(_.attend(board))
 
     def left: Boolean = board.let(_.aborted).or(false)
 
@@ -334,7 +339,9 @@ object Construction:
   // The plan carried out for whoever asked for it at a terminal: behind a board, where the
   // terminal will show one, which they may leave to abandon the build. Their `asking` is told
   // of the build, as it is of one nobody is at a terminal for. A build in the background
-  // (`quiet`) has no terminal, and so no board.
+  // (`quiet`) has no terminal, and so no board. The board is made here, after the invocation
+  // began to watch for an interrupt: its `watch` is told of the board, so that leaving it, by
+  // a key or by the signal while it is on the screen, is the interrupt it watches for.
   def run
     ( build:   Model.Build,
       plan:    Plan.Planned,
@@ -349,13 +356,16 @@ object Construction:
       record:  Optional[Rebuilding.Account] = Unset,
       halt:    Halting.Halt          = Halting.Halt(),
       quiet:   Boolean               = false,
-      asking:  Optional[Builds.Asking] = Unset )
+      asking:  Optional[Builds.Asking] = Unset,
+      watch:   Optional[Attend.Watch] = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
     // A board is a rich report's: a terse one has each step as a line when it ends.
     val board: Optional[Board] =
       if quiet then Unset else Boards.board(t"fury: build ${plan.label}", manner)
+
+    watch.let(_.attend(board))
 
     val typed: Boolean = !quiet && Halting.typed
 

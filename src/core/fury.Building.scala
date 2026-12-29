@@ -34,7 +34,8 @@ package fury
 
 import soundness.*
 
-import pyrocosm.{operands, strays, Block, Inline, Manner, TerminalRenderer, Tone, Tool}
+import pyrocosm.{operands, strays, Attend, Block, Inline, Manner, TerminalRenderer, Tone}
+import pyrocosm.Tool
 import pyrocosm.standardRendering.given
 
 // Fury's own exit statuses, which are numbered from 32 as every Pyrocosm tool's are: the rest
@@ -272,7 +273,8 @@ object Building:
       artifacts: List[Text] = Nil,
       fresh:     Boolean    = false,
       halt:      Halting.Halt = Halting.Halt(),
-      quiet:     Boolean    = false )
+      quiet:     Boolean    = false,
+      watch:     Optional[Attend.Watch] = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
@@ -283,7 +285,7 @@ object Building:
         (build, plan, root, chosen, universe, ledger) =>
           Construction.run
             ( build, plan, root, width, manner, chosen, universe, fresh, ledger, halt = halt,
-              quiet = quiet, asking = asking )
+              quiet = quiet, asking = asking, watch = watch )
 
   // The build, with nobody at a terminal to see it (`Construction.unattended`), for an
   // `asking` which whoever asked has made already, to follow it by. What it says is kept for

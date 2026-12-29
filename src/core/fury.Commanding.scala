@@ -34,7 +34,7 @@ package fury
 
 import soundness.*
 
-import pyrocosm.{CliBolts, Manner, Tool}
+import pyrocosm.{Attend, CliBolts, Manner, Tool}
 
 // A `command` of the build file is a subcommand of `fury`: `command test` is run as `fury
 // test`, and is offered when a command line is completed, as each of its arguments is.
@@ -326,7 +326,8 @@ object Commanding:
       words:     List[Text],
       width:     Int,
       manner:    Manner,
-      halt:      Halting.Halt = Halting.Halt() )
+      halt:      Halting.Halt = Halting.Halt(),
+      watch:     Optional[Attend.Watch] = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident, Watcher )
   :   Outcome =
 
@@ -348,7 +349,7 @@ object Commanding:
               Fury.misuse(synopsis(current))
             else
               val root: Text = reading.file.parent.let(_.encode).or(t"/")
-              carry(build, current, values, root, width, manner, first, record, halt)
+              carry(build, current, values, root, width, manner, first, record, halt, watch)
 
     if command.watch.nil then once(true, Unset) else
       Buildfile.locate(directory).lay[Outcome](Check.missing(directory)): file =>
@@ -379,7 +380,8 @@ object Commanding:
       manner:  Manner,
       first:   Boolean                       = true,
       record:  Optional[Rebuilding.Account]  = Unset,
-      halt:    Halting.Halt                  = Halting.Halt() )
+      halt:    Halting.Halt                  = Halting.Halt(),
+      watch:   Optional[Attend.Watch]        = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
@@ -417,7 +419,7 @@ object Commanding:
 
           Construction.run
             ( build, plan, root, width, manner, chosen, choices = scope.choices, record = record,
-              halt = halt )
+              halt = halt, watch = watch )
 
     val built: Building.Outcome =
       if modules.nil then Exit.Ok else
