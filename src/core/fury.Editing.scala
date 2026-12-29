@@ -63,13 +63,9 @@ object Editing:
   // What a build which is kept up for an editor is called, where it is spoken of.
   val label: Text = t"the editor"
 
-  // The build is carried out once, and is not kept up.
-  val once: Text = Flag.serialize(ui.Once.name)
-
-  // The option of `fury editor`, offered as a command line is completed, unless it is given.
-  def suggest(words: List[Text])(using Cli): Unit =
-    summon[Cli].register(ui.Once, Discoverable.noSuggestions[Unit], Unset)
-    if words.has(once) then summon[Cli].present(ui.Once)
+  // Whether the build is carried out once, and is not kept up: the option of `fury editor`,
+  // which reading it offers as a command line is completed, unless it is given.
+  def once(using Cli, Interpreter): Boolean = Tool.flagPresent(ui.Once)
 
   // Modules which are compiled for one universe.
   case class Slice(universe: Text, modules: List[Text])

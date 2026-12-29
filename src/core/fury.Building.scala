@@ -34,7 +34,7 @@ package fury
 
 import soundness.*
 
-import pyrocosm.{Block, Inline, TerminalRenderer, Tone, Tool}
+import pyrocosm.{operands, strays, Block, Inline, TerminalRenderer, Tone, Tool}
 import pyrocosm.standardRendering.given
 
 // Fury's own exit statuses, which are numbered from 32 as every Pyrocosm tool's are: the rest
@@ -67,9 +67,7 @@ object Building:
       Tool.Aborted.type
 
   // The options of `fury build`, each of which is offered as a command line is completed,
-  // and described in the manual page. They are read by `asked`, and not through these: a word
-  // which follows an option that takes no value is a module, where a `Flag` would have it as
-  // the option's operand.
+  // and described in the manual page, by being read (`asked`).
   object ui:
     val Force =
       Switch("force", false, List('f'), "compile every step, using nothing which is kept")
@@ -83,9 +81,9 @@ object Building:
     val Artifact =
       Flag[Text]("artifact", true, Nil, "make only the artifact at this path; may be repeated")
 
-  // Each way an option may be written.
-  private def spellings(flag: Flag): List[Text] =
-    (flag.name :: flag.aliases).map(Flag.serialize(_))
+    // Every option of `fury build`, and those of them which take a value.
+    val valued: List[Flag | Setting] = List(Universe, Artifact)
+    val all: List[Flag | Setting] = List(Force, Background, Universe, Artifact)
 
   // The modules of a build, as `<project>/<module>`, each with its description, or its
   // project's name.
@@ -121,19 +119,43 @@ object Building:
           if !targets.nil && !targets.has(name) then Nil else module.artifact.map: product =>
             Suggestion(product.path, t"${product.`type`}, of $name", operand = true)
 
-  // What a `fury build` command line is offered as it is completed: at each word which names
-  // a module, the modules of the build file at or above the directory, but for those which
-  // are named already; each option; and for the value of an option, after it or after its
-  // `=`, the universes, or the artifacts of the modules which are named.
+  // What the words after `fury build` ask for: the modules, which are its operands; the
+  // universe, as `--universe=<name>` or as `--universe <name>`; each artifact, as
+  // `--artifact=<path>` or `--artifact <path>`; whether nothing which was made before is used
+  // (`--force`); whether the build is started and not waited for (`--background`); and the
+  // options which are none of `fury build`'s (`strays`), for it to refuse.
+  case class Asked
+    ( operands:   List[Text],
+      universe:   Optional[Text],
+      artifacts:  List[Text],
+      fresh:      Boolean    = false,
+      background: Boolean    = false,
+      strays:     List[Text] = Nil )
+
+  // The words after `fury build`, read, and what they are offered as a command line is
+  // completed, which reading an option does for it: at each word which names a module, the
+  // modules of the build, but for those which are named already; each option, unless it is
+  // given and may be given only once; and for the value of an option, after it or after its
+  // `=`, the universes, or the artifacts of the modules which are named. `more` are options
+  // which are not `fury build`'s own and are taken all the same, each with a value.
   //
-  // The options are registered after the modules are offered, since an option which is
-  // registered before anything is offered is taken to be one of every subcommand.
-  def suggest(arguments: List[Argument], directory: Text)(using Cli): Unit =
-    val build: Optional[Model.Build] = Buildfile.in(directory).let(_.build)
-    val words: List[Text] = arguments.map: (argument: Argument) => argument()
-    val asked: Asked = this.asked(words)
-    val named: List[Text] = asked.operands.filter: word => word != t"" && !word.starts(t"-")
-    val valued: List[Text] = spellings(ui.Universe) + spellings(ui.Artifact)
+  // The options are read after the modules are offered, since an option which is registered
+  // before anything is offered is taken to be one of every subcommand.
+  //
+  // Which words are operands is Pyrocosm's to say (`operands`), given the options which take
+  // a value. An option is read through its `Flag`, but for the values of `--artifact`: a flag
+  // which may be repeated is given every word as far as the next option, so `--artifact
+  // fast.js plays/hamlet` would have the module as an artifact. Its values are those of its
+  // words which are not operands.
+  def asked
+    ( arguments: List[Argument],
+      build:     Optional[Model.Build],
+      more:      List[Flag | Setting] = Nil )
+    ( using cli: Cli, interpreter: Interpreter )
+  :   Asked =
+
+    val operands: List[Argument] = arguments.operands(ui.valued + more)
+    val named: List[Text] = operands.map { (argument: Argument) => argument() }.filter(_ != t"")
 
     // The modules which are not named by any other word than the one they are offered for.
     def unnamed(word: Text): List[Suggestion] =
@@ -142,68 +164,20 @@ object Building:
 
       build.lay(List[Suggestion]())(modules(_)).filter: module => !others.has(module.core)
 
-    def recur(arguments: List[Argument], value: Boolean): Unit = arguments match
-      case argument :: rest =>
-        val word: Text = argument()
-        if !value && !word.starts(t"-") then summon[Cli].suggest(argument, unnamed(word), t"", t"")
-        recur(rest, !value && valued.has(word))
-
-      case _ =>
-        ()
-
-    recur(arguments, false)
+    operands.each: (argument: Argument) => cli.suggest(argument, unnamed(argument()), t"", t"")
 
     val offered: Text is Discoverable = (operand, tab) => universes(build)
     val made: Text is Discoverable = (operand, tab) => artifacts(build, named)
-    summon[Cli].register(ui.Force, Discoverable.noSuggestions[Unit], Unset)
-    summon[Cli].register(ui.Background, Discoverable.noSuggestions[Unit], Unset)
-    summon[Cli].register(ui.Universe, offered, t"universe")
-    summon[Cli].register(ui.Artifact, made, t"path")
+    val fresh: Boolean = Tool.flagPresent(ui.Force)
+    val background: Boolean = Tool.flagPresent(ui.Background)
+    val universe: Optional[Text] = cli.parameter[Text](ui.Universe)(using summon, offered)
+    val chosen: Boolean = ui.Artifact.present(using cli, interpreter, summon, made)
 
-    // An option which is given, and which may be given only once, is not offered again.
-    if asked.fresh then summon[Cli].present(ui.Force)
-    if asked.background then summon[Cli].present(ui.Background)
-    if asked.universe.present then summon[Cli].present(ui.Universe)
+    val paths: List[Text] =
+      if !chosen then Nil else cli.locate(ui.Artifact).or(Nil).bind: (argument: Argument) =>
+        if operands.exists(_.position == argument.position) then Nil else List(argument())
 
-  // What some words of a command line ask for: the universe, as `--universe=<name>` or as
-  // `--universe <name>`, and each artifact, as `--artifact=<path>` or `--artifact <path>`;
-  // with the words which are left.
-  case class Asked
-    ( operands: List[Text], universe: Optional[Text], artifacts: List[Text],
-      fresh: Boolean = false, background: Boolean = false )
-
-  // Nothing which was made before is used, and what is made stands in its place.
-  val forced: List[Text] = spellings(ui.Force)
-
-  // The build is started, and is not waited for.
-  val backgrounded: Text = Flag.serialize(ui.Background.name)
-
-  def asked(words: List[Text]): Asked =
-    val universal: Text = Flag.serialize(ui.Universe.name)
-    val artifact: Text = Flag.serialize(ui.Artifact.name)
-    var universe: Optional[Text] = Unset
-    var awaited: Optional[Text] = Unset
-    var operands: List[Text] = Nil
-    var fresh: Boolean = false
-    var background: Boolean = false
-
-    val artifacts: List[Text] = List.build: artifacts =>
-      def take(flag: Text, value: Text): Unit =
-        if flag == universal then universe = value else artifacts.add(value)
-
-      operands = List.build: operands =>
-        words.each: word =>
-          if awaited.present then
-            awaited.let(take(_, word))
-            awaited = Unset
-          else if forced.has(word) then fresh = true
-          else if word == backgrounded then background = true
-          else if word == universal || word == artifact then awaited = word
-          else if word.starts(t"$universal=") then take(universal, word.skip(universal.length + 1))
-          else if word.starts(t"$artifact=") then take(artifact, word.skip(artifact.length + 1))
-          else operands.add(word)
-
-    Asked(operands, universe, artifacts, fresh, background)
+    Asked(named, universe, paths, fresh, background, arguments.strays(ui.all + more))
 
   // What a build of some modules is called, where it is spoken of.
   def label(targets: List[Text]): Text =

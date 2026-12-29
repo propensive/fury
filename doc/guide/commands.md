@@ -22,13 +22,16 @@ row  `--background`       starts the build and returns at once, showing nothing 
 ```
 
 An option's value may follow it after a space or an `=`, so `--universe sjsir` and
-`--universe=sjsir` are the same.
+`--universe=sjsir` are the same. An option which is none of these is refused, as it is by
+every subcommand: nothing is built, how the command is written is said on standard error,
+and the status is 2.
 
 ```tabular
 column  Status
 column  What happened
 row  0  everything was built
 row  1  the build file has errors, a step failed, or an artifact was not made
+row  2  the command line was not understood
 row  3  there is no `build.tel` at or above the directory
 row  15  the plan is for a universe which nothing builds yet
 row  32  no plan could be made: a module is not in the build, or modules need each other

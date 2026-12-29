@@ -34,7 +34,7 @@ package fury
 
 import soundness.*
 
-import pyrocosm.Tool
+import pyrocosm.{CliBolts, Tool}
 
 // A `command` of the build file is a subcommand of `fury`: `command test` is run as `fury
 // test`, and is offered when a command line is completed, as each of its arguments is.
@@ -57,13 +57,14 @@ import pyrocosm.Tool
 // Fury's own subcommands are not to be had: a command with the name of one is an error of the
 // build file, and is never run.
 object Commanding:
-  type Outcome = Building.Outcome | Tool.UsageError.type | Tool.Unimplemented.type
+  type Outcome = Building.Outcome | Tool.UsageError.type
 
-  // The subcommands which are Fury's own, or Pyrocosm's for every tool.
-  val reserved: Set[Text] =
-    Set
-      ( t"check", t"build", t"cancel", t"schedule", t"engine", t"telemetry", t"edit", t"editor",
-        t"cache", t"about", t"install", t"quit", t"upgrade", t"swarm", t"serve", t"stop" )
+  // The first words of a command line which are Fury's own (`ui.own`), or Pyrocosm's for every
+  // tool (`Tool.reserved`): each list is the one its usage is printed from, so a subcommand
+  // which is added to either is reserved with no more said. `stop` is not among them: it is
+  // a word of `fury serve stop`, and not one a command line begins with, so a command of a
+  // build file may have it.
+  val reserved: Set[Text] = (fury.ui.own.map(_.name) + Tool.reserved.to[List]).to[Set]
 
   // The commands of the build file at or above a directory, but for any with a name of Fury's
   // own, which `fury check` refuses.
@@ -338,11 +339,12 @@ object Commanding:
             val (values, faults) = read(current, words)
             val wrong: List[Text] = faults + (if faults.nil then unchosen(build, current, values) else Nil)
 
+            // A command given words it does not take is a command line which was not
+            // understood, as any is (`↯/f.14.1`): each thing wrong with it is said, and then
+            // how the command is written.
             if !wrong.nil then
-              val label: Text = FuryBolts(FuryBolts.core, 19).label
-              wrong.each { fault => Out.println(t"fury: $label $fault") }
-              usage(current)
-              Tool.UsageError
+              wrong.each: fault => Fury.complain(CliBolts(CliBolts.usage), fault)
+              Fury.misuse(synopsis(current))
             else
               val root: Text = reading.file.parent.let(_.encode).or(t"/")
               carry(build, current, values, root, width, first, record, halt)
@@ -363,9 +365,9 @@ object Commanding:
         Rebuilding.keep[Outcome](t"command ${command.name}", root, halt)(files)(again)
 
   // How a command is given its arguments.
-  private def usage(command: Model.Command)(using Stdio): Unit =
+  private def synopsis(command: Model.Command): Text =
     val arguments: List[Text] = command.argument.map { argument => t"[${argument.name} <value>]" }
-    Out.println(t"usage: fury ${(command.name :: arguments).join(t" ")}")
+    t"fury ${(command.name :: arguments).join(t" ")}"
 
   private def carry
     ( build:   Model.Build,

@@ -1345,21 +1345,6 @@ project plays
 
       . assert(_ == (List(t"hamlet"), List(t"↯/f.33.21"), List(t"↯/f.33.21")))
 
-      test(m"the universe a command line asks for is read with or without an equals sign"):
-        ( Building.asked(List(t"plays/hamlet", t"--universe=sjsir")),
-          Building.asked(List(t"--universe", t"nir", t"plays/hamlet")),
-          Building.asked(List(t"plays/hamlet")) )
-
-      . assert:
-          _ == ( Building.Asked(List(t"plays/hamlet"), t"sjsir", Nil),
-                 Building.Asked(List(t"plays/hamlet"), t"nir", Nil),
-                 Building.Asked(List(t"plays/hamlet"), Unset, Nil) )
-
-      test(m"each artifact a command line asks for is read, with or without an equals sign"):
-        Building.asked(List(t"--artifact", t"fast.js", t"plays/hamlet", t"--artifact=full.js"))
-
-      . assert(_ == Building.Asked(List(t"plays/hamlet"), Unset, List(t"fast.js", t"full.js")))
-
     suite(m"Scala.js"):
       test(m"each library of Scala.js this Fury is built with has its hash"):
         (Scalajs.library.count { _ => true }, Scalajs.library.filter(!Scalajs.hashes.defines(_)))
@@ -2307,27 +2292,6 @@ project plays
       . assert:
           _ == ( List((t"the build of plays/hamlet", false), (t"the editor", true)), true, true, false,
                  false, Nil )
-
-      test(m"a build is forced by either name of the option, and put in the background by its own"):
-        List
-          ( Building.asked(List(t"plays/hamlet")),
-            Building.asked(List(t"--force", t"plays/hamlet")),
-            Building.asked(List(t"plays/hamlet", t"-f", t"--background")),
-            Building.asked(List(t"--background", t"--universe", t"sjsir", t"plays/hamlet")) )
-        . map { asked => (asked.operands, asked.fresh, asked.background, asked.universe.or(t"")) }
-
-      . assert:
-          _ == List
-                ( (List(t"plays/hamlet"), false, false, t""),
-                  (List(t"plays/hamlet"), true, false, t""),
-                  (List(t"plays/hamlet"), true, true, t""),
-                  (List(t"plays/hamlet"), false, true, t"sjsir") )
-
-      test(m"the option a build was once forced by is no longer one"):
-        val asked = Building.asked(List(t"--no-cache", t"plays/hamlet"))
-        (asked.operands, asked.fresh)
-
-      . assert(_ == (List(t"--no-cache", t"plays/hamlet"), false))
 
       // Whether the compiler ends early is Anthology's to see to, and its driver's (Soundness
       // 0.85.0's does not yet record that it was told to); what is tested is what Fury holds

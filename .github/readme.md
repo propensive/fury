@@ -755,7 +755,9 @@ command test
 is run as `fury test`, and its argument is given as `--only Foo` or `--only=Foo`. An argument is
 declared as it is given, with its dashes, and may have a default; a `run` line has its value by
 its name alone, as `$only`. A word which is not a declared argument is an error, and so is an
-operand: a command takes nothing it does not say it takes.
+operand: a command takes nothing it does not say it takes, and one which is given anything else
+says how it is written and ends with status 2, as any subcommand given an option it does not
+take does.
 
 The modules a command builds, and those it runs, are built together, as one plan. That is as far
 as a command is yet carried out: nothing runs a module, extracts from the store or watches a
