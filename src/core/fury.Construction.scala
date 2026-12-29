@@ -41,12 +41,9 @@ import filesystemBackends.javaBaseFilesystem
 import probates.cancelProbate
 import systems.javaBaseSystem
 import threads.platformThreads
-import pyrocosm.{Block, Board, Boards, Digests, Filing, Notices, TerminalRenderer}
+import pyrocosm.{Block, Board, Boards, Digests, Filing, Notices, TerminalRenderer, Tool}
 import pyrocosm.Boards.{show as showBoard}
 import pyrocosm.standardRendering.given
-
-object BuildFailed extends Status(5, t"the build failed")
-object BuildCancelled extends Status(130, t"the build was cancelled")
 
 // The plan, carried out, for the JVM, Scala.js or Scala Native (`Backend`): each step's
 // sources compiled against the output of the steps it includes, a step as soon as those it
@@ -332,7 +329,7 @@ object Construction:
       quiet:   Boolean               = false,
       asking:  Optional[Builds.Asking] = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
-  :   Exit | BuildFailed.type | BuildCancelled.type =
+  :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
     val board: Optional[Board] = if quiet then Unset else Boards.board(t"fury: build ${plan.label}")
     val typed: Boolean = !quiet && Halting.typed
@@ -363,7 +360,7 @@ object Construction:
       asking:  Builds.Asking,
       halt:    Halting.Halt )
     ( using Stdio, Environment, Monitor )
-  :   Exit | BuildFailed.type | BuildCancelled.type =
+  :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
     conduct
       ( build, plan, root, columns, chosen, asked, fresh, ledger, Recipe.Choices(), Unset, halt, true,
@@ -390,7 +387,7 @@ object Construction:
       typed:    Boolean )
     ( shown: (() -> Map[Plan.Step, Verdict]) => Map[Plan.Step, Verdict] )
     ( using Stdio, Environment, Monitor )
-  :   Exit | BuildFailed.type | BuildCancelled.type =
+  :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
     val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe, choices)
     val order: List[Plan.Step] = plan.steps.linearized
@@ -1946,15 +1943,15 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     if stopped && (built < steps || unlinked.get > 0) then
       val target: Text = plan.label
       Out.println(t"fury: the build of $target was cancelled: $built of $steps steps were built, in $time")
-      BuildCancelled
+      Tool.Aborted
     else if built < steps then
       val target: Text = plan.label
       Out.println(t"fury: $target was not built: $built of $steps steps were, in $time")
-      BuildFailed
+      Tool.Failed
     else if unlinked.get > 0 then
       val count: Int = unlinked.get
       Out.println(t"fury: built ${plan.label}, and $count of its $links artifacts were not linked")
-      BuildFailed
+      Tool.Failed
     else
       val reused: Int =
         order.count { step => verdicts.at(step).lay(false) { case Verdict.Reused(_) => true; case _ => false } }

@@ -34,8 +34,7 @@ package fury
 
 import soundness.*
 
-object Misused extends Status(6, t"the command was given arguments it does not take")
-object Unfinished extends Status(7, t"the command has steps which nothing carries out yet")
+import pyrocosm.Tool
 
 // A `command` of the build file is a subcommand of `fury`: `command test` is run as `fury
 // test`, and is offered when a command line is completed, as each of its arguments is.
@@ -58,7 +57,7 @@ object Unfinished extends Status(7, t"the command has steps which nothing carrie
 // Fury's own subcommands are not to be had: a command with the name of one is an error of the
 // build file, and is never run.
 object Commanding:
-  type Outcome = Building.Outcome | Misused.type | Unfinished.type
+  type Outcome = Building.Outcome | Tool.UsageError.type | Tool.Unimplemented.type
 
   // The subcommands which are Fury's own, or Pyrocosm's for every tool.
   val reserved: Set[Text] =
@@ -334,7 +333,7 @@ object Commanding:
     def once(first: Boolean, record: Optional[Rebuilding.Account]): Outcome =
       Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
         reading.build.lay[Outcome](Check.failed(reading, width)): build =>
-          if !Check.report(reading, width) then CheckFailed else
+          if !Check.report(reading, width) then Tool.Failed else
             val current: Model.Command = build.command.seek(_.name == command.name).or(command)
             val (values, faults) = read(current, words)
             val wrong: List[Text] = faults + (if faults.nil then unchosen(build, current, values) else Nil)
@@ -343,7 +342,7 @@ object Commanding:
               val label: Text = FuryBolts(FuryBolts.core, 19).label
               wrong.each { fault => Out.println(t"fury: $label $fault") }
               usage(current)
-              Misused
+              Tool.UsageError
             else
               val root: Text = reading.file.parent.let(_.encode).or(t"/")
               carry(build, current, values, root, width, first, record, halt)
@@ -426,4 +425,4 @@ object Commanding:
     else if undone.nil then Exit.Ok
     else
       undone.each { message => Out.println(t"fury: $label command ${command.name}: $message") }
-      Unfinished
+      Tool.Unimplemented

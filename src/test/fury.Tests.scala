@@ -2591,3 +2591,14 @@ project plays
             ( t"↯/s.118.1/t.3.10/f.33.13.8",
               t"the TEL document is invalid because a scalar value or struct failed a named " +
                 t"validator: a toolchain is referred to by its name, which is in kebab-case" )
+
+    suite(m"Exit statuses"):
+      test(m"every status of Fury's own is in 32–99, and no two are the same"):
+        pyrocosm.Harness.statuses(List(NoPlan, EditFailed))
+
+      . assert(_ == Nil)
+
+      test(m"Fury's own statuses are numbered from 32, in the order they are declared"):
+        List(NoPlan, EditFailed).map(_.code)
+
+      . assert(_ == List(32, 33))

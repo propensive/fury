@@ -275,7 +275,7 @@ $ fury build abacist/core
 ```
 
 A module which is not in the build, a step which needs one which is not, and modules which need
-each other are each reported, with status 4. Dependencies from beyond the build are not steps.
+each other are each reported, with status 32. Dependencies from beyond the build are not steps.
 
 ### Building
 
@@ -354,7 +354,7 @@ step is printed as it ends. `fury build --background` starts a build and returns
 showing nothing: it goes on in the daemon until it ends or is cancelled.
 
 A step which fails is shown with its errors, each with the lines of its source highlighted; the
-steps which need it are not attempted, and the status is 5. The options a step is compiled with
+steps which need it are not attempted, and the status is 1. The options a step is compiled with
 are those of the toolchains it uses and of all they extend, then of its own `tool` blocks: each
 flag and setting as the compiler's option, and each constituent which is a module of the build as
 a compiler plugin.
@@ -509,7 +509,7 @@ module example
 build is for, and `--artifact <path>` (which may be given more than once) only those it names;
 a `build` step of a command makes those its `artifact` lines name, or all of them. Each is
 written beneath the step's output, under `artifacts`, and where it is is said when it is made.
-An artifact which cannot be made is reported with the reason, and the status is 5.
+An artifact which cannot be made is reported with the reason, and the status is 1.
 
 A module which names universes may not need, in one of them, a module which names universes and
 not that one; `fury check` reports it.
@@ -760,7 +760,7 @@ operand: a command takes nothing it does not say it takes.
 The modules a command builds, and those it runs, are built together, as one plan. That is as far
 as a command is yet carried out: nothing runs a module, extracts from the store or watches a
 file, and a step's choice of option changes nothing. Each of these is said, and a
-command with a `run` or an `extract` ends with status 7.
+command with a `run` or an `extract` ends with status 15.
 
 A command may not have the name of one of Fury's own subcommands: `command build` or `command
 check` is an error, which `fury check` reports.

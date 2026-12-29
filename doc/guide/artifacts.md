@@ -229,7 +229,7 @@ those of the universe it is for. So a script is made by a build for `sjsir`: eit
 `--universe sjsir` says so, or the module names that universe alone and is built for it
 without being told. An artifact for a platform, as `exe/linux/arm64` is, has the build for
 that platform planned for it. An artifact which cannot be made is reported with its
-reason, and the status is 5.
+reason, and the status is 1.
 
 An artifact is kept in the [cache] as a step is, so one whose inputs have not changed is
 copied into place and not linked again.

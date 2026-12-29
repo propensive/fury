@@ -126,7 +126,7 @@ A larger build has a lane for each chain of steps:
 ```
 
 A module the build file does not have, a step which needs one it does not have, and
-modules which need each other are reported here, with status 4.
+modules which need each other are reported here, with status 32.
 
 ### The steps
 
@@ -149,7 +149,7 @@ Escape or Ctrl+C [stops a build](commands.md#stopping-a-build): no further step 
 the compilers of those being compiled are stopped, and the status is 130.
 
 A step which fails is shown with its errors, each with its source lines; the steps which
-need it are not attempted, and the status is 5.
+need it are not attempted, and the status is 1.
 
 ### Building it again
 

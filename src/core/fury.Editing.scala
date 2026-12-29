@@ -34,6 +34,8 @@ package fury
 
 import soundness.*
 
+import pyrocosm.Tool
+
 // What an editor is shown of the build (`fury editor`).
 //
 // A source file may be compiled in more than one way: for each universe its module is built
@@ -146,7 +148,7 @@ object Editing:
     def once(first: Boolean, record: Optional[Rebuilding.Account]): Building.Outcome =
       Buildfile.in(directory).lay[Building.Outcome](Check.missing(directory)): reading =>
         reading.build.lay[Building.Outcome](Check.failed(reading, width)): build =>
-          if !Check.report(reading, width) then CheckFailed else
+          if !Check.report(reading, width) then Tool.Failed else
             val root: Text = reading.file.parent.let(_.encode).or(t"/")
             carry(build, root, width, first, record, halt)
 
@@ -206,11 +208,11 @@ object Editing:
           slice.modules.each { module => none(module) = Nil }
 
         // An editor's build which was stopped builds nothing more, for any universe.
-        if halt.stopped then BuildCancelled
+        if halt.stopped then Tool.Aborted
         else if !Building.built.has(Universes.base(slice.universe)) then
           val label: Text = FuryBolts(FuryBolts.core, 23).label
           Out.println(t"fury: $label nothing builds ${slice.universe} yet, which an editor is shown modules for")
-          Unfinished
+          Tool.Unimplemented
         else Plan.of(build, slice.modules, slice.universe) match
           case fault: Plan.Fault =>
             Out.println(t"fury: ${fault.bolt.label} ${fault.message}")

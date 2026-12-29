@@ -34,10 +34,13 @@ package fury
 
 import soundness.*
 
-import pyrocosm.{Block, Inline, TerminalRenderer, Tone}
+import pyrocosm.{Block, Inline, TerminalRenderer, Tone, Tool}
 import pyrocosm.standardRendering.given
 
-object NoPlan extends Status(4, t"the build has no plan")
+// Fury's own exit statuses, which are numbered from 32 as every Pyrocosm tool's are: the rest
+// are every tool's (`pyrocosm.Tool`), so a build which failed ends with `Tool.Failed`, as a
+// build file with errors does, and one with no build file with `Tool.Missing`.
+object NoPlan extends Status(32, t"the build has no plan")
 
 // `fury build <module>`: find the build file, plan the build of one of its modules (`Plan`),
 // show the plan as a lane diagram, each step beneath the steps it needs, and carry it out
@@ -60,8 +63,8 @@ object NoPlan extends Status(4, t"the build has no plan")
 // the working directory are what tab-completion offers for it.
 object Building:
   type Outcome =
-    Exit | NoBuildFile.type | CheckFailed.type | NoPlan.type | BuildFailed.type | Unfinished.type |
-      BuildCancelled.type
+    Exit | Tool.Missing.type | Tool.Failed.type | NoPlan.type | Tool.Unimplemented.type |
+      Tool.Aborted.type
 
   // The options of `fury build`, each of which is offered as a command line is completed,
   // and described in the manual page. They are read by `asked`, and not through these: a word
@@ -271,7 +274,7 @@ object Building:
   // artifacts chosen of each module, the universe which was asked for, and the ledger.
   private type Constructing =
     (Model.Build, Plan.Planned, Text, Map[Text, List[Text]], Text, Construction.Ledger) =>
-      Exit | BuildFailed.type | BuildCancelled.type
+      Exit | Tool.Failed.type | Tool.Aborted.type
 
   // The directory of the build file at or above `directory`, as the one place it is, however
   // it was come to: by this two askings are known to be of the same build file.
@@ -296,7 +299,7 @@ object Building:
     val asking: Builds.Asking = Builds.ask(root(directory), targets, asked, artifacts, fresh)
 
     answered(asking):
-      conduct(directory, targets, asked, width, artifacts, fresh, halt):
+      conduct(directory, targets, asked, width, artifacts, fresh, halt, asking):
         (build, plan, root, chosen, universe, ledger) =>
           Construction.run
             ( build, plan, root, width, chosen, universe, fresh, ledger, halt = halt, quiet = quiet,
@@ -318,7 +321,9 @@ object Building:
 
     try
       answered(asking):
-        conduct(directory, asking.targets, asking.universe, width, asking.artifacts, fresh, halt):
+        conduct
+          ( directory, asking.targets, asking.universe, width, asking.artifacts, fresh, halt,
+            asking ):
           (build, plan, root, chosen, universe, ledger) =>
             Construction.unattended
               ( build, plan, root, width, chosen, universe, fresh, ledger, asking, halt )
@@ -334,20 +339,29 @@ object Building:
       val abandoned: Boolean =
         asking.halt.get || asking.watches.exists(_.outcome == Builds.abandoned)
 
-      if abandoned || result == BuildCancelled then asking.close(Builds.abandoned, t"")
+      if abandoned || result == Tool.Aborted then asking.close(Builds.abandoned, t"")
       else if result == Exit.Ok then asking.close(Builds.built, t"")
       else asking.close(Builds.failed, reason(result))
 
       result
     finally asking.close(Builds.failed, t"the build could not be carried out")
 
-  // Why a build ended as it did, where that is not that a step of it failed.
+  // Why a build ended as it did, where that is not that a step of it failed, nor that its
+  // build file has errors: the two end alike, with `Tool.Failed`, so the second is said where
+  // it is found (`unreadable`).
   private def reason(outcome: Outcome): Text =
-    if outcome == NoBuildFile then NoBuildFile.description
-    else if outcome == CheckFailed then CheckFailed.description
+    if outcome == Tool.Missing then t"no build.tel was found at or above the working directory"
     else if outcome == NoPlan then NoPlan.description
-    else if outcome == Unfinished then Unfinished.description
+    else if outcome == Tool.Unimplemented
+    then t"the command has steps which nothing carries out yet"
     else t""
+
+  // The asking of a build whose build file has errors is over at once, for that reason.
+  private def unreadable(asking: Builds.Asking, outcome: Tool.Failed.type = Tool.Failed)
+  :   Tool.Failed.type =
+
+    asking.close(Builds.failed, t"the build file has errors")
+    outcome
 
   private def conduct
     ( directory: Text,
@@ -356,14 +370,15 @@ object Building:
       width:     Int,
       artifacts: List[Text],
       fresh:     Boolean,
-      halt:      Halting.Halt )
+      halt:      Halting.Halt,
+      asking:    Builds.Asking )
     ( construct: Constructing )
     ( using Stdio, Environment )
   :   Outcome =
 
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
-      reading.build.lay[Outcome](Check.failed(reading, width)): build =>
-        if !Check.report(reading, width) then CheckFailed else
+      reading.build.lay[Outcome](unreadable(asking, Check.failed(reading, width))): build =>
+        if !Check.report(reading, width) then unreadable(asking) else
           val universe: Text = asked.or(this.universe(build, targets))
 
           if !Universes.known(universe) then
@@ -479,12 +494,12 @@ object Building:
                           val count: Int = needed.count { _ => true }
                           Out.println(t"fury: for $universe, which $count of the modules are had for as well:")
                           Out.println(t"")
-                          if halt.stopped then BuildCancelled
+                          if halt.stopped then Tool.Aborted
                           else construct(build, plan, root, Map(), universe, ledger)
 
                   // A build which was cancelled builds nothing more, for any universe.
                   val outcomes: List[Outcome] = plans.map: plan =>
-                    if halt.stopped then BuildCancelled else
+                    if halt.stopped then Tool.Aborted else
                       if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
                       if plans.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
                       show(plan, width)
@@ -495,7 +510,7 @@ object Building:
                         val label: Text = FuryBolts(FuryBolts.core, 23).label
                         val what: Text = t"this is the plan for ${plan.universe}"
                         Out.println(t"fury: $label $what, which nothing builds yet")
-                        Unfinished
+                        Tool.Unimplemented
                       else
                         construct(build, plan, root, chosen, universe, ledger)
 
@@ -514,7 +529,7 @@ object Building:
 
                       . total
 
-                  if unfiled > 0 then BuildFailed
+                  if unfiled > 0 then Tool.Failed
                   else (crossed + outcomes).seek(_ != Exit.Ok).or(Exit.Ok) ):
               fault =>
                 Out.println(t"fury: ${fault.bolt.label} ${fault.message}")

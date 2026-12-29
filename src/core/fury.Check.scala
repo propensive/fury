@@ -34,11 +34,8 @@ package fury
 
 import soundness.*
 
-import pyrocosm.TerminalRenderer
+import pyrocosm.{TerminalRenderer, Tool}
 import pyrocosm.standardRendering.given
-
-object CheckFailed extends Status(1, t"the build file has errors")
-object NoBuildFile extends Status(3, t"no build.tel was found at or above the working directory")
 
 // `fury check` (fury.md §15, step 1): find the build file, read it (`Buildfile`), print what it
 // declares, and then what the lint finds in it (`Lint`), each finding with the lines of the
@@ -47,13 +44,13 @@ object NoBuildFile extends Status(3, t"no build.tel was found at or above the wo
 // A build file which cannot be found is ↯/f.33.1; the others are the errors of what reads and
 // checks it, each reported with its own code.
 object Check:
-  type Outcome = Exit | NoBuildFile.type | CheckFailed.type
+  type Outcome = Exit | Tool.Missing.type | Tool.Failed.type
 
   def run(directory: Text, width: Int)(using Stdio, Environment): Outcome =
     Buildfile.in(directory).lay[Outcome](missing(directory)): reading =>
       reading.build.lay[Outcome](failed(reading, width)): build =>
         summarize(reading.file, build)
-        if report(reading, width) then Exit.Ok else CheckFailed
+        if report(reading, width) then Exit.Ok else Tool.Failed
 
   // The lint's findings, shown, with how many there are: `false` when any is an error.
   def report(reading: Buildfile.Reading, width: Int)(using Stdio, Environment): Boolean =
@@ -70,17 +67,17 @@ object Check:
 
   // What any command which needs the build does when there is none to be had: the reason is
   // printed, and the status says which it was.
-  def missing(directory: Text)(using Stdio): NoBuildFile.type =
+  def missing(directory: Text)(using Stdio): Tool.Missing.type =
     val label: Text = FuryBolts(FuryBolts.core, 1).label
     Out.println(t"fury: $label no build.tel at or above $directory")
-    NoBuildFile
+    Tool.Missing
 
   // Each problem as Pyrocosm's diagnostic: the file and the position, the code, the message, the
   // lines of the build file around it highlighted as TEL with the place marked, and, after, the
   // keyword path it was found at.
-  def failed(reading: Buildfile.Reading, width: Int)(using Stdio, Environment): CheckFailed.type =
+  def failed(reading: Buildfile.Reading, width: Int)(using Stdio, Environment): Tool.Failed.type =
     TerminalRenderer().printOut(reading.problems, width)
-    CheckFailed
+    Tool.Failed
 
   private def summarize(file: Path on Linux, build: Model.Build)(using Stdio): Unit =
     Out.println(t"${file.encode}: valid")

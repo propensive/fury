@@ -40,7 +40,7 @@ import filesystemBackends.javaBaseFilesystem
 import parsing.trackPositions
 import systems.javaBaseSystem
 import textSanitizers.skipSanitizer
-import pyrocosm.Filing
+import pyrocosm.{Filing, Tool}
 
 // What a build takes from beyond itself by its address: a file, which is fetched once and
 // kept, and is known afterwards by the hash of what was fetched. This stands in for the
@@ -124,7 +124,7 @@ object Fetching:
 // each beside its address where none is written. A hash which is written and is not that of
 // what was fetched is said, and is left as it is: only whoever wrote it knows which is wrong.
 object Hashes:
-  type Outcome = Exit | NoBuildFile.type | CheckFailed.type | EditFailed.type
+  type Outcome = Exit | Tool.Missing.type | Tool.Failed.type | EditFailed.type
 
   // One dependency which names an address: the `index`th `keyword` of a module, or of the
   // `universe`th universe of it, counting each from nought.
@@ -181,7 +181,7 @@ object Hashes:
 
   def run(directory: Text)(using Stdio, Environment): Outcome =
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
-      reading.build.lay[Outcome](CheckFailed): build =>
+      reading.build.lay[Outcome](Tool.Failed): build =>
         val file: Text = reading.file.encode
         val store: Text = Fetching.store
         val found: List[Named] = named(build)

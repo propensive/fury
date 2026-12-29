@@ -28,10 +28,10 @@ An option's value may follow it after a space or an `=`, so `--universe sjsir` a
 column  Status
 column  What happened
 row  0  everything was built
-row  1  the build file has errors
+row  1  the build file has errors, a step failed, or an artifact was not made
 row  3  there is no `build.tel` at or above the directory
-row  4  no plan could be made: a module is not in the build, or modules need each other
-row  5  a step failed, or an artifact was not made
+row  15  the plan is for a universe which nothing builds yet
+row  32  no plan could be made: a module is not in the build, or modules need each other
 row  130  the build was stopped
 ```
 
@@ -412,7 +412,7 @@ Which of several builds has the machine first is [another matter](#which-build-c
 The modules a command builds, and those it runs, are built together. That is as far as a
 command is carried out today. A `run` line does not yet run its module, and `extract`
 copies nothing out; each says so, and a command with a `run` or an `extract` ends with
-status 7.
+status 15.
 
 A command may not have the name of one of Fury's own subcommands: `command build` is an
 error, which `fury check` reports.
