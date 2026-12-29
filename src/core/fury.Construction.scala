@@ -40,7 +40,8 @@ import soundness.*
 import filesystemBackends.javaBaseFilesystem
 import probates.cancelProbate
 import threads.platformThreads
-import pyrocosm.{Block, Board, Boards, Digests, Filing, Manner, Notices, TerminalRenderer, Tool}
+import pyrocosm.{Block, Board, Boards, Digests, Filing, Manner, Notices, TerminalRenderer}
+import pyrocosm.{Timing, Tool}
 import pyrocosm.standardRendering.given
 
 // The plan, carried out, for the JVM, Scala.js or Scala Native (`Backend`): each step's
@@ -1471,10 +1472,6 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           case Compiler.Result.Crash(trace) =>
             if running.follow.present then again else Verdict.Crashed(trace)
 
-    def seconds(millis: Long): Text =
-      val tenths: Long = millis/100
-      t"${tenths/10}.${tenths%10}s"
-
     def notices(notices: List[Compiler.Notice]): Unit =
       val diagnostics: List[Block] = rendered(notices.map(brief(_)), root)
 
@@ -1497,12 +1494,12 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       case Verdict.Compiled(found, sources, millis, origin) =>
         val files: Text = if sources == 1 then t"1 file" else t"$sources files"
         val from: Text = origin.lay(t"") { origin => t", $origin" }
-        journal.line(t"  ✓ ${step.reference}: $files in ${seconds(millis)}$from")
+        journal.line(t"  ✓ ${step.reference}: $files in ${Timing.show(millis)}$from")
         notices(found)
 
       case Verdict.Failed(found, millis, origin) =>
         val from: Text = origin.lay(t"") { origin => t", $origin" }
-        journal.line(t"  ✗ ${step.reference}: failed in ${seconds(millis)}$from")
+        journal.line(t"  ✗ ${step.reference}: failed in ${Timing.show(millis)}$from")
         notices(found)
 
       case Verdict.Crashed(trace) =>
@@ -1881,12 +1878,12 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
         result match
           case Linking.Linked.Done(file, bytes, millis, said) =>
-            journal.line(t"  ✓ $name: ${bytes/1024} KiB in ${seconds(millis)}, at $file")
+            journal.line(t"  ✓ $name: ${bytes/1024} KiB in ${Timing.show(millis)}, at $file")
             said.each { message => journal.line(t"      $message") }
 
           case Linking.Linked.Failed(said, millis) =>
             unlinked.incrementAndGet()
-            journal.line(t"  ✗ $name: not made, in ${seconds(millis)}")
+            journal.line(t"  ✗ $name: not made, in ${Timing.show(millis)}")
             said.each { message => journal.line(t"      $message") }
 
       ended.incrementAndGet()
@@ -1950,7 +1947,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     journal.replay()
     Err.println(t"")
-    val time: Text = seconds(now() - began)
+    val time: Text = Timing.show(now() - began)
 
     val artifacts: Text =
       if links == 0 then t"" else if links == 1 then t" and 1 artifact" else t" and $links artifacts"

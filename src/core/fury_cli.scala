@@ -375,13 +375,14 @@ private def dispatch()
         Caching.settled(60000L)
         val found = Caching.measure()
         def mib(bytes: Long): Text = t"${bytes/(1024*1024)} MiB"
-        def seconds(millis: Long): Text = t"${millis/1000}.${(millis%1000)/100}s"
         Out.println(t"fury: ${found.entries} entries, of ${mib(found.filed)}, are kept in ${Caching.store}")
         Out.println(t"fury: unpacked, for the compiler, they are ${mib(found.unpacked)} in ${Caching.worked}")
 
+        val packing: Text = pyrocosm.Timing.show(found.packing)
+        val compiling: Text = pyrocosm.Timing.show(found.compiling)
+
         Out.println
-          ( t"fury: their files took ${seconds(found.packing)} to make, and their steps " +
-              t"${seconds(found.compiling)} to compile" )
+          ( t"fury: their files took $packing to make, and their steps $compiling to compile" )
 
         if found.opaque > 0
         then Out.println(t"fury: ${found.opaque} of them have no atoms, as no discipline could make any")

@@ -68,7 +68,7 @@ each step being compiled. Those steps are listed as cancelled, and the status is
 ```
   - plays/yorick: cancelled
 
-fury: the build of plays/hamlet was cancelled: 0 of 2 steps were built, in 4.0s
+fury: the build of plays/hamlet was cancelled: 0 of 2 steps were built, in 4s
 ```
 
 Nothing of a step which was stopped is kept. Its compiler writes to a directory which
@@ -395,7 +395,7 @@ from the same sources with the same options, the second waits for the first and 
 what it made and what its compiler said:
 
 ```
-  ✓ plays/yorick: 1 file in 5.7s, as it was compiled for another build, of plays/hamlet
+  ✓ plays/yorick: 1 file in 5s, as it was compiled for another build, of plays/hamlet
 ```
 
 Two builds which give a module's compiler different options compile it apart. A build
@@ -410,7 +410,7 @@ A step which fails is remembered while the daemon runs, so a build of the same s
 with the same options reports what the compiler said without compiling them again:
 
 ```
-  ✗ plays/yorick: failed in 35.4s, as when it was last compiled
+  ✗ plays/yorick: failed in 35s, as when it was last compiled
 ```
 
 `fury build --force` compiles them regardless.

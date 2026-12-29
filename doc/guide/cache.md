@@ -83,7 +83,7 @@ fury cache
 ```
 fury: 122 entries, of 26 MiB, are kept in ~/.cache/fury/store
 fury: unpacked, for the compiler, they are 83 MiB in ~/.cache/fury/classes
-fury: their files took 7.6s to make, and their steps 117.8s to compile
+fury: their files took 7s to make, and their steps 1m 57s to compile
 fury: 23 of them have no atoms, as no discipline could make any
 fury: `fury cache clear` deletes them
 ```

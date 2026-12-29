@@ -212,11 +212,8 @@ object Rebuilding:
         if !difference.theirs.nil
         then Err.println(t"        ${difference.other} alone gives its compiler ${difference.theirs.join(t" ")}")
 
-  private def relative(root: Text, file: Text): Text =
-    if file.starts(t"$root/") then file.skip(root.length + 1) else file
-
   private def named(root: Text, files: List[Text]): Text =
-    val names: List[Text] = files.map(relative(root, _))
+    val names: List[Text] = files.map(pyrocosm.Filing.relative(root, _))
     val count: Int = names.count { _ => true }
 
     names match

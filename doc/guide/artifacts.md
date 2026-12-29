@@ -24,7 +24,7 @@ project plays
 from the universe the build is for, saying where each is:
 
 ```
-  ✓ plays/app app.js: 412 KiB in 1.8s, at ~/.cache/fury/build/6663590d…/plays/app/sjsir/artifacts/app.js
+  ✓ plays/app app.js: 412 KiB in 1s, at ~/.cache/fury/build/6663590d…/plays/app/sjsir/artifacts/app.js
 ```
 
 A path is relative, and may have directories. It is how an artifact is named, so a module
@@ -131,7 +131,7 @@ An executable is linked through LLVM, so `clang` is needed, and it can be made o
 [platform] of the machine which links it. One for another platform is reported as not made:
 
 ```
-  ✗ plays/app linux/app: not made, in 0.0s
+  ✗ plays/app linux/app: not made, in 0ms
       this machine links for darwin/arm64 alone, and nothing here links across platforms
 ```
 

@@ -135,9 +135,9 @@ several at a time, and each is reported as it ends with whatever its compiler sa
 
 ```
 fury: building plays/hamlet with Scala 3.11.0-73957e0a02a6938a-pro-1.12.0
-  ✓ plays/hamlet: 1 file in 1.9s
+  ✓ plays/hamlet: 1 file in 1s
 
-fury: built plays/hamlet: 1 step in 2.1s, into ~/.cache/fury/build/deca0c0f…
+fury: built plays/hamlet: 1 step in 2s, into ~/.cache/fury/build/deca0c0f…
 ```
 
 The first line names the compiler, which is the one Fury was built with.
@@ -158,7 +158,7 @@ Run the same command again, and nothing is compiled:
 ```
   ✓ plays/hamlet: 1 file, as compiled before
 
-fury: built plays/hamlet: 1 step (1 as compiled before) in 0.0s, into ~/.cache/fury/build/deca0c0f…
+fury: built plays/hamlet: 1 step (1 as compiled before) in 0ms, into ~/.cache/fury/build/deca0c0f…
 ```
 
 Fury keeps what each step made in a [cache], and compiles a step again only when something
@@ -244,10 +244,10 @@ the jar, saying where it is:
 
 ```
   ✓ plays/hamlet: 1 file, as compiled before
-  ✓ plays/macbeth: 1 file in 1.2s
-  ✓ plays/macbeth macbeth.jar: 9136 KiB in 0.2s, at ~/.cache/fury/build/deca0c0f…/plays/macbeth/artifacts/macbeth.jar
+  ✓ plays/macbeth: 1 file in 1s
+  ✓ plays/macbeth macbeth.jar: 9136 KiB in 200ms, at ~/.cache/fury/build/deca0c0f…/plays/macbeth/artifacts/macbeth.jar
 
-fury: built plays/macbeth: 2 steps (1 as compiled before) and 1 artifact in 1.5s, into ~/.cache/fury/build/deca0c0f…
+fury: built plays/macbeth: 2 steps (1 as compiled before) and 1 artifact in 1s, into ~/.cache/fury/build/deca0c0f…
 ```
 
 The jar holds the module, everything it includes and the Scala library, so it runs alone:
