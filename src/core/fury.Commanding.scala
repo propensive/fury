@@ -381,7 +381,7 @@ object Commanding:
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
-    val label: Text = FuryBolts(FuryBolts.core, 20).label
+    val code: fulminate.Bolt = FuryBolts(FuryBolts.core, 20)
     val scope: Scope = this.scope(build, command, values)
     val modules: List[Text] = scope.modules
     val realms: List[Text] = scope.realms
@@ -402,16 +402,16 @@ object Commanding:
     def made(universe: Text): Building.Outcome =
       Plan.of(build, modules, universe) match
         case fault: Plan.Fault =>
-          Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+          Fury.complain(fault.bolt, fault.message)
           NoPlan
 
         case plan: Plan.Planned =>
-          if realms.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
+          if realms.count { _ => true } > 1 then Err.println(t"fury: for ${plan.universe}:")
 
           // A command which is kept up shows its plan once, and not each time it is built.
           if first then
             Building.show(plan, width)
-            Out.println(t"")
+            Err.println(t"")
 
           Construction.run
             ( build, plan, root, width, chosen, choices = scope.choices, record = record,
@@ -426,5 +426,5 @@ object Commanding:
     if built != Exit.Ok then built
     else if undone.nil then Exit.Ok
     else
-      undone.each { message => Out.println(t"fury: $label command ${command.name}: $message") }
+      undone.each: message => Fury.complain(code, t"command ${command.name}: $message")
       Tool.Unimplemented

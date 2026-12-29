@@ -353,6 +353,13 @@ the status is 130. Where the input or the output is not a terminal there is no b
 step is printed as it ends. `fury build --background` starts a build and returns at once,
 showing nothing: it goes on in the daemon until it ends or is cancelled.
 
+What a command was asked for is on standard output: the line which says what was built and
+where, with a line for each artifact made; what `fury check` finds; and what `fury engine`,
+`fury schedule`, `fury cache`, `fury telemetry` and `fury edit` report. Everything else is on
+standard error: the plan, each step as it ends, what a compiler says, and every failure, each
+after `fury:` and its code. Nothing is printed with escape sequences where the output is not a
+terminal, or where `NO_COLOR` is set.
+
 A step which fails is shown with its errors, each with the lines of its source highlighted; the
 steps which need it are not attempted, and the status is 1. The options a step is compiled with
 are those of the toolchains it uses and of all they extend, then of its own `tool` blocks: each

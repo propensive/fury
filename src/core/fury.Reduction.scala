@@ -277,7 +277,7 @@ object Reduction:
         val found: List[Excess] = excesses(build)
 
         def refuse(reason: Text): Outcome =
-          Out.println(t"fury: $file was not rewritten: $reason")
+          Err.println(t"fury: $file was not rewritten: $reason")
           EditFailed
 
         if found.nil then

@@ -356,10 +356,10 @@ object Building:
           val universe: Text = asked.or(this.universe(build, targets))
 
           if !Universes.known(universe) then
-            val label: Text = FuryBolts(FuryBolts.core, 22).label
             val known: Text = Builtins.universes.to[List].join(t", ")
             val platform: Text = t"each alone, or with a platform after it, as nir/linux/arm64"
-            Out.println(t"fury: $label there is no universe $universe: the registry has $known, $platform")
+            val absent: Text = t"there is no universe $universe: the registry has $known, $platform"
+            Fury.complain(FuryBolts(FuryBolts.core, 22), absent)
             NoPlan
           else if targets.nil then unnamed(build) else
             // An artifact which is asked for is one which a module to be built has,
@@ -440,7 +440,7 @@ object Building:
             fault.lay[Outcome]
               ( if !absent.nil then
                   absent.each: path =>
-                    Out.println(t"fury: ${targets.join(t", ")} has no artifact $path")
+                    Err.println(t"fury: ${targets.join(t", ")} has no artifact $path")
 
                   NoPlan
                 else
@@ -461,29 +461,30 @@ object Building:
 
                       Plan.of(build, needed, universe) match
                         case fault: Plan.Fault =>
-                          Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+                          Fury.complain(fault.bolt, fault.message)
                           NoPlan
 
                         case plan: Plan.Planned =>
                           val count: Int = needed.count { _ => true }
-                          Out.println(t"fury: for $universe, which $count of the modules are had for as well:")
-                          Out.println(t"")
+                          val had: Text = t"which $count of the modules are had for as well"
+                          Err.println(t"fury: for $universe, $had:")
+                          Err.println(t"")
                           if halt.stopped then Tool.Aborted
                           else construct(build, plan, root, Map(), universe, ledger)
 
                   // A build which was cancelled builds nothing more, for any universe.
                   val outcomes: List[Outcome] = plans.map: plan =>
                     if halt.stopped then Tool.Aborted else
-                      if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
-                      if plans.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
+                      if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Err.println(t"")
+                      if plans.count { _ => true } > 1 then Err.println(t"fury: for ${plan.universe}:")
                       show(plan, width)
-                      Out.println(t"")
+                      Err.println(t"")
 
                       // The plan is that of any universe, and the building only of some yet.
                       if !built.has(Universes.base(plan.universe)) then
-                        val label: Text = FuryBolts(FuryBolts.core, 23).label
                         val what: Text = t"this is the plan for ${plan.universe}"
-                        Out.println(t"fury: $label $what, which nothing builds yet")
+                        val unbuilt: Text = t"$what, which nothing builds yet"
+                        Fury.complain(FuryBolts(FuryBolts.core, 23), unbuilt)
                         Tool.Unimplemented
                       else
                         construct(build, plan, root, chosen, universe, ledger)
@@ -506,7 +507,7 @@ object Building:
                   if unfiled > 0 then Tool.Failed
                   else (crossed + outcomes).seek(_ != Exit.Ok).or(Exit.Ok) ):
               fault =>
-                Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+                Fury.complain(fault.bolt, fault.message)
                 NoPlan
 
   // A LIRA file of a module is assembled and written, and what became of it is said. One
@@ -518,7 +519,7 @@ object Building:
     def took: Text = t"${(java.lang.System.nanoTime - began)/1000000L}ms"
 
     if parts.nil then
-      Out.println(t"  ✗ $name: not made, since nothing was built for it")
+      Err.println(t"  ✗ $name: not made, since nothing was built for it")
       false
     else Liras.assemble(target, parts, Dotty.version, false) match
       case Liras.Made.File(data, _) =>
@@ -534,24 +535,24 @@ object Building:
 
         if written
         then Out.println(t"  ✓ $name: ${data.length/1024} KiB in $took, at $file, of $sections")
-        else Out.println(t"  ✗ $name: not made, since it could not be written to $file")
+        else Err.println(t"  ✗ $name: not made, since it could not be written to $file")
 
         written
 
       case Liras.Made.Refused(reason) =>
-        Out.println(t"  ✗ $name: not made, in $took")
-        Out.println(t"      $reason")
+        Err.println(t"  ✗ $name: not made, in $took")
+        Err.println(t"      $reason")
         false
 
   // No module was named (↯/f.33.18): the commands of the build file say what its author means
   // to be built, so they are listed.
   private def unnamed(build: Model.Build)(using Stdio): NoPlan.type =
-    val label: Text = FuryBolts(FuryBolts.core, 18).label
-    Out.println(t"fury: $label name the module to build, as fury build <project>/<module>")
+    val how: Text = t"name the module to build, as fury build <project>/<module>"
+    Fury.complain(FuryBolts(FuryBolts.core, 18), how)
 
     build.command.each: command =>
       command.build.each: step =>
-        Out.println(t"  command ${command.name} builds ${step.module}")
+        Err.println(t"  command ${command.name} builds ${step.module}")
 
     NoPlan
 
@@ -577,6 +578,6 @@ object Building:
   def show(plan: Plan.Planned, width: Int)(using Stdio, Environment): Unit =
     val count: Int = plan.steps.size
     val steps: Text = if count == 1 then t"1 step" else t"$count steps"
-    Out.println(t"$steps to build ${plan.label}, each beneath those it needs:")
-    Out.println(t"")
-    TerminalRenderer().printOut(List(graph(plan)), width)
+    Err.println(t"$steps to build ${plan.label}, each beneath those it needs:")
+    Err.println(t"")
+    TerminalRenderer().print(List(graph(plan)), width)

@@ -220,6 +220,13 @@ Statuses 32 and above are Fury's own. The others are those of every Pyrocosm too
 also has 8 to 14 and 16 to 18 for its standard subcommands, a configuration which is not
 valid, and a command which failed unexpectedly.
 
+What a command was asked for is on standard output: the line which says what was built, and
+one for each artifact made; the findings of `fury check`; and what `fury engine`, `fury
+schedule`, `fury cache`, `fury telemetry` and `fury edit` report. The plan, each step as it
+ends, what a compiler says, and every failure, after `fury:` and its code, are on standard
+error. Nothing is printed with escape sequences where the output is not a terminal, or
+where `NO_COLOR` is set.
+
 ## The build manifest
 
 Every step's compiler is told how the step is built, for a macro which asks. The option

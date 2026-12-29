@@ -187,7 +187,7 @@ object Hashes:
         val found: List[Named] = named(build)
 
         def refuse(reason: Text): Outcome =
-          Out.println(t"fury: $file was not rewritten: $reason")
+          Err.println(t"fury: $file was not rewritten: $reason")
           EditFailed
 
         // Each address is fetched once, however many dependencies name it.
@@ -195,7 +195,7 @@ object Hashes:
           found.each: named =>
             if !hashes.defines(named.address) then
               if Fetching.kept(store, named.address).absent then
-                Out.println(t"fury: fetching ${named.address}")
+                Err.println(t"fury: fetching ${named.address}")
 
               Fetching.fetch(store, named.address).let: kept =>
                 Fetching.hash(store, named.address).let { hash => hashes(named.address) = hash }
@@ -210,11 +210,11 @@ object Hashes:
           if named.hash.present then Nil
           else hashes.at(named.address).lay(List[(Named, Text)]()) { hash => List((named, hash)) }
 
-        unfetched.each { address => Out.println(t"fury: $address could not be fetched") }
+        unfetched.each: address => Err.println(t"fury: $address could not be fetched")
 
         wrong.each: named =>
           val actual: Text = hashes.at(named.address).or(t"")
-          Out.println(t"fury: ${named.address} has the hash $actual, and not the one written")
+          Err.println(t"fury: ${named.address} has the hash $actual, and not the one written")
 
         val written: Outcome =
           if bare.nil then

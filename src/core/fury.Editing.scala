@@ -168,14 +168,14 @@ object Editing:
     slices.each: slice =>
       val count: Int = slice.modules.count { _ => true }
       val modules: Text = if count > 4 then t"$count modules" else slice.modules.join(t", ")
-      Out.println(t"fury: an editor is shown $modules, compiled for ${slice.universe}")
+      Err.println(t"fury: an editor is shown $modules, compiled for ${slice.universe}")
 
     build.editor.let: editor =>
       editor.set.each: selection =>
-        Out.println(t"fury: with case ${selection.`case`} of option ${selection.option}")
+        Err.println(t"fury: with case ${selection.`case`} of option ${selection.option}")
 
     crates(build).each: crate =>
-      Out.println(t"fury: an editor is not shown $crate, which is a crate")
+      Err.println(t"fury: an editor is not shown $crate, which is a crate")
 
   private def carry
     ( build:  Model.Build,
@@ -191,12 +191,12 @@ object Editing:
     val choices: Recipe.Choices = this.choices(build)
 
     if slices.nil then
-      Out.println(t"fury: an editor is shown nothing: the build has no module for it")
+      Err.println(t"fury: an editor is shown nothing: the build has no module for it")
       NoPlan
     else
       if first then
         describe(build, slices)
-        Out.println(t"")
+        Err.println(t"")
 
       val outcomes: List[Building.Outcome] = slices.map: slice =>
         // No artifact of any module is made: each chooses none.
@@ -206,12 +206,13 @@ object Editing:
         // An editor's build which was stopped builds nothing more, for any universe.
         if halt.stopped then Tool.Aborted
         else if !Building.built.has(Universes.base(slice.universe)) then
-          val label: Text = FuryBolts(FuryBolts.core, 23).label
-          Out.println(t"fury: $label nothing builds ${slice.universe} yet, which an editor is shown modules for")
+          val what: Text = t"nothing builds ${slice.universe} yet"
+          val unbuilt: Text = t"$what, which an editor is shown modules for"
+          Fury.complain(FuryBolts(FuryBolts.core, 23), unbuilt)
           Tool.Unimplemented
         else Plan.of(build, slice.modules, slice.universe) match
           case fault: Plan.Fault =>
-            Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+            Fury.complain(fault.bolt, fault.message)
             NoPlan
 
           case plan: Plan.Planned =>

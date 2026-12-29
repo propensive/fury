@@ -174,8 +174,8 @@ object Construction:
       java.util.concurrent.ConcurrentLinkedQueue()
 
     private def print(entry: Entry): Unit = entry match
-      case Entry.Line(text)     => Out.println(text)
-      case Entry.Blocks(blocks) => TerminalRenderer().printOut(blocks, columns)
+      case Entry.Line(text)     => Err.println(text)
+      case Entry.Blocks(blocks) => TerminalRenderer().print(blocks, columns)
 
     def line(text: Text): Unit = board.lay(print(Entry.Line(text))): board =>
       kept.add(Entry.Line(text))
@@ -1934,7 +1934,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     val links: Int = products.count { _ => true }
 
     journal.replay()
-    Out.println(t"")
+    Err.println(t"")
     val time: Text = seconds(now() - began)
 
     val artifacts: Text =
@@ -1942,15 +1942,15 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     if stopped && (built < steps || unlinked.get > 0) then
       val target: Text = plan.label
-      Out.println(t"fury: the build of $target was cancelled: $built of $steps steps were built, in $time")
+      Err.println(t"fury: the build of $target was cancelled: $built of $steps steps were built, in $time")
       Tool.Aborted
     else if built < steps then
       val target: Text = plan.label
-      Out.println(t"fury: $target was not built: $built of $steps steps were, in $time")
+      Err.println(t"fury: $target was not built: $built of $steps steps were, in $time")
       Tool.Failed
     else if unlinked.get > 0 then
       val count: Int = unlinked.get
-      Out.println(t"fury: built ${plan.label}, and $count of its $links artifacts were not linked")
+      Err.println(t"fury: built ${plan.label}, and $count of its $links artifacts were not linked")
       Tool.Failed
     else
       val reused: Int =
