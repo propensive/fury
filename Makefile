@@ -69,6 +69,10 @@ check:
 tools:
 	./etc/shared tools.sh
 
+# Install every library pinned in etc/refs, transitively, from GitHub Releases, as CI does.
+sync-deps:
+	./etc/shared sync-deps.sh
+
 # Publish HEAD's library as a snapshot — a `snapshot-<hex>` pre-release named by the filtered tree
 # of the commit, at version `<next version>-<hex>` — for a dependent repository to pin in its
 # etc/refs before the next release. `LOCAL=1` stages and installs without publishing. The last line
@@ -83,4 +87,4 @@ snapshot-prune:
 dev:
 	./mill -w fury.core.compile
 
-.PHONY: test test-plain publishLocal assembly release xek-fetch install check tools snapshot snapshot-prune dev
+.PHONY: test test-plain publishLocal assembly release xek-fetch install check tools sync-deps snapshot snapshot-prune dev

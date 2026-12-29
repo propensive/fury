@@ -118,12 +118,21 @@ object Linking:
 
     labels.map { label => t"client $label ${xek.Client.hashes.at(label).or(t"")}" }
 
-  // The platform of the machine Fury runs on, as an executable's type names one.
+  // The platform of the machine Fury runs on, as an executable's type names one, from what
+  // Pyrocosm makes of the JVM's word for it (`Platform.host`), as `Rust.host` is. A system or
+  // a processor which is none Fury knows is `unknown`, which nothing is linked for.
   def host: Text =
-    val name: String = java.lang.System.getProperty("os.name").nn.toLowerCase.nn
-    val machine: String = java.lang.System.getProperty("os.arch").nn.toLowerCase.nn
-    val system: Text = if name.contains("mac") then t"darwin" else if name.contains("win") then t"windows" else t"linux"
-    val processor: Text = if machine.contains("aarch64") || machine.contains("arm64") then t"arm64" else t"amd64"
+    val platform: pyrocosm.Platform = pyrocosm.Platform.host
+
+    val system: Text = platform.os.lay(t"unknown"):
+      case pyrocosm.Platform.Os.Macos   => t"darwin"
+      case pyrocosm.Platform.Os.Windows => t"windows"
+      case pyrocosm.Platform.Os.Linux   => t"linux"
+
+    val processor: Text = platform.arch.lay(t"unknown"):
+      case pyrocosm.Platform.Arch.Arm64 => t"arm64"
+      case pyrocosm.Platform.Arch.X64   => t"amd64"
+
     t"$system/$processor"
 
   enum Linked:

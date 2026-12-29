@@ -96,7 +96,7 @@ object Construction:
   // to read them, and they would be in what is printed to a pipe and in a terse line; what is
   // coloured at a terminal is coloured from the markup, by whatever renders it.
   private val reporting: List[Text] =
-    List(t"-Zbolt-codes", t"-Zsemantic-diagnostics", t"-color:never")
+    pyrocosm.ScalacOptions.reporting + List(t"-color:never")
 
   // What answers a coordinate from beyond the build, or nothing.
   private def supplied(include: Model.Dependency): Optional[List[Text]] =
