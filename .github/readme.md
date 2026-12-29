@@ -26,7 +26,7 @@ fury edit reduce              # delete each dependency of the build file which a
 fury edit hash                # fetch each file the build names by its address, and write its hash
 fury test --only Foo          # run a `command` of build.tel by its name, with its arguments
 fury editor                   # build what the `editor` block shows an editor, and again as files change
-fury log                      # what this instance has been doing; --follow keeps showing it until
+fury swarm log                # what this instance has been doing; --follow keeps showing it until
                               # Ctrl+C, and --log-level fine or warn shows more or less
 fury swarm                    # the connections this daemon keeps, and the callers keeping one to it
 fury swarm invite             # invite another machine to connect to this one, in one word
@@ -54,8 +54,8 @@ curl -fsSL https://propensive.dev/fury | sh
 ## Connecting two machines
 
 One instance of Fury can talk to another. For now all they say is `ping` and `pong`, which is
-enough to show the link working: `fury log` on each machine shows the message arrive and its
-answer return.
+enough to show the link working: `fury swarm log` on each machine shows the message arrive and
+its answer return.
 
 On the machine that is to accept connections, make an invitation:
 
@@ -118,7 +118,7 @@ machine linux-box
   token     ~/.config/pyrocosm/tokens/linux-box
 ```
 
-Then, with `fury log --follow` running on both:
+Then, with `fury swarm log --follow` running on both:
 
 ```
 $ fury swarm ping linux-box hello
@@ -134,9 +134,10 @@ the listener's shows `← ping … from <caller>` and `→ pong … to <caller>`
 ```
 
 Each line has the time of day on that machine, the level the event was logged at (`FINE`,
-`INFO`, `WARN` or `FAIL`) and what happened. `fury log` shows `INFO` and above; `--log-level`
-(or `log-level` in `config.tel`) chooses another level, and `fine` shows everything. The log is
-the daemon's, kept in memory (its newest thousand events), and is lost when it stops.
+`INFO`, `WARN` or `FAIL`) and what happened. `fury swarm log` shows `INFO` and above;
+`--log-level` (or `log-level` in `config.tel`) chooses another level, and `fine` shows
+everything. The log is the daemon's, kept in memory (its newest thousand events), and is lost
+when it stops.
 
 ### Staying connected
 
@@ -275,7 +276,7 @@ $ fury build abacist/core
 ```
 
 A module which is not in the build, a step which needs one which is not, and modules which need
-each other are each reported, with status 4. Dependencies from beyond the build are not steps.
+each other are each reported, with status 32. Dependencies from beyond the build are not steps.
 
 ### Building
 
@@ -353,8 +354,15 @@ the status is 130. Where the input or the output is not a terminal there is no b
 step is printed as it ends. `fury build --background` starts a build and returns at once,
 showing nothing: it goes on in the daemon until it ends or is cancelled.
 
+What a command was asked for is on standard output: the line which says what was built and
+where, with a line for each artifact made; what `fury check` finds; and what `fury engine`,
+`fury schedule`, `fury cache`, `fury telemetry` and `fury edit` report. Everything else is on
+standard error: the plan, each step as it ends, what a compiler says, and every failure, each
+after `fury:` and its code. Nothing is printed with escape sequences where the output is not a
+terminal, or where `NO_COLOR` is set.
+
 A step which fails is shown with its errors, each with the lines of its source highlighted; the
-steps which need it are not attempted, and the status is 5. The options a step is compiled with
+steps which need it are not attempted, and the status is 1. The options a step is compiled with
 are those of the toolchains it uses and of all they extend, then of its own `tool` blocks: each
 flag and setting as the compiler's option, and each constituent which is a module of the build as
 a compiler plugin.
@@ -509,7 +517,7 @@ module example
 build is for, and `--artifact <path>` (which may be given more than once) only those it names;
 a `build` step of a command makes those its `artifact` lines name, or all of them. Each is
 written beneath the step's output, under `artifacts`, and where it is is said when it is made.
-An artifact which cannot be made is reported with the reason, and the status is 5.
+An artifact which cannot be made is reported with the reason, and the status is 1.
 
 A module which names universes may not need, in one of them, a module which names universes and
 not that one; `fury check` reports it.
@@ -646,9 +654,11 @@ seconds, or if the link is lost. Steps are given to this machine and to each lin
 in turn, four to a machine at most; how they are shared out is not yet clever.
 
 - Every daemon listens for the Fury of other machines on port 8094 (`work-port` in
-  `~/.config/fury/config.tel`), and admits whoever its machine's swarm admits. A machine
-  which compiles a step runs that step's macros and compiler plugins: joining a swarm is
-  trusting its machines with that.
+  `~/.config/fury/config.tel`, or `--work-port` on the command which starts the daemon), and
+  admits whoever its machine's swarm admits. What is written for it must be a port, a whole
+  number from 0 to 65535: where it is not, the daemon does not listen, and every command says
+  so until it is put right. A machine which compiles a step runs that step's macros and
+  compiler plugins: joining a swarm is trusting its machines with that.
 - A link is made by the machine which joined, to the machine which invited it, and work then
   goes both ways along it. Two machines which are both linked to a third, and not to each
   other, do not compile for each other.
@@ -755,12 +765,14 @@ command test
 is run as `fury test`, and its argument is given as `--only Foo` or `--only=Foo`. An argument is
 declared as it is given, with its dashes, and may have a default; a `run` line has its value by
 its name alone, as `$only`. A word which is not a declared argument is an error, and so is an
-operand: a command takes nothing it does not say it takes.
+operand: a command takes nothing it does not say it takes, and one which is given anything else
+says how it is written and ends with status 2, as any subcommand given an option it does not
+take does.
 
 The modules a command builds, and those it runs, are built together, as one plan. That is as far
 as a command is yet carried out: nothing runs a module, extracts from the store or watches a
 file, and a step's choice of option changes nothing. Each of these is said, and a
-command with a `run` or an `extract` ends with status 7.
+command with a `run` or an `extract` ends with status 15.
 
 A command may not have the name of one of Fury's own subcommands: `command build` or `command
 check` is an error, which `fury check` reports.

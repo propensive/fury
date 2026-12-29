@@ -39,14 +39,10 @@ import soundness.*
 
 import filesystemBackends.javaBaseFilesystem
 import probates.cancelProbate
-import systems.javaBaseSystem
 import threads.platformThreads
-import pyrocosm.{Block, Board, Boards, Digests, Filing, Notices, TerminalRenderer}
+import pyrocosm.{Block, Board, Boards, Digests, Filing, Notices, TerminalRenderer, Tool}
 import pyrocosm.Boards.{show as showBoard}
 import pyrocosm.standardRendering.given
-
-object BuildFailed extends Status(5, t"the build failed")
-object BuildCancelled extends Status(130, t"the build was cancelled")
 
 // The plan, carried out, for the JVM, Scala.js or Scala Native (`Backend`): each step's
 // sources compiled against the output of the steps it includes, a step as soon as those it
@@ -177,8 +173,8 @@ object Construction:
       java.util.concurrent.ConcurrentLinkedQueue()
 
     private def print(entry: Entry): Unit = entry match
-      case Entry.Line(text)     => Out.println(text)
-      case Entry.Blocks(blocks) => TerminalRenderer().printOut(blocks, columns)
+      case Entry.Line(text)     => Err.println(text)
+      case Entry.Blocks(blocks) => TerminalRenderer().print(blocks, columns)
 
     def line(text: Text): Unit = board.lay(print(Entry.Line(text))): board =>
       kept.add(Entry.Line(text))
@@ -244,7 +240,7 @@ object Construction:
         case _                                   => Unset
 
   // Where the scripts a macro links of a step's quotes are kept, between builds.
-  def scripts(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"scripts").encode
+  def scripts(using Environment): Text = unsafely(Fury.cachePath(t"scripts").assume).encode
 
   // Waits for every step which is being compiled to end, once the daemon is paused and no
   // more are started: behind a board with one gauge, of how far those steps have got
@@ -308,7 +304,7 @@ object Construction:
 
           . protect(board.showBoard()(work()))
 
-  def store(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
+  def store(using Environment): Text = unsafely(Fury.cachePath(t"build").assume).encode
 
   // Where what is built of the build file in a directory is kept.
   def home(root: Text)(using Environment): Text = t"$store/${Digests.of(root)}"
@@ -332,7 +328,7 @@ object Construction:
       quiet:   Boolean               = false,
       asking:  Optional[Builds.Asking] = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
-  :   Exit | BuildFailed.type | BuildCancelled.type =
+  :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
     val board: Optional[Board] = if quiet then Unset else Boards.board(t"fury: build ${plan.label}")
     val typed: Boolean = !quiet && Halting.typed
@@ -363,7 +359,7 @@ object Construction:
       asking:  Builds.Asking,
       halt:    Halting.Halt )
     ( using Stdio, Environment, Monitor )
-  :   Exit | BuildFailed.type | BuildCancelled.type =
+  :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
     conduct
       ( build, plan, root, columns, chosen, asked, fresh, ledger, Recipe.Choices(), Unset, halt, true,
@@ -390,7 +386,7 @@ object Construction:
       typed:    Boolean )
     ( shown: (() -> Map[Plan.Step, Verdict]) => Map[Plan.Step, Verdict] )
     ( using Stdio, Environment, Monitor )
-  :   Exit | BuildFailed.type | BuildCancelled.type =
+  :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
     val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe, choices)
     val order: List[Plan.Step] = plan.steps.linearized
@@ -1937,7 +1933,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     val links: Int = products.count { _ => true }
 
     journal.replay()
-    Out.println(t"")
+    Err.println(t"")
     val time: Text = seconds(now() - began)
 
     val artifacts: Text =
@@ -1945,16 +1941,16 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     if stopped && (built < steps || unlinked.get > 0) then
       val target: Text = plan.label
-      Out.println(t"fury: the build of $target was cancelled: $built of $steps steps were built, in $time")
-      BuildCancelled
+      Err.println(t"fury: the build of $target was cancelled: $built of $steps steps were built, in $time")
+      Tool.Aborted
     else if built < steps then
       val target: Text = plan.label
-      Out.println(t"fury: $target was not built: $built of $steps steps were, in $time")
-      BuildFailed
+      Err.println(t"fury: $target was not built: $built of $steps steps were, in $time")
+      Tool.Failed
     else if unlinked.get > 0 then
       val count: Int = unlinked.get
-      Out.println(t"fury: built ${plan.label}, and $count of its $links artifacts were not linked")
-      BuildFailed
+      Err.println(t"fury: built ${plan.label}, and $count of its $links artifacts were not linked")
+      Tool.Failed
     else
       val reused: Int =
         order.count { step => verdicts.at(step).lay(false) { case Verdict.Reused(_) => true; case _ => false } }

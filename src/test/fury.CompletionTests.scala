@@ -103,7 +103,12 @@ object CompletionTests extends Suite(m"Fury completion tests"):
     completion.serialize.order(_.s)
 
   private def built(root: Text, words: Text*): List[Text] =
-    offered(List(words*)): arguments => Building.suggest(arguments, root)
+    offered(List(words*)): arguments => Building.asked(arguments, Buildfile.in(root).let(_.build))
+
+  // What some words after `fury build` ask for, where there is no build file.
+  private def asked(words: Text*): Building.Asked =
+    given Completion = completion(List(words*))
+    Building.asked(summon[Completion].arguments, Unset)
 
   private def commanded(root: Text, name: Text, words: Text*): List[Text] =
     Commanding.declared(root).seek(_.name == name).lay(List(t"no such command")): command =>
@@ -113,7 +118,7 @@ object CompletionTests extends Suite(m"Fury completion tests"):
     offered(List(words*)): arguments => Scheduling.suggest(arguments)
 
   private def edited(words: Text*): List[Text] =
-    offered(List(words*)): arguments => Editing.suggest(List(words*))
+    offered(List(words*)): arguments => Editing.once
 
   // The builds under way which are admitted, as they are offered for a word.
   private def named(admit: Halting.Halt => Boolean): List[Text] =
@@ -131,6 +136,55 @@ object CompletionTests extends Suite(m"Fury completion tests"):
           Commanding.declared(root).map(_.name)
 
       . assert(_ == List(t"test"))
+
+    suite(m"Reading `fury build`"):
+      test(m"the universe a command line asks for is read with or without an equals sign"):
+        ( asked(t"plays/hamlet", t"--universe=sjsir"),
+          asked(t"--universe", t"nir", t"plays/hamlet"), asked(t"plays/hamlet") )
+
+      . assert:
+          _ == ( Building.Asked(List(t"plays/hamlet"), t"sjsir", Nil),
+                 Building.Asked(List(t"plays/hamlet"), t"nir", Nil),
+                 Building.Asked(List(t"plays/hamlet"), Unset, Nil) )
+
+      test(m"each artifact a command line asks for is read, with or without an equals sign"):
+        asked(t"--artifact", t"fast.js", t"plays/hamlet", t"--artifact=full.js")
+
+      . assert(_ == Building.Asked(List(t"plays/hamlet"), Unset, List(t"fast.js", t"full.js")))
+
+      test(m"a module is no artifact, though it follows one, nor an artifact a module"):
+        asked(t"plays/hamlet", t"--artifact", t"plays/hamlet", t"plays/yorick")
+
+      . assert:
+          _ == Building.Asked(List(t"plays/hamlet", t"plays/yorick"), Unset, List(t"plays/hamlet"))
+
+      test(m"a build is forced by either name of the option, and put in the background by its own"):
+        List
+          ( asked(t"plays/hamlet"), asked(t"--force", t"plays/hamlet"),
+            asked(t"plays/hamlet", t"-f", t"--background"),
+            asked(t"--background", t"--universe", t"sjsir", t"plays/hamlet") )
+        . map { asked => (asked.operands, asked.fresh, asked.background, asked.universe.or(t"")) }
+
+      . assert:
+          _ == List
+                ( (List(t"plays/hamlet"), false, false, t""),
+                  (List(t"plays/hamlet"), true, false, t""),
+                  (List(t"plays/hamlet"), true, true, t""),
+                  (List(t"plays/hamlet"), false, true, t"sjsir") )
+
+      test(m"an option which is none of its own is no module, and is what it refuses"):
+        val asked: Building.Asked = this.asked(t"--no-cache", t"plays/hamlet", t"-x", t"--no-cache")
+        (asked.operands, asked.fresh, asked.strays)
+
+      . assert(_ == (List(t"plays/hamlet"), false, List(t"--no-cache", t"-x")))
+
+      test(m"an option of a service of the daemon's is taken, with its value"):
+        given Completion = completion(List(t"--work-port", t"8094", t"plays/hamlet"))
+        val arguments: List[Argument] = summon[Completion].arguments
+        val asked: Building.Asked = Building.asked(arguments, Unset, Fury.serviceSettings)
+        (asked.operands, asked.strays)
+
+      . assert(_ == (List(t"plays/hamlet"), Nil))
 
     suite(m"Completing `fury build`"):
       test(m"the modules of the build file are offered for the first word"):

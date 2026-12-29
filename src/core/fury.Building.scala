@@ -34,10 +34,13 @@ package fury
 
 import soundness.*
 
-import pyrocosm.{Block, Inline, TerminalRenderer, Tone}
+import pyrocosm.{operands, strays, Block, Inline, TerminalRenderer, Tone, Tool}
 import pyrocosm.standardRendering.given
 
-object NoPlan extends Status(4, t"the build has no plan")
+// Fury's own exit statuses, which are numbered from 32 as every Pyrocosm tool's are: the rest
+// are every tool's (`pyrocosm.Tool`), so a build which failed ends with `Tool.Failed`, as a
+// build file with errors does, and one with no build file with `Tool.Missing`.
+object NoPlan extends Status(32, t"the build has no plan")
 
 // `fury build <module>`: find the build file, plan the build of one of its modules (`Plan`),
 // show the plan as a lane diagram, each step beneath the steps it needs, and carry it out
@@ -60,13 +63,11 @@ object NoPlan extends Status(4, t"the build has no plan")
 // the working directory are what tab-completion offers for it.
 object Building:
   type Outcome =
-    Exit | NoBuildFile.type | CheckFailed.type | NoPlan.type | BuildFailed.type | Unfinished.type |
-      BuildCancelled.type
+    Exit | Tool.Missing.type | Tool.Failed.type | NoPlan.type | Tool.Unimplemented.type |
+      Tool.Aborted.type
 
   // The options of `fury build`, each of which is offered as a command line is completed,
-  // and described in the manual page. They are read by `asked`, and not through these: a word
-  // which follows an option that takes no value is a module, where a `Flag` would have it as
-  // the option's operand.
+  // and described in the manual page, by being read (`asked`).
   object ui:
     val Force =
       Switch("force", false, List('f'), "compile every step, using nothing which is kept")
@@ -80,9 +81,9 @@ object Building:
     val Artifact =
       Flag[Text]("artifact", true, Nil, "make only the artifact at this path; may be repeated")
 
-  // Each way an option may be written.
-  private def spellings(flag: Flag): List[Text] =
-    (flag.name :: flag.aliases).map(Flag.serialize(_))
+    // Every option of `fury build`, and those of them which take a value.
+    val valued: List[Flag | Setting] = List(Universe, Artifact)
+    val all: List[Flag | Setting] = List(Force, Background, Universe, Artifact)
 
   // The modules of a build, as `<project>/<module>`, each with its description, or its
   // project's name.
@@ -118,19 +119,43 @@ object Building:
           if !targets.nil && !targets.has(name) then Nil else module.artifact.map: product =>
             Suggestion(product.path, t"${product.`type`}, of $name", operand = true)
 
-  // What a `fury build` command line is offered as it is completed: at each word which names
-  // a module, the modules of the build file at or above the directory, but for those which
-  // are named already; each option; and for the value of an option, after it or after its
-  // `=`, the universes, or the artifacts of the modules which are named.
+  // What the words after `fury build` ask for: the modules, which are its operands; the
+  // universe, as `--universe=<name>` or as `--universe <name>`; each artifact, as
+  // `--artifact=<path>` or `--artifact <path>`; whether nothing which was made before is used
+  // (`--force`); whether the build is started and not waited for (`--background`); and the
+  // options which are none of `fury build`'s (`strays`), for it to refuse.
+  case class Asked
+    ( operands:   List[Text],
+      universe:   Optional[Text],
+      artifacts:  List[Text],
+      fresh:      Boolean    = false,
+      background: Boolean    = false,
+      strays:     List[Text] = Nil )
+
+  // The words after `fury build`, read, and what they are offered as a command line is
+  // completed, which reading an option does for it: at each word which names a module, the
+  // modules of the build, but for those which are named already; each option, unless it is
+  // given and may be given only once; and for the value of an option, after it or after its
+  // `=`, the universes, or the artifacts of the modules which are named. `more` are options
+  // which are not `fury build`'s own and are taken all the same, each with a value.
   //
-  // The options are registered after the modules are offered, since an option which is
-  // registered before anything is offered is taken to be one of every subcommand.
-  def suggest(arguments: List[Argument], directory: Text)(using Cli): Unit =
-    val build: Optional[Model.Build] = Buildfile.in(directory).let(_.build)
-    val words: List[Text] = arguments.map: (argument: Argument) => argument()
-    val asked: Asked = this.asked(words)
-    val named: List[Text] = asked.operands.filter: word => word != t"" && !word.starts(t"-")
-    val valued: List[Text] = spellings(ui.Universe) + spellings(ui.Artifact)
+  // The options are read after the modules are offered, since an option which is registered
+  // before anything is offered is taken to be one of every subcommand.
+  //
+  // Which words are operands is Pyrocosm's to say (`operands`), given the options which take
+  // a value. An option is read through its `Flag`, but for the values of `--artifact`: a flag
+  // which may be repeated is given every word as far as the next option, so `--artifact
+  // fast.js plays/hamlet` would have the module as an artifact. Its values are those of its
+  // words which are not operands.
+  def asked
+    ( arguments: List[Argument],
+      build:     Optional[Model.Build],
+      more:      List[Flag | Setting] = Nil )
+    ( using cli: Cli, interpreter: Interpreter )
+  :   Asked =
+
+    val operands: List[Argument] = arguments.operands(ui.valued + more)
+    val named: List[Text] = operands.map { (argument: Argument) => argument() }.filter(_ != t"")
 
     // The modules which are not named by any other word than the one they are offered for.
     def unnamed(word: Text): List[Suggestion] =
@@ -139,68 +164,20 @@ object Building:
 
       build.lay(List[Suggestion]())(modules(_)).filter: module => !others.has(module.core)
 
-    def recur(arguments: List[Argument], value: Boolean): Unit = arguments match
-      case argument :: rest =>
-        val word: Text = argument()
-        if !value && !word.starts(t"-") then summon[Cli].suggest(argument, unnamed(word), t"", t"")
-        recur(rest, !value && valued.has(word))
-
-      case _ =>
-        ()
-
-    recur(arguments, false)
+    operands.each: (argument: Argument) => cli.suggest(argument, unnamed(argument()), t"", t"")
 
     val offered: Text is Discoverable = (operand, tab) => universes(build)
     val made: Text is Discoverable = (operand, tab) => artifacts(build, named)
-    summon[Cli].register(ui.Force, Discoverable.noSuggestions[Unit], Unset)
-    summon[Cli].register(ui.Background, Discoverable.noSuggestions[Unit], Unset)
-    summon[Cli].register(ui.Universe, offered, t"universe")
-    summon[Cli].register(ui.Artifact, made, t"path")
+    val fresh: Boolean = Tool.flagPresent(ui.Force)
+    val background: Boolean = Tool.flagPresent(ui.Background)
+    val universe: Optional[Text] = cli.parameter[Text](ui.Universe)(using summon, offered)
+    val chosen: Boolean = ui.Artifact.present(using cli, interpreter, summon, made)
 
-    // An option which is given, and which may be given only once, is not offered again.
-    if asked.fresh then summon[Cli].present(ui.Force)
-    if asked.background then summon[Cli].present(ui.Background)
-    if asked.universe.present then summon[Cli].present(ui.Universe)
+    val paths: List[Text] =
+      if !chosen then Nil else cli.locate(ui.Artifact).or(Nil).bind: (argument: Argument) =>
+        if operands.exists(_.position == argument.position) then Nil else List(argument())
 
-  // What some words of a command line ask for: the universe, as `--universe=<name>` or as
-  // `--universe <name>`, and each artifact, as `--artifact=<path>` or `--artifact <path>`;
-  // with the words which are left.
-  case class Asked
-    ( operands: List[Text], universe: Optional[Text], artifacts: List[Text],
-      fresh: Boolean = false, background: Boolean = false )
-
-  // Nothing which was made before is used, and what is made stands in its place.
-  val forced: List[Text] = spellings(ui.Force)
-
-  // The build is started, and is not waited for.
-  val backgrounded: Text = Flag.serialize(ui.Background.name)
-
-  def asked(words: List[Text]): Asked =
-    val universal: Text = Flag.serialize(ui.Universe.name)
-    val artifact: Text = Flag.serialize(ui.Artifact.name)
-    var universe: Optional[Text] = Unset
-    var awaited: Optional[Text] = Unset
-    var operands: List[Text] = Nil
-    var fresh: Boolean = false
-    var background: Boolean = false
-
-    val artifacts: List[Text] = List.build: artifacts =>
-      def take(flag: Text, value: Text): Unit =
-        if flag == universal then universe = value else artifacts.add(value)
-
-      operands = List.build: operands =>
-        words.each: word =>
-          if awaited.present then
-            awaited.let(take(_, word))
-            awaited = Unset
-          else if forced.has(word) then fresh = true
-          else if word == backgrounded then background = true
-          else if word == universal || word == artifact then awaited = word
-          else if word.starts(t"$universal=") then take(universal, word.skip(universal.length + 1))
-          else if word.starts(t"$artifact=") then take(artifact, word.skip(artifact.length + 1))
-          else operands.add(word)
-
-    Asked(operands, universe, artifacts, fresh, background)
+    Asked(named, universe, paths, fresh, background, arguments.strays(ui.all + more))
 
   // What a build of some modules is called, where it is spoken of.
   def label(targets: List[Text]): Text =
@@ -271,7 +248,7 @@ object Building:
   // artifacts chosen of each module, the universe which was asked for, and the ledger.
   private type Constructing =
     (Model.Build, Plan.Planned, Text, Map[Text, List[Text]], Text, Construction.Ledger) =>
-      Exit | BuildFailed.type | BuildCancelled.type
+      Exit | Tool.Failed.type | Tool.Aborted.type
 
   // The directory of the build file at or above `directory`, as the one place it is, however
   // it was come to: by this two askings are known to be of the same build file.
@@ -296,7 +273,7 @@ object Building:
     val asking: Builds.Asking = Builds.ask(root(directory), targets, asked, artifacts, fresh)
 
     answered(asking):
-      conduct(directory, targets, asked, width, artifacts, fresh, halt):
+      conduct(directory, targets, asked, width, artifacts, fresh, halt, asking):
         (build, plan, root, chosen, universe, ledger) =>
           Construction.run
             ( build, plan, root, width, chosen, universe, fresh, ledger, halt = halt, quiet = quiet,
@@ -318,7 +295,9 @@ object Building:
 
     try
       answered(asking):
-        conduct(directory, asking.targets, asking.universe, width, asking.artifacts, fresh, halt):
+        conduct
+          ( directory, asking.targets, asking.universe, width, asking.artifacts, fresh, halt,
+            asking ):
           (build, plan, root, chosen, universe, ledger) =>
             Construction.unattended
               ( build, plan, root, width, chosen, universe, fresh, ledger, asking, halt )
@@ -334,20 +313,29 @@ object Building:
       val abandoned: Boolean =
         asking.halt.get || asking.watches.exists(_.outcome == Builds.abandoned)
 
-      if abandoned || result == BuildCancelled then asking.close(Builds.abandoned, t"")
+      if abandoned || result == Tool.Aborted then asking.close(Builds.abandoned, t"")
       else if result == Exit.Ok then asking.close(Builds.built, t"")
       else asking.close(Builds.failed, reason(result))
 
       result
     finally asking.close(Builds.failed, t"the build could not be carried out")
 
-  // Why a build ended as it did, where that is not that a step of it failed.
+  // Why a build ended as it did, where that is not that a step of it failed, nor that its
+  // build file has errors: the two end alike, with `Tool.Failed`, so the second is said where
+  // it is found (`unreadable`).
   private def reason(outcome: Outcome): Text =
-    if outcome == NoBuildFile then NoBuildFile.description
-    else if outcome == CheckFailed then CheckFailed.description
+    if outcome == Tool.Missing then t"no build.tel was found at or above the working directory"
     else if outcome == NoPlan then NoPlan.description
-    else if outcome == Unfinished then Unfinished.description
+    else if outcome == Tool.Unimplemented
+    then t"the command has steps which nothing carries out yet"
     else t""
+
+  // The asking of a build whose build file has errors is over at once, for that reason.
+  private def unreadable(asking: Builds.Asking, outcome: Tool.Failed.type = Tool.Failed)
+  :   Tool.Failed.type =
+
+    asking.close(Builds.failed, t"the build file has errors")
+    outcome
 
   private def conduct
     ( directory: Text,
@@ -356,21 +344,22 @@ object Building:
       width:     Int,
       artifacts: List[Text],
       fresh:     Boolean,
-      halt:      Halting.Halt )
+      halt:      Halting.Halt,
+      asking:    Builds.Asking )
     ( construct: Constructing )
     ( using Stdio, Environment )
   :   Outcome =
 
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
-      reading.build.lay[Outcome](Check.failed(reading, width)): build =>
-        if !Check.report(reading, width) then CheckFailed else
+      reading.build.lay[Outcome](unreadable(asking, Check.failed(reading, width))): build =>
+        if !Check.report(reading, width) then unreadable(asking) else
           val universe: Text = asked.or(this.universe(build, targets))
 
           if !Universes.known(universe) then
-            val label: Text = FuryBolts(FuryBolts.core, 22).label
             val known: Text = Builtins.universes.to[List].join(t", ")
             val platform: Text = t"each alone, or with a platform after it, as nir/linux/arm64"
-            Out.println(t"fury: $label there is no universe $universe: the registry has $known, $platform")
+            val absent: Text = t"there is no universe $universe: the registry has $known, $platform"
+            Fury.complain(FuryBolts(FuryBolts.core, 22), absent)
             NoPlan
           else if targets.nil then unnamed(build) else
             // An artifact which is asked for is one which a module to be built has,
@@ -451,7 +440,7 @@ object Building:
             fault.lay[Outcome]
               ( if !absent.nil then
                   absent.each: path =>
-                    Out.println(t"fury: ${targets.join(t", ")} has no artifact $path")
+                    Err.println(t"fury: ${targets.join(t", ")} has no artifact $path")
 
                   NoPlan
                 else
@@ -472,30 +461,31 @@ object Building:
 
                       Plan.of(build, needed, universe) match
                         case fault: Plan.Fault =>
-                          Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+                          Fury.complain(fault.bolt, fault.message)
                           NoPlan
 
                         case plan: Plan.Planned =>
                           val count: Int = needed.count { _ => true }
-                          Out.println(t"fury: for $universe, which $count of the modules are had for as well:")
-                          Out.println(t"")
-                          if halt.stopped then BuildCancelled
+                          val had: Text = t"which $count of the modules are had for as well"
+                          Err.println(t"fury: for $universe, $had:")
+                          Err.println(t"")
+                          if halt.stopped then Tool.Aborted
                           else construct(build, plan, root, Map(), universe, ledger)
 
                   // A build which was cancelled builds nothing more, for any universe.
                   val outcomes: List[Outcome] = plans.map: plan =>
-                    if halt.stopped then BuildCancelled else
-                      if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Out.println(t"")
-                      if plans.count { _ => true } > 1 then Out.println(t"fury: for ${plan.universe}:")
+                    if halt.stopped then Tool.Aborted else
+                      if !plans.seek { _ => true }.lay(false)(_.universe == plan.universe) then Err.println(t"")
+                      if plans.count { _ => true } > 1 then Err.println(t"fury: for ${plan.universe}:")
                       show(plan, width)
-                      Out.println(t"")
+                      Err.println(t"")
 
                       // The plan is that of any universe, and the building only of some yet.
                       if !built.has(Universes.base(plan.universe)) then
-                        val label: Text = FuryBolts(FuryBolts.core, 23).label
                         val what: Text = t"this is the plan for ${plan.universe}"
-                        Out.println(t"fury: $label $what, which nothing builds yet")
-                        Unfinished
+                        val unbuilt: Text = t"$what, which nothing builds yet"
+                        Fury.complain(FuryBolts(FuryBolts.core, 23), unbuilt)
+                        Tool.Unimplemented
                       else
                         construct(build, plan, root, chosen, universe, ledger)
 
@@ -514,10 +504,10 @@ object Building:
 
                       . total
 
-                  if unfiled > 0 then BuildFailed
+                  if unfiled > 0 then Tool.Failed
                   else (crossed + outcomes).seek(_ != Exit.Ok).or(Exit.Ok) ):
               fault =>
-                Out.println(t"fury: ${fault.bolt.label} ${fault.message}")
+                Fury.complain(fault.bolt, fault.message)
                 NoPlan
 
   // A LIRA file of a module is assembled and written, and what became of it is said. One
@@ -529,7 +519,7 @@ object Building:
     def took: Text = t"${(java.lang.System.nanoTime - began)/1000000L}ms"
 
     if parts.nil then
-      Out.println(t"  ✗ $name: not made, since nothing was built for it")
+      Err.println(t"  ✗ $name: not made, since nothing was built for it")
       false
     else Liras.assemble(target, parts, Dotty.version, false) match
       case Liras.Made.File(data, _) =>
@@ -545,24 +535,24 @@ object Building:
 
         if written
         then Out.println(t"  ✓ $name: ${data.length/1024} KiB in $took, at $file, of $sections")
-        else Out.println(t"  ✗ $name: not made, since it could not be written to $file")
+        else Err.println(t"  ✗ $name: not made, since it could not be written to $file")
 
         written
 
       case Liras.Made.Refused(reason) =>
-        Out.println(t"  ✗ $name: not made, in $took")
-        Out.println(t"      $reason")
+        Err.println(t"  ✗ $name: not made, in $took")
+        Err.println(t"      $reason")
         false
 
   // No module was named (↯/f.33.18): the commands of the build file say what its author means
   // to be built, so they are listed.
   private def unnamed(build: Model.Build)(using Stdio): NoPlan.type =
-    val label: Text = FuryBolts(FuryBolts.core, 18).label
-    Out.println(t"fury: $label name the module to build, as fury build <project>/<module>")
+    val how: Text = t"name the module to build, as fury build <project>/<module>"
+    Fury.complain(FuryBolts(FuryBolts.core, 18), how)
 
     build.command.each: command =>
       command.build.each: step =>
-        Out.println(t"  command ${command.name} builds ${step.module}")
+        Err.println(t"  command ${command.name} builds ${step.module}")
 
     NoPlan
 
@@ -588,6 +578,6 @@ object Building:
   def show(plan: Plan.Planned, width: Int)(using Stdio, Environment): Unit =
     val count: Int = plan.steps.size
     val steps: Text = if count == 1 then t"1 step" else t"$count steps"
-    Out.println(t"$steps to build ${plan.label}, each beneath those it needs:")
-    Out.println(t"")
-    TerminalRenderer().printOut(List(graph(plan)), width)
+    Err.println(t"$steps to build ${plan.label}, each beneath those it needs:")
+    Err.println(t"")
+    TerminalRenderer().print(List(graph(plan)), width)

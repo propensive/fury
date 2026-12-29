@@ -1345,21 +1345,6 @@ project plays
 
       . assert(_ == (List(t"hamlet"), List(t"↯/f.33.21"), List(t"↯/f.33.21")))
 
-      test(m"the universe a command line asks for is read with or without an equals sign"):
-        ( Building.asked(List(t"plays/hamlet", t"--universe=sjsir")),
-          Building.asked(List(t"--universe", t"nir", t"plays/hamlet")),
-          Building.asked(List(t"plays/hamlet")) )
-
-      . assert:
-          _ == ( Building.Asked(List(t"plays/hamlet"), t"sjsir", Nil),
-                 Building.Asked(List(t"plays/hamlet"), t"nir", Nil),
-                 Building.Asked(List(t"plays/hamlet"), Unset, Nil) )
-
-      test(m"each artifact a command line asks for is read, with or without an equals sign"):
-        Building.asked(List(t"--artifact", t"fast.js", t"plays/hamlet", t"--artifact=full.js"))
-
-      . assert(_ == Building.Asked(List(t"plays/hamlet"), Unset, List(t"fast.js", t"full.js")))
-
     suite(m"Scala.js"):
       test(m"each library of Scala.js this Fury is built with has its hash"):
         (Scalajs.library.count { _ => true }, Scalajs.library.filter(!Scalajs.hashes.defines(_)))
@@ -1989,6 +1974,30 @@ project plays
       def crate(module: Text, universe: Text): Optional[Recipe] =
         Recipe(decoded(rusty.read[Tel]), universe).at(Plan.Step(t"plays", module))
 
+      test(m"a compiler and a linker are found by the environment of whoever asked for the build"):
+        pyrocosm.Filing.temporary: scratch =>
+          val root: Text = scratch.encode
+          val toolchain: Text = t"$root/rustup/toolchains/1.80.0-${Rust.host}/bin"
+
+          List(t"$toolchain/rustc", t"$root/bin/zig").each: file =>
+            val path: java.nio.file.Path = java.nio.file.Path.of(file.s).nn
+            java.nio.file.Files.createDirectories(path.getParent)
+            java.nio.file.Files.writeString(path, "#!/bin/sh\n")
+            path.toFile.nn.setExecutable(true)
+
+          val theirs: Environment = name =>
+            if name == t"PATH" then t"$root/bin"
+            else if name == t"RUSTUP_HOME" then t"$root/rustup"
+            else Unset
+
+          val nobodys: Environment = name => if name == t"RUSTUP_HOME" then t"$root/none" else Unset
+
+          ( Rust.compiler(t"1.80.0")(using theirs).let(_.sub(root, t"")),
+            Rust.zig(using theirs).let(_.sub(root, t"")),
+            Rust.compiler(t"1.80.0")(using nobodys).present )
+
+      . assert(_ == (t"/rustup/toolchains/1.80.0-${Rust.host}/bin/rustc", t"/bin/zig", false))
+
       test(m"a module with Rust for a source, or the archive of a crate, is a crate"):
         decoded(rusty.read[Tel]).project.bind(_.module).map { module => (module.name, Rust.made(module)) }
 
@@ -2308,27 +2317,6 @@ project plays
           _ == ( List((t"the build of plays/hamlet", false), (t"the editor", true)), true, true, false,
                  false, Nil )
 
-      test(m"a build is forced by either name of the option, and put in the background by its own"):
-        List
-          ( Building.asked(List(t"plays/hamlet")),
-            Building.asked(List(t"--force", t"plays/hamlet")),
-            Building.asked(List(t"plays/hamlet", t"-f", t"--background")),
-            Building.asked(List(t"--background", t"--universe", t"sjsir", t"plays/hamlet")) )
-        . map { asked => (asked.operands, asked.fresh, asked.background, asked.universe.or(t"")) }
-
-      . assert:
-          _ == List
-                ( (List(t"plays/hamlet"), false, false, t""),
-                  (List(t"plays/hamlet"), true, false, t""),
-                  (List(t"plays/hamlet"), true, true, t""),
-                  (List(t"plays/hamlet"), false, true, t"sjsir") )
-
-      test(m"the option a build was once forced by is no longer one"):
-        val asked = Building.asked(List(t"--no-cache", t"plays/hamlet"))
-        (asked.operands, asked.fresh)
-
-      . assert(_ == (List(t"--no-cache", t"plays/hamlet"), false))
-
       // Whether the compiler ends early is Anthology's to see to, and its driver's (Soundness
       // 0.85.0's does not yet record that it was told to); what is tested is what Fury holds
       // to whether it does or not, which is that nothing a stopped compiler made is kept.
@@ -2591,3 +2579,47 @@ project plays
             ( t"↯/s.118.1/t.3.10/f.33.13.8",
               t"the TEL document is invalid because a scalar value or struct failed a named " +
                 t"validator: a toolchain is referred to by its name, which is in kebab-case" )
+
+    suite(m"Exit statuses"):
+      test(m"every status of Fury's own is in 32–99, and no two are the same"):
+        pyrocosm.Harness.statuses(List(NoPlan, EditFailed))
+
+      . assert(_ == Nil)
+
+      test(m"Fury's own statuses are numbered from 32, in the order they are declared"):
+        List(NoPlan, EditFailed).map(_.code)
+
+      . assert(_ == List(32, 33))
+
+    suite(m"Where Fury keeps what it makes"):
+      test(m"what can be made again is beneath the cache directory the environment names"):
+        given Environment = name => if name == t"XDG_CACHE_HOME" then t"/elsinore/cache" else Unset
+
+        val cached: List[Text] = List(Caching.store, Caching.worked, Fetching.store)
+        cached + List(Construction.store, Construction.scripts)
+
+      . assert:
+          _ == List
+                ( t"/elsinore/cache/fury/store", t"/elsinore/cache/fury/classes",
+                  t"/elsinore/cache/fury/fetch", t"/elsinore/cache/fury/build",
+                  t"/elsinore/cache/fury/scripts" )
+
+      test(m"what cannot be made again is beneath Fury's state directory, by its names"):
+        import environments.javaBaseEnvironment
+        import systems.javaBaseSystem
+
+        val state: Text = Xdg.stateHome[Path on Linux].encode
+
+        List(Telemetry.kept(t"schedule"), Telemetry.kept(t"model", t"yorick.tsv")).map: file =>
+          file.toString.tt.sub(state, t"<state>")
+
+      . assert(_ == List(t"<state>/fury/schedule", t"<state>/fury/model/yorick.tsv"))
+
+    suite(m"Ports"):
+      test(m"the port work is taken on is Pyrocosm's for it, and a setting its service declares"):
+        ( Farm.service.port, Handoff.port, Farm.service.portKeyword,
+          Farm.service.declared.map(_.name), Fury.serviceSettings.map(_.name) )
+
+      . assert:
+          _ == ( pyrocosm.Ports.furyWork, pyrocosm.Ports.furyWork, t"workPort", List(t"workPort"),
+                 List(t"workPort") )

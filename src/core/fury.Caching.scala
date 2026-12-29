@@ -75,8 +75,10 @@ object Caching:
   // which is never found.
   val version: Text = t"2"
 
-  def store(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"store").encode
-  def worked(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"classes").encode
+  // Each is beneath Fury's cache directory, which is Pyrocosm's to place (`Fury.cachePath`):
+  // `$XDG_CACHE_HOME/fury`, which is `~/.cache/fury` where that is not set.
+  def store(using Environment): Text = unsafely(Fury.cachePath(t"store").assume).encode
+  def worked(using Environment): Text = unsafely(Fury.cachePath(t"classes").assume).encode
   private def waiting(using Environment): Text = t"$worked/pending"
   private def filing(using Environment): Text = t"$store/pending"
   private val filed: Text = t"step.lira"

@@ -78,8 +78,7 @@ object Schemas:
     mitigate:
       case error: Tel.Error => SchemaError(SchemaError.Reason.Malformed(name, error))
 
-    . protect:
-        Tels.Validation.validate(text.read[Tel].as[Tels])
+    . protect(pyrocosm.Tels.reconstruct(text))
 
   // The schema of a build file, as this Fury reads it. Reconstructed once: it is the same for
   // every build file the daemon reads.

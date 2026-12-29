@@ -18,6 +18,10 @@ row  a Rust toolchain  compiling each crate  one rustup has installed, for the r
 row  Zig               linking an executable  the `zig` on the path
 ```
 
+The path is that of the shell the build is asked for in, and rustup's toolchains are
+beneath its `RUSTUP_HOME`, or `~/.rustup` where it has none: they are not those of whichever
+shell started the daemon.
+
 A [step] which needs one that is not there is not built, and says which:
 
 ```

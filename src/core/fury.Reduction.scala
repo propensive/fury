@@ -39,9 +39,9 @@ import errorDiagnostics.emptyDiagnostics
 import filesystemBackends.javaBaseFilesystem
 import parsing.trackPositions
 import textSanitizers.skipSanitizer
-import pyrocosm.Filing
+import pyrocosm.{Filing, Tool}
 
-object EditFailed extends Status(8, t"the build file could not be rewritten")
+object EditFailed extends Status(33, t"the build file could not be rewritten")
 
 // `fury edit reduce`: rewrite the build file as its transitive reduction, with no dependency
 // written which a module has anyway.
@@ -65,7 +65,7 @@ object EditFailed extends Status(8, t"the build file could not be rewritten")
 // comment, blank line and remark of what is left. The result is read again before it is
 // written, and is written only if every module is compiled against just what it was.
 object Reduction:
-  type Outcome = Exit | NoBuildFile.type | CheckFailed.type | EditFailed.type
+  type Outcome = Exit | Tool.Missing.type | Tool.Failed.type | EditFailed.type
 
   private val jvm: Text = t"jvm"
 
@@ -272,12 +272,12 @@ object Reduction:
 
   def run(directory: Text)(using Stdio, Environment): Outcome =
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
-      reading.build.lay[Outcome](CheckFailed): build =>
+      reading.build.lay[Outcome](Tool.Failed): build =>
         val file: Text = reading.file.encode
         val found: List[Excess] = excesses(build)
 
         def refuse(reason: Text): Outcome =
-          Out.println(t"fury: $file was not rewritten: $reason")
+          Err.println(t"fury: $file was not rewritten: $reason")
           EditFailed
 
         if found.nil then

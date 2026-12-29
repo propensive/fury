@@ -124,9 +124,11 @@ object Rust:
 
   private def home: String = property("user.home")
 
-  // A command of the machine's: on its path, or where its installer usually puts it.
-  private def command(name: String): Optional[Text] =
-    val path: Text = Optional(java.lang.System.getenv("PATH")).or("").tt
+  // A command of the machine's: on its path, or where its installer usually puts it. The path
+  // is that of whoever asked for the build, which the `Environment` is: the daemon's own is
+  // that of whichever shell happened to start it, and may name another toolchain, or none.
+  private def command(name: String)(using environment: Environment): Optional[Text] =
+    val path: Text = environment.variable(t"PATH").or(t"")
 
     val places: List[Text] =
       path.cut(java.io.File.pathSeparator.nn.tt) +
@@ -140,12 +142,14 @@ object Rust:
     found
 
   // The compiler of a release, which is one of rustup's toolchains; or, where no release is
-  // named, whichever compiler the machine has.
-  def compiler(release: Optional[Text]): Optional[Text] = release.lay(command("rustc")): release =>
-    val rustup: String = Optional(java.lang.System.getenv("RUSTUP_HOME")).or(s"$home/.rustup")
-    executable(jnf.Path.of(rustup, "toolchains", s"${release.s}-${host.s}", "bin", "rustc").nn)
+  // named, whichever compiler the machine has. Where rustup keeps its toolchains is the
+  // `RUSTUP_HOME` of whoever asked for the build, as the path is theirs.
+  def compiler(release: Optional[Text])(using environment: Environment): Optional[Text] =
+    release.lay(command("rustc")): release =>
+      val rustup: Text = environment.variable(t"RUSTUP_HOME").or(t"$home/.rustup")
+      executable(jnf.Path.of(rustup.s, "toolchains", s"${release.s}-${host.s}", "bin", "rustc").nn)
 
-  lazy val zig: Optional[Text] = command("zig")
+  def zig(using Environment): Optional[Text] = command("zig")
 
   // Whether a compiler has the standard library for a platform.
   def targets(compiler: Text, triple: Text): Boolean =
@@ -180,7 +184,9 @@ object Rust:
   def version(compiler: Text): Text =
     versions.computeIfAbsent(compiler, _ => run(List(compiler, t"-vV"), Unset)(1)).nn
 
-  lazy val linker: Text = zig.lay(t"none") { zig => run(List(zig, t"version"), Unset)(1).s.trim.nn.tt }
+  // What links an executable says it is, which Zig is asked once, wherever it is found.
+  def linker(using Environment): Text = zig.lay(t"none"): zig =>
+    versions.computeIfAbsent(zig, _ => run(List(zig, t"version"), Unset)(1).s.trim.nn.tt).nn
 
   // The platform as Zig names it, where Zig links for it.
   def target(triple: Text): Optional[Text] = triple.s match

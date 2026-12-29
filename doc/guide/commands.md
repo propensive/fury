@@ -22,16 +22,19 @@ row  `--background`       starts the build and returns at once, showing nothing 
 ```
 
 An option's value may follow it after a space or an `=`, so `--universe sjsir` and
-`--universe=sjsir` are the same.
+`--universe=sjsir` are the same. An option which is none of these is refused, as it is by
+every subcommand: nothing is built, how the command is written is said on standard error,
+and the status is 2.
 
 ```tabular
 column  Status
 column  What happened
 row  0  everything was built
-row  1  the build file has errors
+row  1  the build file has errors, a step failed, or an artifact was not made
+row  2  the command line was not understood
 row  3  there is no `build.tel` at or above the directory
-row  4  no plan could be made: a module is not in the build, or modules need each other
-row  5  a step failed, or an artifact was not made
+row  15  the plan is for a universe which nothing builds yet
+row  32  no plan could be made: a module is not in the build, or modules need each other
 row  130  the build was stopped
 ```
 
@@ -132,7 +135,8 @@ A number of steps it has hardly seen it tries, which is how it finds where more 
 helping. Another program's load counts as so many steps, but only what is beyond the load other
 programs usually have while this machine builds, since some of that the build itself
 causes. Nothing more is started while the daemon's heap is nearly full. What it has learned is kept in
-`~/.local/state/fury/model`, one file for each machine, and may be deleted.
+`~/.local/state/fury/model`, one file for each machine, and may be deleted. It is beneath
+`XDG_STATE_HOME` where that is set, as everything Fury keeps of this machine is.
 
 A step with nothing to compile, or which was compiled before, takes no room and is never
 kept waiting. Steps given to another machine of a [swarm](swarm.md) are counted against
@@ -412,7 +416,7 @@ Which of several builds has the machine first is [another matter](#which-build-c
 The modules a command builds, and those it runs, are built together. That is as far as a
 command is carried out today. A `run` line does not yet run its module, and `extract`
 copies nothing out; each says so, and a command with a `run` or an `extract` ends with
-status 7.
+status 15.
 
 A command may not have the name of one of Fury's own subcommands: `command build` is an
 error, which `fury check` reports.
@@ -504,12 +508,12 @@ between a comment and the line after it is lost.
 ```tabular
 column  Command
 column  What it does
-row  `fury about`    Fury's version, and the daemon serving it
-row  `fury log`      what the daemon has been doing; `--follow` keeps showing it
-row  `fury quit`     stops the daemon
-row  `fury install`  installs tab-completions and the manual page
+row  `fury about`      Fury's version, and the daemon serving it
+row  `fury swarm log`  what the daemon has been doing; `--follow` keeps showing it
+row  `fury quit`       stops the daemon
+row  `fury install`    installs tab-completions and the manual page
 ```
 
-`fury log` shows events at `INFO` and above. `--log-level fine` shows everything, and
+`fury swarm log` shows events at `INFO` and above. `--log-level fine` shows everything, and
 `--log-level warn` only what went wrong. The log is kept in memory, its newest thousand
 events, and is lost when the daemon stops.

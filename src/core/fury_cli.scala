@@ -36,9 +36,8 @@ import soundness.*
 
 // `pyrocosm.Tool` is imported explicitly, so that it outranks the `Tool` the `soundness.*`
 // wildcard exports (anthology's); `standard` is a package-level extension on it.
-import backstops.silentBackstop
 import interpreters.posixInterpreter
-import pyrocosm.{ambient, Tool}
+import pyrocosm.{ambient, operands, strays, Tool}
 import systems.javaBaseSystem
 import threads.platformThreads
 
@@ -75,6 +74,15 @@ object ui:
   val Cache = Subcommand("cache", "say what is kept of earlier builds, or clear it")
   val Clear = Subcommand("clear", "delete everything which is kept of earlier builds")
 
+  // The port the daemon takes the work of other machines' Furies on (`Farm.service`, which
+  // declares it): `--work-port`, or `work-port` in a configuration, and Pyrocosm's port for
+  // it where neither says. What is written for it must be a port (`Ports.parse`), or the
+  // service is not started, and every command says so.
+  val WorkPort: Tool.PortSetting =
+    Tool.port
+      ( t"workPort", pyrocosm.Ports.furyWork,
+        t"the port on which the daemon takes the work of other machines" )
+
   // The subcommands which are Fury's own, as its usage lists them: each is matched in
   // `dispatch`, which is what offers it as a command line is completed, and none may be the
   // name of a command of a build file (`Commanding.reserved`).
@@ -83,6 +91,10 @@ object ui:
 
 object Client uses parasite.threads, surveillance.Watcher:
   def run(): Unit =
+    // What escapes a command is reported, on standard error and with `Tool.Crashed`, and never
+    // silently.
+    given Backstop = Fury.backstop
+
     // The completions executive supervises under the global `threads`, a capability it declares it
     // uses; `cli` takes a pure executive, so it is vouched pure here.
     given executive: exoskeleton.executives.CompletionsExecutive =
@@ -119,86 +131,149 @@ private def halting(label: Text, directory: Text)(using Cli): Halting.Halt =
 
   halt
 
+// How `fury engine` is written, for whoever writes it otherwise.
+private object Engine:
+  val synopsis: Text = t"fury engine [pause [<build>]|resume [<build>]|boost <build>]"
+
+// The options a subcommand does not take, for it to refuse (`Fury.misuse`): an option which
+// nothing reads would otherwise be dropped without a word. `accepted` are its own; the
+// settings of the daemon's services are no one subcommand's, and are taken by them all.
+private def unknown(rest: List[Argument], accepted: List[Flag | Setting] = Nil): List[Text] =
+  rest.strays(accepted + Fury.serviceSettings)
+
+// The words after a subcommand which are neither options nor the values of options. A word
+// which is empty is one a command line being completed has not yet got.
+private def said(rest: List[Argument]): List[Text] =
+  rest.operands(Fury.serviceSettings).map { (argument: Argument) => argument() }.filter(_ != t"")
+
 private def dispatch()
   ( using Cli, Resident, Monitor, Environment, Interpreter, Configurator, Watcher )
 :   Execution =
 
   val width: Int = Fury.columns
 
+  // A command which did what was asked, as the `Exit` it is: beside a misuse, the type of the
+  // one value alone would be inferred, and nothing admits that as how a command ends.
+  val done: Exit = Exit.Ok
+
   arguments match
-    case ui.Check() :: _ =>
+    case ui.Check() :: rest =>
+      val refused: List[Text] = unknown(rest)
+      val surplus: Boolean = !said(rest).nil
+
       ambient:
-        Check.run(summon[WorkingDirectory].directory(), width)
+        if !refused.nil || surplus then Fury.misuse(t"fury check", refused)
+        else Check.run(summon[WorkingDirectory].directory(), width)
 
     // The suggestions are made here, and not in the command: they are asked for as a command
     // line is completed, when no command runs.
     case ui.Build() :: rest =>
       val directory: Text = summon[Cli].workingDirectory.directory()
-      val words: List[Text] = rest.map { (argument: Argument) => argument() }
-      val asked: Building.Asked = Building.asked(words)
 
-      val targets: List[Text] =
-        asked.operands.filter { word => word != t"" && !word.starts(t"-") }
+      val asked: Building.Asked =
+        Building.asked(rest, Buildfile.in(directory).let(_.build), Fury.serviceSettings)
 
-      Building.suggest(rest, directory)
+      val targets: List[Text] = asked.operands
 
+      // A build asks the `Resident` whether it has a terminal to draw on, and `ambient` is
+      // given the `Resident` too, to ask it the same of what is printed: separation checking
+      // refuses that. Each is vouched pure, since the two do not contend for it: `ambient` does
+      // no more than call it.
+      //
       // A build in the background is not this invocation's to stop: only `fury cancel` does.
-      if asked.background then
+      if !asked.strays.nil then
+        ambient(Fury.misuse(t"fury build [options] <project>/<module>...", asked.strays))
+      else if asked.background then
+        val work: (Stdio, Environment, Text) -> Building.Outcome =
+          scala.caps.unsafe.unsafeAssumePure:
+            (stdio: Stdio, environment: Environment, directory: Text) =>
+              given Stdio = stdio
+              given Environment = environment
+
+              Building.background
+                ( directory, targets, asked.universe, width, asked.artifacts, asked.fresh )
+
         ambient:
-          Building.background
-            ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
-              asked.artifacts, asked.fresh )
+          work(summon[Stdio], summon[Environment], summon[WorkingDirectory].directory())
       else
         val halt: Halting.Halt = halting(Building.label(targets), directory)
+
+        val work: (Stdio, Console, Environment, Text) -> Building.Outcome =
+          scala.caps.unsafe.unsafeAssumePure:
+            (stdio: Stdio, console: Console, environment: Environment, directory: Text) =>
+              given Stdio = stdio
+              given Console = console
+              given Environment = environment
+
+              Building.run
+                ( directory, targets, asked.universe, width, asked.artifacts, asked.fresh, halt )
 
         ambient:
           try
             halt.open()
 
-            Building.run
-              ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
-                asked.artifacts, asked.fresh, halt )
+            work
+              ( summon[Stdio], summon[Console], summon[Environment],
+                summon[WorkingDirectory].directory() )
 
           finally halt.close()
 
-    case ui.Cancel() :: _ =>
+    case ui.Cancel() :: rest =>
+      val refused: List[Text] = unknown(rest)
+      val surplus: Boolean = !said(rest).nil
+
       ambient:
-        val stopped: List[Halting.Halt] = Halting.cancel()
+        if !refused.nil || surplus then Fury.misuse(t"fury cancel", refused) else
+          val stopped: List[Halting.Halt] = Halting.cancel()
 
-        if stopped.nil then Out.println(t"fury: no build is under way") else stopped.each: halt =>
-          val where: Text = if halt.background then t", which was in the background" else t""
-          Out.println(t"fury: cancelled ${halt.label}$where")
+          if stopped.nil then Out.println(t"fury: no build is under way") else stopped.each: halt =>
+            val where: Text = if halt.background then t", which was in the background" else t""
+            Out.println(t"fury: cancelled ${halt.label}$where")
 
-        Exit.Ok
+          done
 
     // The policy the daemon's builds are scheduled by, which a build takes as it starts. The
     // words which name one are offered here, as a command line is completed.
     case ui.Schedule() :: rest =>
       Scheduling.suggest(rest)
-      val words: List[Text] = rest.map { (argument: Argument) => argument() }.filter(_ != t"")
+      val refused: List[Text] = unknown(rest)
+      val words: List[Text] = said(rest)
 
-      if Scheduling.asked(words) then
+      if refused.nil && Scheduling.asked(words) then
         ambient:
           Scheduling.parse(words).let(Scheduling.choose(_))
           val now: Text = if words.nil then t"" else t" now"
           Out.println(t"fury: builds are$now scheduled as `${Scheduling.policy.name}`")
           Exit.Ok
       else
-        ambient:
-          Out.println(t"Usage: fury schedule [fixed <count>|unbounded] [planned|critical|largest]")
-          Tool.UsageError
+        val order: Text = t"[planned|critical|largest]"
+        val synopsis: Text = t"fury schedule [learned|unbounded $order|fixed <count> $order]"
+        ambient(Fury.misuse(synopsis, refused))
 
     // Every build of the daemon starts nothing new while it is paused, which leaves the
     // machine quiet for as long as something else needs it so. A build is named by the word
     // after `pause`, `resume` or `boost`, and those it might be are offered for that word as a
     // command line is completed: whether or not any of it is written yet, so in each case.
+    case ui.Engine() :: rest if !unknown(rest).nil =>
+      val refused: List[Text] = unknown(rest)
+      ambient(Fury.misuse(Engine.synopsis, refused))
+
     case ui.Engine() :: ui.Pause() :: name :: _ if name() != t"" =>
       Halting.suggest(name)(!_.paused.get)
+
+      // As a build is: what waits for the steps under way asks the `Resident` for a screen.
+      val settle: (Stdio, Console, Environment, Text) -> Boolean =
+        scala.caps.unsafe.unsafeAssumePure:
+          (stdio: Stdio, console: Console, environment: Environment, name: Text) =>
+            given Stdio = stdio
+            given Console = console
+            given Environment = environment
+            Construction.settle(name)
 
       ambient:
         Halting.pause(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
           // What the build is compiling goes on to its end, and the command waits for it.
-          if Construction.settle(halt.name)
+          if settle(summon[Stdio], summon[Console], summon[Environment], halt.name)
           then Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, and nothing is being compiled for it")
           else Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, though ${halt.compiling.get} of its steps are still being compiled")
 
@@ -207,12 +282,21 @@ private def dispatch()
     case ui.Engine() :: ui.Pause() :: rest =>
       rest.head.let(Halting.suggest(_)(!_.paused.get))
 
+      // As a build is: what waits for the steps under way asks the `Resident` for a screen.
+      val settle: (Stdio, Console, Environment) -> Boolean =
+        scala.caps.unsafe.unsafeAssumePure:
+          (stdio: Stdio, console: Console, environment: Environment) =>
+            given Stdio = stdio
+            given Console = console
+            given Environment = environment
+            Construction.settle()
+
       ambient:
         val already: Boolean = Scheduling.paused.getAndSet(true)
 
         // What is being compiled goes on to its end, and the command waits for it, so that
         // whatever follows it has the machine to itself.
-        val quiet: Boolean = Construction.settle()
+        val quiet: Boolean = settle(summon[Stdio], summon[Console], summon[Environment])
         val paused: Text = if already then t"were paused already" else t"are paused"
 
         if quiet then Out.println(t"fury: builds $paused, and nothing is being compiled")
@@ -262,18 +346,22 @@ private def dispatch()
         Exit.Ok
 
     case ui.Engine() :: _ =>
-      ambient:
-        Out.println(t"Usage: fury engine [pause [<build>]|resume [<build>]|boost <build>]")
-        Tool.UsageError
+      ambient(Fury.misuse(Engine.synopsis))
 
-    case ui.Telemetry() :: _ =>
+    case ui.Telemetry() :: rest =>
+      val refused: List[Text] = unknown(rest)
+      val surplus: Boolean = !said(rest).nil
+
       ambient:
-        Out.println(t"fury: builds on this machine record themselves in ${Telemetry.file.toString.tt}")
-        Exit.Ok
+        if !refused.nil || surplus then Fury.misuse(t"fury telemetry", refused) else
+          val file: Text = Telemetry.file.toString.tt
+          Out.println(t"fury: builds on this machine record themselves in $file")
+          done
 
     case Editing.ui.Editor() :: rest =>
-      val words: List[Text] = rest.map { (argument: Argument) => argument() }
-      Editing.suggest(words)
+      val once: Boolean = Editing.once
+      val refused: List[Text] = unknown(rest, List(Editing.ui.Once))
+      val surplus: Boolean = !said(rest).nil
       val halt: Halting.Halt = halting(Editing.label, summon[Cli].workingDirectory.directory())
 
       // A build which is kept up waits on the command line for Ctrl+C, so it holds the `Cli`
@@ -285,25 +373,34 @@ private def dispatch()
             given Stdio = stdio
             given Console = console
             given Environment = environment
-            Editing.run(directory, width, !words.has(Editing.once), halt)
+            Editing.run(directory, width, !once, halt)
 
       ambient:
-        try
-          halt.open()
+        if !refused.nil || surplus then Fury.misuse(t"fury editor [--once]", refused) else
+          try
+            halt.open()
 
-          work
-            ( summon[Stdio], summon[Console], summon[Environment],
-              summon[WorkingDirectory].directory() )
+            work
+              ( summon[Stdio], summon[Console], summon[Environment],
+                summon[WorkingDirectory].directory() )
 
-        finally halt.close()
+          finally halt.close()
 
-    case ui.Cache() :: ui.Clear() :: _ =>
+    case ui.Cache() :: ui.Clear() :: rest =>
+      val refused: List[Text] = unknown(rest)
+      val surplus: Boolean = !said(rest).nil
+
       ambient:
-        val found = Caching.measure()
-        Caching.clear()
-        val bytes: Long = found.filed + found.unpacked
-        Out.println(t"fury: cleared ${found.entries} entries, of ${bytes/(1024*1024)} MiB, from ${Caching.store}")
-        Exit.Ok
+        if !refused.nil || surplus then Fury.misuse(t"fury cache clear", refused) else
+          val found = Caching.measure()
+          Caching.clear()
+          val size: Text = t"${(found.filed + found.unpacked)/(1024*1024)} MiB"
+          Out.println(t"fury: cleared ${found.entries} entries, of $size, from ${Caching.store}")
+          done
+
+    case ui.Cache() :: rest if !unknown(rest).nil || !said(rest).nil =>
+      val refused: List[Text] = unknown(rest)
+      ambient(Fury.misuse(t"fury cache [clear]", refused))
 
     case ui.Cache() :: _ =>
       ambient:
@@ -324,21 +421,26 @@ private def dispatch()
         Out.println(t"fury: `fury cache clear` deletes them")
         Exit.Ok
 
-    case ui.Edit() :: ui.Reduce() :: _ =>
-      ambient:
-        Reduction.run(summon[WorkingDirectory].directory())
+    case ui.Edit() :: ui.Reduce() :: rest =>
+      val refused: List[Text] = unknown(rest)
+      val surplus: Boolean = !said(rest).nil
 
-    case ui.Edit() :: ui.Hash() :: _ =>
       ambient:
-        Hashes.run(summon[WorkingDirectory].directory())
+        if !refused.nil || surplus then Fury.misuse(t"fury edit reduce", refused)
+        else Reduction.run(summon[WorkingDirectory].directory())
 
-    case ui.Edit() :: _ =>
+    case ui.Edit() :: ui.Hash() :: rest =>
+      val refused: List[Text] = unknown(rest)
+      val surplus: Boolean = !said(rest).nil
+
       ambient:
-        Out.println(t"Usage: fury edit <reduce|hash>")
-        Out.println(t"")
-        Out.println(t"  reduce  delete each dependency a module has anyway")
-        Out.println(t"  hash    fetch each file named by its address, and write its hash")
-        Tool.UsageError
+        if !refused.nil || surplus then Fury.misuse(t"fury edit hash", refused)
+        else Hashes.run(summon[WorkingDirectory].directory())
+
+    // What each does is said by `fury help edit`.
+    case ui.Edit() :: rest =>
+      val refused: List[Text] = unknown(rest)
+      ambient(Fury.misuse(t"fury edit <reduce|hash>", refused))
 
     // A command of the build file. Each is tried, so that each is offered as a command line
     // is completed, when none is yet matched.

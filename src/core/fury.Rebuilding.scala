@@ -204,13 +204,13 @@ object Rebuilding:
       val form: Text = t"${difference.mine.join(t" ")} / ${difference.theirs.join(t" ")}"
 
       if said.put(name, form) != form then
-        Out.println(t"fury: $label and ${difference.other} compile ${difference.step} differently, so each compiles it for itself:")
+        Err.println(t"fury: $label and ${difference.other} compile ${difference.step} differently, so each compiles it for itself:")
 
         if !difference.mine.nil
-        then Out.println(t"        $label alone gives its compiler ${difference.mine.join(t" ")}")
+        then Err.println(t"        $label alone gives its compiler ${difference.mine.join(t" ")}")
 
         if !difference.theirs.nil
-        then Out.println(t"        ${difference.other} alone gives its compiler ${difference.theirs.join(t" ")}")
+        then Err.println(t"        ${difference.other} alone gives its compiler ${difference.theirs.join(t" ")}")
 
   private def relative(root: Text, file: Text): Text =
     if file.starts(t"$root/") then file.skip(root.length + 1) else file
@@ -298,11 +298,11 @@ object Rebuilding:
       if abandoned then last else
         val count: Int = inputs().files.count { _ => true }
         val files: Text = if count == 1 then t"1 file" else t"$count files"
-        Out.println(t"fury: $label is built again when any of $files changes; Ctrl+C stops")
+        Err.println(t"fury: $label is built again when any of $files changes; Ctrl+C stops")
 
         await(before, inputs, halt).lay(last): files =>
-          Out.println(t"")
-          Out.println(t"fury: ${named(root, files)} changed")
+          Err.println(t"")
+          Err.println(t"fury: ${named(root, files)} changed")
           val next: Map[Text, Seen] = seen(inputs().files)
           val (result, abandoned) = round(false)
           recur(next, result, abandoned)

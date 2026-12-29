@@ -46,9 +46,9 @@ object Handoff:
       ( t"fury-handoff", schema, message => Channel.encode(message, schema),
         data => Channel.decode[Handoff](data) )
 
-  // The port a Fury daemon takes work on where nothing says another: fume's are 8090 to
-  // 8092, and the swarm's own is 8093.
-  val port: Int = 8094
+  // The port a Fury daemon takes work on where nothing says another, which is in Pyrocosm's
+  // table of every tool's ports (`Ports`), so that no two are the same.
+  val port: Int = pyrocosm.Ports.furyWork
 
   // A file of the inputs which is to be in what is made: where it is among the inputs, and
   // where it is to be among the classes.

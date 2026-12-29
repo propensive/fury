@@ -64,7 +64,7 @@ knows a language belongs in a tool.
 | Part | Responsibility |
 | --- | --- |
 | `cli` | `Tool.standard` dispatch: `build`, `check`, `resolve`, `lock`, `extract`, `workspace`, `watch`, `swarm …`, `log`; completions |
-| `model` | typed decoding of `build.tel`, `local.tel`, `build.lock`, `registry.tel`; the milestone's refuse/ignore lint (§9); the precedence layering (§11) |
+| `model` | typed decoding of `build.tel`, the local settings of `config.tel` (§11), `build.lock`, `registry.tel`; the milestone's refuse/ignore lint (§9); the precedence layering (§11) |
 | `plan` | invocation → static DAG of steps; hyperpath resolution and the covering-edge rule (builds.md §14.6); step identities; placement (§3) |
 | `engine` | executes a DAG: memo lookup, workspace materialization and teardown, dispatch to workers, the shared scheduler, the run log (§5) |
 | `tools` | the registry (§7) and the `lira.tool` host: verification, loadability, classloading of tool releases (§6) |
@@ -423,31 +423,39 @@ already being built is referred to that build and starts none: to the earlier la
 where somebody at a terminal asked for it, to a launch which joins theirs. Every tool which
 reads a project names its `workspace`, since the endpoint is the machine's and not a project's.
 
-## 11. Configuration: files with one role each
+## 11. Configuration: two files, and a role for each setting
 
-Every configuration file has **one clear role, and every setting in it must be justified
-by that role**. Three files follow:
+Fury has no configuration home of its own. What it is told beside the build file is in the
+two files every Pyrocosm tool has, the user's and the project's, and **every setting must
+be justified by the role of the file it is in**:
 
 | File | Role | Justified contents |
 | --- | --- | --- |
-| `.pyrocosm/fury/config.tel`, `~/.config/fury/config.tel` (the Pyrocosm cascade) | how the **Fury program** behaves on this machine | daemon settings: `serve`, `port`, web options, logging; swarm membership and keys — facts about where Fury runs work, never about what a build produces |
-| `~/.config/lira/local.tel` (user-global, shared by `lira` and `fury`) | who this **person** is and what this **machine** provides, for every project | `signer` and key path; `store` path, tiers and budget; the machine's `given` and `guarantee`; the scheduler `budget` |
-| project `local.tel` (gitignored) | this **checkout's** deviations from the shared build | `repository` origin overrides; `pin`; default `set` selections; `downstream`; the store-redirect setting; checkout-specific `given`/`guarantee` |
+| `$XDG_CONFIG_HOME/fury/config.tel` (`~/.config/fury/config.tel`), the user's | how the **Fury program** behaves on this machine; who this **person** is and what this **machine** provides, for every project | daemon settings: `serve`, `port`, web options, logging; swarm membership and keys — facts about where Fury runs work, never about what a build produces; `signer` and key path; `store` path, tiers and budget; the machine's `given` and `guarantee`; the scheduler `budget` |
+| `.pyrocosm/fury/config.tel`, the project's, found from the working directory as `.git` is | how Fury behaves for this project; this **checkout's** deviations from the shared build | the daemon settings a project may give; `repository` origin overrides; `pin`; default `set` selections; `downstream`; the store-redirect setting; checkout-specific `given`/`guarantee` |
+
+An earlier draft gave the second role of each file a file of its own, a user-global
+`~/.config/lira/local.tel` and a `local.tel` beside `build.tel`. They are withdrawn: they
+were a third and a fourth place to look, in homes no other Pyrocosm tool has, and a user
+would have had two places for what is theirs. A project which commits its
+`.pyrocosm/fury/config.tel` writes no checkout's deviations in it.
 
 The **precedence order** builds.md §9.1 left implied, lowest to highest: tool built-ins
-(the registry) → user-global `local.tel` → `build.tel` → project `local.tel` → command
-block → command line. Legality follows builds.md §7's classification: identity-affecting
-facts only in `build.tel`; side-effect settings in any layer; selections in the local
-files and the occasion layers; the local files may refine `environment local` with system
-or occasion content only. A value in a layer not permitted to hold it is an error, never
-an override. Fury's `config.tel` sits outside this order, since nothing in it affects a
-build's outcome.
+(the registry) → the user's `config.tel` → `build.tel` → the project's `config.tel` →
+command block → command line. Legality follows builds.md §7's classification:
+identity-affecting facts only in `build.tel`; side-effect settings in any layer; selections
+in the two configuration files and the occasion layers; the configuration files may refine
+`environment local` with system or occasion content only. A value in a layer not permitted
+to hold it is an error, never an override. The daemon's settings in the same two files sit
+outside this order, since nothing in them affects a build's outcome: they are read through
+Pyrocosm's cascade, as every tool's are, a flag before a property, a variable, the
+project's file and the user's.
 
-`local.tel` gains a `pin <coordinate> <origin>` record (path, commit or `.lira` file;
-compiles to a build pin, so ↯/a.1.18 fences publication with no new rule), the `store` and
-`budget` records above, and its own `local.schema.tel`. The committed `local.tel` is a
-specimen: at the self-hosting step it moves beside the specimen `build.tel` under
-`design/`, and `local.tel` at the root is gitignored.
+The local settings gain a `pin <coordinate> <origin>` record (path, commit or `.lira` file;
+compiles to a build pin, so ↯/a.1.18 fences publication with no new rule), and the `store`
+and `budget` records above. Nothing reads them yet. The `local.schema.tel` and the specimen
+`local.tel` at the repository's root are of the earlier draft; what checks these records
+within `config.tel` is settled when they are first read.
 
 ## 12. Build-file surface settled here
 
@@ -593,8 +601,8 @@ Kept here so they are not relitigated; the section that explains each is in brac
     membership per user; orphaned steps finish and keep outputs (§8). Until that keypair
     exists, the transport and identity are Pyrocosm's, as fume's are (§8).
 14. Runs by start time, grouped by tree hash, in a `build/` store tier (§10).
-15. Configuration files have one role each, with the allocation of §11; the six-layer
-    precedence order (§11); `local.tel` gitignored at self-hosting (§11).
+15. Configuration is in Pyrocosm's two files, each setting justified by the role of the
+    file it is in, with the allocation of §11; the six-layer precedence order (§11).
 16. Named artifacts; stale-lock error; declared codegen, no same-form edges; declared
     command arguments (§12).
 17. The LSP route: the language server's interface is in Pyrocosm's hub, which Fury,
@@ -672,7 +680,7 @@ supertypes across bundles.
 **3. `fury resolve` (~350).** Resolve every `include` through pins, directory sources and
 the store to a set of cells; run the buildpath validity rules (spec §13.3); print the
 judgment and advisories. Reuses the format module's `Buildpath`. Needs: the precedence order and
-`local.tel` schema of §11. Tests `Buildpath` on real releases and the four-homes model
+the local settings of §11. Tests `Buildpath` on real releases and the four-homes model
 against a user-global file.
 
 **4. `fury lock` (~200).** Write and read `build.lock` deterministically under
@@ -709,9 +717,9 @@ compiler's jar hash, Fever's release identity and the JDK version are the inputs
 by artifact name, with the feedback-loop lint. Needs the named-artifact schema change of
 §12.
 
-**9. Self-host (~80).** The lira repository's own `build.tel`, `local.tel` and committed
-`build.lock`; `make lira` optionally through `fury`; the specimen build and local files
-move under `design/`; `local.tel` gitignored. Tests the whole chain on a real project.
+**9. Self-host (~80).** The lira repository's own `build.tel`, local settings (§11) and
+committed `build.lock`; `make lira` optionally through `fury`; the specimen build and local
+files move under `design/`. Tests the whole chain on a real project.
 
 **Track A — engine.** Multi-module DAGs; the shared scheduler; the run log with resource
 statistics; the cost-weighted budget, greedy first; retained workspaces and `fury

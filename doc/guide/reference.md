@@ -170,7 +170,7 @@ row  `fury cache`                   says what is kept, and how large it is
 row  `fury cache clear`             deletes everything which is kept
 row  `fury serve`                   serves a page which shows builds as they run
 row  `fury swarm …`                 links machines: see [several machines](swarm.md)
-row  `fury log`                     what the daemon has been doing
+row  `fury swarm log`               what the daemon has been doing
 row  `fury about`                   Fury's version, and the daemon serving it
 row  `fury install`                 installs tab-completions and the manual page
 row  `fury upgrade`                 upgrades Fury to its newest release
@@ -207,13 +207,25 @@ after its option's `=` as it is after a space.
 column  Status
 column  Meaning
 row  0  the command did what was asked
-row  1  the build file has errors
+row  1  the build file has errors, a step failed, or an artifact was not made
+row  2  the command line was not understood
 row  3  there is no `build.tel` at or above the directory
-row  4  no plan could be made
-row  5  a step failed, or an artifact was not made
-row  7  a command names a `run` or an `extract`, which nothing carries out yet
+row  15  a command names a `run` or an `extract`, or a universe, which nothing carries out yet
+row  32  no plan could be made
+row  33  the build file could not be rewritten, by `fury edit`
 row  130  the build was stopped, by Ctrl+C or `fury cancel`
 ```
+
+Statuses 32 and above are Fury's own. The others are those of every Pyrocosm tool, which
+also has 8 to 14 and 16 to 18 for its standard subcommands, a configuration which is not
+valid, and a command which failed unexpectedly.
+
+What a command was asked for is on standard output: the line which says what was built, and
+one for each artifact made; the findings of `fury check`; and what `fury engine`, `fury
+schedule`, `fury cache`, `fury telemetry` and `fury edit` report. The plan, each step as it
+ends, what a compiler says, and every failure, after `fury:` and its code, are on standard
+error. Nothing is printed with escape sequences where the output is not a terminal, or
+where `NO_COLOR` is set.
 
 ## The build manifest
 
@@ -246,6 +258,11 @@ row  `~/.cache/fury/build`           what each project's steps made, and its art
 row  `~/.cache/fury/store`           the cache, as LIRA files
 row  `~/.cache/fury/classes`         the cache, unpacked for the compiler
 row  `~/.cache/fury/fetch`           files from beyond the build
+row  `~/.local/state/fury/schedule`  how builds are scheduled, as `fury schedule` last said
+row  `~/.local/state/fury/model`     what the `learned` schedule has learned, a file for each machine
+row  `~/.local/state/fury/telemetry` what builds measure of themselves, a file for each machine
 ```
 
-The cache directory is `~/.cache` unless `XDG_CACHE_HOME` says another.
+The cache directory is `~/.cache` unless `XDG_CACHE_HOME` says another, and the state
+directory `~/.local/state` unless `XDG_STATE_HOME` does, as the daemon's environment has
+them when it starts.

@@ -38,9 +38,8 @@ import charsets.utf8Charset
 import errorDiagnostics.emptyDiagnostics
 import filesystemBackends.javaBaseFilesystem
 import parsing.trackPositions
-import systems.javaBaseSystem
 import textSanitizers.skipSanitizer
-import pyrocosm.Filing
+import pyrocosm.{Filing, Tool}
 
 // What a build takes from beyond itself by its address: a file, which is fetched once and
 // kept, and is known afterwards by the hash of what was fetched. This stands in for the
@@ -58,8 +57,7 @@ object Fetching:
   private def sha256(bytes: scala.Array[Byte]): Text =
     hex(java.security.MessageDigest.getInstance("SHA-256").nn.digest(bytes).nn)
 
-  def store(using Environment): Text =
-    unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"fetch").encode
+  def store(using Environment): Text = unsafely(Fury.cachePath(t"fetch").assume).encode
 
   private def name(address: Text): Text = address.s.substring(address.s.lastIndexOf('/') + 1).nn.tt
 
@@ -124,7 +122,7 @@ object Fetching:
 // each beside its address where none is written. A hash which is written and is not that of
 // what was fetched is said, and is left as it is: only whoever wrote it knows which is wrong.
 object Hashes:
-  type Outcome = Exit | NoBuildFile.type | CheckFailed.type | EditFailed.type
+  type Outcome = Exit | Tool.Missing.type | Tool.Failed.type | EditFailed.type
 
   // One dependency which names an address: the `index`th `keyword` of a module, or of the
   // `universe`th universe of it, counting each from nought.
@@ -181,13 +179,13 @@ object Hashes:
 
   def run(directory: Text)(using Stdio, Environment): Outcome =
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
-      reading.build.lay[Outcome](CheckFailed): build =>
+      reading.build.lay[Outcome](Tool.Failed): build =>
         val file: Text = reading.file.encode
         val store: Text = Fetching.store
         val found: List[Named] = named(build)
 
         def refuse(reason: Text): Outcome =
-          Out.println(t"fury: $file was not rewritten: $reason")
+          Err.println(t"fury: $file was not rewritten: $reason")
           EditFailed
 
         // Each address is fetched once, however many dependencies name it.
@@ -195,7 +193,7 @@ object Hashes:
           found.each: named =>
             if !hashes.defines(named.address) then
               if Fetching.kept(store, named.address).absent then
-                Out.println(t"fury: fetching ${named.address}")
+                Err.println(t"fury: fetching ${named.address}")
 
               Fetching.fetch(store, named.address).let: kept =>
                 Fetching.hash(store, named.address).let { hash => hashes(named.address) = hash }
@@ -210,11 +208,11 @@ object Hashes:
           if named.hash.present then Nil
           else hashes.at(named.address).lay(List[(Named, Text)]()) { hash => List((named, hash)) }
 
-        unfetched.each { address => Out.println(t"fury: $address could not be fetched") }
+        unfetched.each: address => Err.println(t"fury: $address could not be fetched")
 
         wrong.each: named =>
           val actual: Text = hashes.at(named.address).or(t"")
-          Out.println(t"fury: ${named.address} has the hash $actual, and not the one written")
+          Err.println(t"fury: ${named.address} has the hash $actual, and not the one written")
 
         val written: Outcome =
           if bare.nil then
