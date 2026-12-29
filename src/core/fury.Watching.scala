@@ -35,8 +35,8 @@ package fury
 import soundness.*
 
 import fontMetrics.averageFontMetric
-import pyrocosm.{Actions, Activity, Block, Charting, Event, Inline, Interface, Panel, Tone, Tool}
-import pyrocosm.WebService
+import pyrocosm.{Actions, Activity, Audience, Block, Charting, Event, Inline, Interface, Panel}
+import pyrocosm.{Timing, Tone, Tongue, Tool, WebService}
 
 // The web front-end, which the daemon serves at `fury serve`: the builds it has carried out,
 // the newest first, and a chart of the one which is chosen. The chart is an annulus of the
@@ -45,6 +45,10 @@ import pyrocosm.WebService
 // got. It is drawn once, and from then on only the bands in which something moved are sent,
 // over the socket every Pyrocosm front-end keeps with its page, which is what a chart of
 // Pyrocosm's does when it is shown again (`Charting.Plot`).
+//
+// What the page says around a build is in its reader's language (`Phrases`), as the chrome
+// about it is, which is Pyrocosm's: each session is opened for an `Audience`, whose locale
+// is the configured `language`, or the one the reader's browser asks for.
 object Watching:
   // A step in the chart: its name, and how much of its band is its. How far it has got is
   // no part of it: it is the same step throughout, so that the chart is laid out once.
@@ -142,7 +146,8 @@ object Watching:
   // It is drawn again when the watch has changed, and shown again (`Charting.Plot`), which
   // sends each band whose drawing is not what was last sent: the page replaces that band, and
   // the rest stay as they are.
-  final class Charted(watch: Builds.Watch):
+  final class Charted(watch: Builds.Watch, locale: Locale[Tongue.Chrome] = Tongue.english):
+    private given Locale[Tongue.Chrome] = locale
     private given Node is Progressive = node => watch.completion(node.name)
     private given ChartPalette = palette
 
@@ -165,7 +170,7 @@ object Watching:
     private var cost: Long = 0L
 
     private val plot: Charting.Plot =
-      val alt: List[Inline] = Inline.text(t"The steps of ${watch.label}, and how far each has got")
+      val alt: List[Inline] = Inline.text(Phrases.chart(watch.label)())
       Charting.Plot(alt, chart.drawing)
 
     val figure: pyrocosm.Figure = plot.figure
@@ -181,38 +186,24 @@ object Watching:
         drawn = java.lang.System.currentTimeMillis
         cost = drawn - began
 
-  private def seconds(millis: Long): Text =
-    if millis < 60000L then t"${millis/1000}.${(millis%1000)/100}s"
-    else t"${millis/60000}m ${(millis%60000)/1000}s"
-
-  // When a build started: how long ago, within the hour, and otherwise the hour it was.
-  private def when(started: Long): Text =
-    val minutes: Long = (java.lang.System.currentTimeMillis - started)/60000L
-
-    if minutes < 1L then t"just now"
-    else if minutes == 1L then t"1 minute ago"
-    else if minutes < 60L then t"$minutes minutes ago"
-    else
-      val time = java.time.Instant.ofEpochMilli(started).nn.atZone(java.time.ZoneId.systemDefault).nn
-      val minute: Int = time.getMinute
-      t"${time.getHour}:${if minute < 10 then t"0" else t""}$minute"
-
   // Beyond its own pages the front-end answers `/mcp`, as the MCP server: a hub older than
   // the server's own service finds a tool's server here.
   private val fallback: Http.Request -> Optional[Http.Response] =
     request => McpServer.service.answer(request)
 
   val web: Tool.Web =
-    WebService(0, 0.1*Second, fallback): () =>
-      val watching = new Watching()
+    WebService.attending(0, 0.1*Second, fallback): (audience: Audience) =>
+      val watching = new Watching(audience.locale())
 
       // A page is first drawn from what the session has when it opens, so it is brought
       // up to date before then, and is not blank until its first tick.
       watching.refresh()
       WebService.Session(watching.interface, watching.handle, () => watching.refresh())
 
-final class Watching():
+final class Watching(locale: Locale[Tongue.Chrome] = Tongue.english):
   import Watching.*
+
+  private given Locale[Tongue.Chrome] = locale
 
   // The action which chooses each build, by the build's id: the same for as long as the
   // build is listed, and the build is known again by it when it is pressed.
@@ -231,15 +222,22 @@ final class Watching():
   private var following: Boolean = true
 
   val builds: pyrocosm.Live[Sequence[Block]] =
-    pyrocosm.Live(Sequence(Block.paragraph(t"No builds yet.")))
+    pyrocosm.Live(Sequence(Block.paragraph(Phrases.noBuilds())))
 
   val content: pyrocosm.Live[Sequence[Block]] =
-    pyrocosm.Live(Sequence(Block.paragraph(t"Start a build with `fury build`.")))
+    pyrocosm.Live(Sequence(Block.paragraph(Phrases.startWith(t"fury build")())))
 
   val detail: pyrocosm.Live[Sequence[Block]] = pyrocosm.Live(Sequence())
 
   private def charted(watch: Builds.Watch): Charted =
-    charts.computeIfAbsent(watch.id, _ => new Charted(watch)).nn
+    charts.computeIfAbsent(watch.id, _ => new Charted(watch, locale)).nn
+
+  // When a build started, as every tool says it (`Timing.ago`), in the reader's language;
+  // and how long one took, as every tool says a duration (`Timing.show`).
+  private def when(started: Long): Text = Timing.ago(Instant.of[Unix](started), locale)
+
+  private def held(watch: Builds.Watch): Text =
+    if paused(watch) then t", ${Phrases.paused()}" else t""
 
   // A press is of a build in the list, which chooses it. Choosing the newest follows the
   // builds again, so that the next to start is shown as it starts.
@@ -266,9 +264,11 @@ final class Watching():
   private def item(watch: Builds.Watch): Block.Item =
     // A build is known by the animal its invocation is called, which comes first.
     val title: Text = if watch.name == t"" then watch.label else t"${watch.name} · ${watch.label}"
-    val steps: Text = if watch.count == 1 then t"1 step" else t"${watch.count} steps"
-    val held: Text = if paused(watch) then t", paused" else t""
-    val state: Text = if watch.running then t"${watch.ended} of $steps$held" else t"$steps in ${seconds(watch.elapsed)}"
+
+    val state: Text =
+      if watch.running then t"${Phrases.progress(watch.ended, watch.count)()}${held(watch)}"
+      else Phrases.took(Phrases.stepCount(watch.count)(), Timing.show(watch.elapsed))()
+
     val note: List[Inline] = Inline.text(t"${when(watch.started)} · $state")
     val content: List[Inline] = List(standing(watch), Inline.Textual(t" "), Inline.Textual(title))
 
@@ -283,7 +283,7 @@ final class Watching():
         Inline.text(watch.label),
         pyrocosm.Status.Fraction(watch.fraction),
         Inline.Destination.Internal(actions(watch.id)),
-        Inline.text(t"${watch.ended} of ${watch.count} steps${if paused(watch) then t", paused" else t""}") )
+        Inline.text(t"${Phrases.progress(watch.ended, watch.count)()}${held(watch)}") )
 
   private def named(heading: Text, tone: Tone, steps: List[Text]): List[Block] =
     if steps.nil then Nil else
@@ -303,20 +303,24 @@ final class Watching():
   // gauge.
   private def account(watch: Builds.Watch): List[Block] =
     val outcome: Inline = watch.outcome match
-      case Builds.built     => Inline.Toned(Tone.Success, Inline.text(t"built"))
-      case Builds.failed    => Inline.Toned(Tone.Failure, Inline.text(t"failed"))
-      case Builds.abandoned => Inline.Toned(Tone.Warning, Inline.text(t"abandoned"))
+      case Builds.built     => Inline.Toned(Tone.Success, Inline.text(Phrases.built()))
+      case Builds.failed    => Inline.Toned(Tone.Failure, Inline.text(Phrases.failed()))
+      case Builds.abandoned => Inline.Toned(Tone.Warning, Inline.text(Phrases.abandoned()))
       case _                =>
-        if paused(watch) then Inline.Toned(Tone.Warning, Inline.text(t"paused"))
-        else Inline.Toned(Tone.Accent, Inline.text(t"building"))
+        if paused(watch) then Inline.Toned(Tone.Warning, Inline.text(Phrases.paused()))
+        else Inline.Toned(Tone.Accent, Inline.text(Phrases.building()))
 
-    val time: Text = if watch.running then t"" else t", in ${seconds(watch.elapsed)}"
-    val summary: List[Inline] = List(outcome, Inline.Textual(t"  ${watch.ended} of ${watch.count} steps$time"))
+    val progress: Text = Phrases.progress(watch.ended, watch.count)()
+
+    val said: Text =
+      if watch.running then progress else Phrases.took(progress, Timing.show(watch.elapsed))()
+
+    val summary: List[Inline] = List(outcome, Inline.Textual(t"  $said"))
 
     List(Block.Paragraph(summary)) +
-      named(t"Compiling", Tone.Accent, watch.standing(Builds.Standing.Compiling)) +
-      named(t"Failed", Tone.Failure, watch.standing(Builds.Standing.Failed)) +
-      named(t"Not attempted", Tone.Warning, watch.standing(Builds.Standing.Skipped))
+      named(Phrases.compiling(), Tone.Accent, watch.standing(Builds.Standing.Compiling)) +
+      named(Phrases.failures(), Tone.Failure, watch.standing(Builds.Standing.Failed)) +
+      named(Phrases.notAttempted(), Tone.Warning, watch.standing(Builds.Standing.Skipped))
 
   // What has changed is shown again: each panel is given what it now holds, and sends it
   // only if that is not what it held (`settle`). It is called a few times a second for as
@@ -328,7 +332,7 @@ final class Watching():
     actions.retain: (build: Text) => all.exists(_.id == build)
 
     val listing: List[Block] =
-      if all.nil then List(Block.paragraph(t"No builds yet."))
+      if all.nil then List(Block.paragraph(Phrases.noBuilds()))
       else List(Block.Listing(false, all.map(item)))
 
     builds.settle(listing.to[Sequence])
@@ -345,7 +349,7 @@ final class Watching():
           ( Panel
               ( Panel.Id(t"builds"),
                 Panel.Role.Navigation,
-                Inline.text(t"Builds"),
+                Inline.text(Phrases.builds()),
                 builds,
                 Panel.Priority.Important ),
             Panel
@@ -357,6 +361,6 @@ final class Watching():
             Panel
               ( Panel.Id(t"steps"),
                 Panel.Role.Detail,
-                Inline.text(t"Steps"),
+                Inline.text(Phrases.steps()),
                 detail,
                 Panel.Priority.Important ) ) )

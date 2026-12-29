@@ -110,7 +110,12 @@ Each build is listed as it starts, the newest first. A build is drawn as a ring 
 steps: a band for each rank of them, with the steps which need nothing at the centre and
 the module which was asked for at the rim, so that every step is outside all it needs. A
 step is a sector of its band, and fills clockwise as far as its compiler has got. One being
-compiled is blue; one which was compiled before is full from the start.
+compiled is in the colour the page's theme gives the first series of a chart; one which was
+compiled before is full from the start.
+
+What the page says around a build is in its reader's language, one of the thirteen every
+Pyrocosm front-end is written in: the `language` of the configuration, or else the one the
+browser asks for. A build is called what it is called in a terminal.
 
 Beside the chart are the steps being compiled, those which failed, and those which were
 not attempted because a step they need was not built.
