@@ -26,7 +26,7 @@ fury edit reduce              # delete each dependency of the build file which a
 fury edit hash                # fetch each file the build names by its address, and write its hash
 fury test --only Foo          # run a `command` of build.tel by its name, with its arguments
 fury editor                   # build what the `editor` block shows an editor, and again as files change
-fury log                      # what this instance has been doing; --follow keeps showing it until
+fury swarm log                # what this instance has been doing; --follow keeps showing it until
                               # Ctrl+C, and --log-level fine or warn shows more or less
 fury swarm                    # the connections this daemon keeps, and the callers keeping one to it
 fury swarm invite             # invite another machine to connect to this one, in one word
@@ -54,8 +54,8 @@ curl -fsSL https://propensive.dev/fury | sh
 ## Connecting two machines
 
 One instance of Fury can talk to another. For now all they say is `ping` and `pong`, which is
-enough to show the link working: `fury log` on each machine shows the message arrive and its
-answer return.
+enough to show the link working: `fury swarm log` on each machine shows the message arrive and
+its answer return.
 
 On the machine that is to accept connections, make an invitation:
 
@@ -118,7 +118,7 @@ machine linux-box
   token     ~/.config/pyrocosm/tokens/linux-box
 ```
 
-Then, with `fury log --follow` running on both:
+Then, with `fury swarm log --follow` running on both:
 
 ```
 $ fury swarm ping linux-box hello
@@ -134,9 +134,10 @@ the listener's shows `← ping … from <caller>` and `→ pong … to <caller>`
 ```
 
 Each line has the time of day on that machine, the level the event was logged at (`FINE`,
-`INFO`, `WARN` or `FAIL`) and what happened. `fury log` shows `INFO` and above; `--log-level`
-(or `log-level` in `config.tel`) chooses another level, and `fine` shows everything. The log is
-the daemon's, kept in memory (its newest thousand events), and is lost when it stops.
+`INFO`, `WARN` or `FAIL`) and what happened. `fury swarm log` shows `INFO` and above;
+`--log-level` (or `log-level` in `config.tel`) chooses another level, and `fine` shows
+everything. The log is the daemon's, kept in memory (its newest thousand events), and is lost
+when it stops.
 
 ### Staying connected
 

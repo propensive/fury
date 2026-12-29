@@ -508,12 +508,12 @@ between a comment and the line after it is lost.
 ```tabular
 column  Command
 column  What it does
-row  `fury about`    Fury's version, and the daemon serving it
-row  `fury log`      what the daemon has been doing; `--follow` keeps showing it
-row  `fury quit`     stops the daemon
-row  `fury install`  installs tab-completions and the manual page
+row  `fury about`      Fury's version, and the daemon serving it
+row  `fury swarm log`  what the daemon has been doing; `--follow` keeps showing it
+row  `fury quit`       stops the daemon
+row  `fury install`    installs tab-completions and the manual page
 ```
 
-`fury log` shows events at `INFO` and above. `--log-level fine` shows everything, and
+`fury swarm log` shows events at `INFO` and above. `--log-level fine` shows everything, and
 `--log-level warn` only what went wrong. The log is kept in memory, its newest thousand
 events, and is lost when the daemon stops.

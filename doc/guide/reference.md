@@ -170,7 +170,7 @@ row  `fury cache`                   says what is kept, and how large it is
 row  `fury cache clear`             deletes everything which is kept
 row  `fury serve`                   serves a page which shows builds as they run
 row  `fury swarm …`                 links machines: see [several machines](swarm.md)
-row  `fury log`                     what the daemon has been doing
+row  `fury swarm log`               what the daemon has been doing
 row  `fury about`                   Fury's version, and the daemon serving it
 row  `fury install`                 installs tab-completions and the manual page
 row  `fury upgrade`                 upgrades Fury to its newest release
