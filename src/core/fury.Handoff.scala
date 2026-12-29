@@ -145,7 +145,6 @@ enum Handoff:
   case Failed(id: Text, notes: List[Handoff.Note], millis: Long)
   case Unmade(id: Text, reason: Text)
   case Cancel(id: Text)
-  case Beat
 
   // How many steps the machine is compiling, and how many it would compile at once.
   case Load(active: Int, room: Int)

@@ -34,92 +34,18 @@ package fury
 
 import soundness.*
 
-import alphabets.hexLowerCase
 import environments.javaBaseEnvironment
 import probates.cancelProbate
-import pyrocosm.{Blobs, Channel, Digests, Machine, Peer, Swarm, Tool}
+import pyrocosm.{Blobs, Channel, Machine, Peer, PeerService}
 
-import java.nio.file as jnf
-
-// Files as one, to be sent: a jar whose entries are in the order of their names and have no
-// times, so that the same files are the same bytes, and have the same digest, wherever and
-// whenever they are put together.
-object Bundles:
-  private def native(text: Text): jnf.Path = jnf.Paths.get(text.s).nn
-
-  def pack(files: List[(Text, Data)]): Data =
-    val sorted: java.util.TreeMap[String, Data] = java.util.TreeMap()
-    files.each { (name, bytes) => sorted.put(name.s, bytes) }
-    val bytes: java.io.ByteArrayOutputStream = java.io.ByteArrayOutputStream()
-    val out: java.util.zip.ZipOutputStream = java.util.zip.ZipOutputStream(bytes)
-    val names: java.util.Iterator[String] = sorted.keySet.nn.iterator.nn
-
-    while names.hasNext do
-      val name: String = names.next.nn
-      val entry: java.util.zip.ZipEntry = java.util.zip.ZipEntry(name)
-      entry.setTime(0L)
-      out.putNextEntry(entry)
-      out.write(Array.unsafeJvm(sorted.get(name).nn))
-      out.closeEntry()
-
-    out.close()
-    Array.unsafeFrozen(bytes.toByteArray.nn)
-
-  // Every file beneath a directory, each by its path from it.
-  def tree(directory: Text): Optional[Data] =
-    try
-      val root: jnf.Path = native(directory)
-      val found: java.util.ArrayList[(Text, Data)] = java.util.ArrayList()
-      val walk: java.util.stream.Stream[jnf.Path] = jnf.Files.walk(root).nn
-
-      try
-        val paths: java.util.Iterator[jnf.Path] = walk.iterator.nn
-
-        while paths.hasNext do
-          val path: jnf.Path = paths.next.nn
-
-          if jnf.Files.isRegularFile(path) then
-            val name: Text = root.relativize(path).nn.toString.replace('\\', '/').nn.tt
-            found.add((name, Array.unsafeFrozen(jnf.Files.readAllBytes(path).nn)))
-
-      finally walk.close()
-
-      val files: List[(Text, Data)] = List.build: files =>
-        found.forEach { file => files.add(file.nn) }
-
-      pack(files)
-
-    catch case _: Exception => Unset
-
-  // Each entry is written beneath `directory`, and nowhere else, whatever it is named.
-  def unpack(data: Data, directory: Text): Boolean =
-    try
-      val root: jnf.Path = native(directory).toAbsolutePath.nn.normalize.nn
-      val bytes: java.io.ByteArrayInputStream = java.io.ByteArrayInputStream(Array.unsafeJvm(data))
-      val in: java.util.zip.ZipInputStream = java.util.zip.ZipInputStream(bytes)
-      var entry: java.util.zip.ZipEntry | Null = in.getNextEntry
-      var sound: Boolean = true
-
-      while entry != null do
-        val target: jnf.Path = root.resolve(entry.nn.getName).nn.normalize.nn
-
-        if !target.startsWith(root) then sound = false
-        else if !entry.nn.isDirectory then
-          jnf.Files.createDirectories(target.getParent)
-          jnf.Files.write(target, in.readAllBytes)
-
-        entry = in.getNextEntry
-
-      in.close()
-      sound
-
-    catch case _: Exception => false
-
-// Steps compiled for this machine by another, and for another by this one. Every Fury daemon
-// takes work (`Farm.service`, which a daemon always runs), on the port its node advertises to
-// the swarm; and every daemon keeps a link to the Fury of each machine its own machine is
-// linked to and may call. The machine which was invited cannot call the one which joined it,
-// so a link is made by whichever end may, and either end asks the other along it.
+// Steps compiled for this machine by another, and for another by this one. A Fury daemon
+// takes work only where it is asked to (`Farm.service`, which a configuration starts with
+// `listen`, and `fury listen` runs until it is stopped), on the port its node then advertises
+// to the swarm; and a daemon which takes work keeps a link to the Fury of each machine which
+// offers the same. Work goes both ways along a link, so a daemon which was not asked to take
+// work makes no link either: it neither compiles for another machine nor has one compile for
+// it. The machine which was invited cannot call the one which joined it, so a link is made
+// by whichever end may, and either end asks the other along it.
 //
 // A build which is about to compile a step asks for somewhere to do it (`seat`): this
 // machine, or a link, each in its turn. A step given to a link is compiled here after all if
@@ -319,9 +245,7 @@ object Farm:
     // do not have its chunks arrive among each other's.
     def ship(digest: Text, data: Data): Boolean = shipping:
       try
-        Blobs.chunks(data).each: (offset, chunk) =>
-          session.send(Handoff.Blob(digest, offset, offset + chunk.length >= data.length), chunk)
-
+        Blobs.supply(session, digest, data)(Handoff.Blob(_, _, _))
         true
       catch case _: Exception =>
         close()
@@ -348,10 +272,10 @@ object Farm:
       try
         while live do
           session.receive() match
+            // A blob whose bytes do not follow it, or are not what it said they were, is
+            // one the link cannot be trusted with again.
             case Channel.Frame.Message(Handoff.Blob(digest, _, last)) =>
-              session.receive() match
-                case Channel.Frame.Raw(data) => assembly.receive(digest, data, last)
-                case _                       => close()
+              if assembly.take(session, digest, last) == false then close()
 
             case Channel.Frame.Message(offer: Handoff.Offer) =>
               val queue: Mailbox[Handoff] = await(offer.id)
@@ -361,9 +285,6 @@ object Farm:
                 scala.caps.unsafe.unsafeAssumePure:
                   async:
                     try serve(link, offer, queue) finally forget(offer.id)
-
-            case Channel.Frame.Message(Handoff.Beat) =>
-              ()
 
             case Channel.Frame.Message(Handoff.Load(active, room)) =>
               heard(active, room)
@@ -422,7 +343,7 @@ object Farm:
     try
       if Disk.directory(file) then
         bundled.getOrElse[Optional[Blobs.Entry]](file, Unset).or:
-          Bundles.tree(file).let: data =>
+          bundle(file).let: data =>
             val digest: Text = Blobs.digest(data)
             link.blobs.put(digest, data)
             val entry: Blobs.Entry = Blobs.Entry(digest, true, file)
@@ -433,6 +354,14 @@ object Farm:
       else Unset
 
     catch case _: Exception => Unset
+
+  // Every file beneath a directory as one jar, and a jar laid out beneath a directory, each
+  // as Pyrocosm does it for every tool (`Blobs`).
+  private def bundle(directory: Text): Optional[Data] =
+    Disk.path(directory).let { path => safely(Blobs.bundle(path)) }
+
+  private def unpack(data: Data, directory: Text): Boolean =
+    Disk.path(directory).lay(false)(Blobs.unpack(data, _))
 
   private def bytes(link: Line, entry: Blobs.Entry): Optional[Data] =
     try if entry.directory then link.blobs.get(entry.digest) else Disk.data(entry.name)
@@ -467,7 +396,7 @@ object Farm:
       val files: List[(Text, Data)] =
         read.bind { (name, data) => data.lay(List[(Text, Data)]()) { data => List((name, data)) } }
 
-      val inputs: Data = Bundles.pack(files)
+      val inputs: Data = Blobs.pack(files)
       val bundle: Blobs.Entry = Blobs.Entry(Blobs.digest(inputs), true, t"inputs")
       val classpath: List[Optional[Blobs.Entry]] = job.classpath.map(blob(link, _))
       val plugins: List[Optional[Blobs.Entry]] = job.plugins.map(blob(link, _))
@@ -503,7 +432,7 @@ object Farm:
           link.blobs.get(made.output.digest).let: data =>
             val classes: Text = t"${job.pending}/classes"
 
-            if !Bundles.unpack(data, classes) || Caching.content(classes) != made.content then Unset
+            if !unpack(data, classes) || Caching.content(classes) != made.content then Unset
             else
               val run: Dotty.Run =
                 Dotty.Run(Compiler.Result.Success, made.notes.map(notice(_, job.root)), made.millis)
@@ -574,7 +503,7 @@ object Farm:
 
     // What is kept is sent as it is: its classes as one jar, and what was recorded of them.
     def reply(entry: Caching.Entry, notes: List[Handoff.Note], millis: Long): Unit =
-      Bundles.tree(entry.classes).lay(unmade(t"what was made could not be read")): data =>
+      bundle(entry.classes).lay(unmade(t"what was made could not be read")): data =>
         val digest: Text = Blobs.digest(data)
 
         // What was made is kept as it is sent, so that a step compiled against it, which
@@ -602,7 +531,7 @@ object Farm:
           try
             val root: Text = t"$scratch/root"
             val classes: Text = t"$pending/classes"
-            val sound: Boolean = link.blobs.get(offer.inputs.digest).lay(false)(Bundles.unpack(_, root))
+            val sound: Boolean = link.blobs.get(offer.inputs.digest).lay(false)(unpack(_, root))
 
             // Each resource is put where it is to be among the classes, and each source read.
             def laid: Boolean = offer.resources.all: placed =>
@@ -719,81 +648,52 @@ object Farm:
 
       try link.pump() finally links.remove(name, link)
 
-  // A link is made to the Fury of each machine this one is linked to, may call, and has heard
-  // of taking work: which is said by its node's advertisement, with the port it takes it on.
+  // A link is made to the Fury of each machine which offers to take work, and which this one
+  // has the means to call: one on the swarm whose daemon advertises the service, with the
+  // port it takes work on, by the token of the machine declared with the same identity.
   private def dial()(using Monitor): Unit =
-    Swarm.of(t"fury").let: swarm =>
-      val heard: List[Text] = swarm.connections.filter(_.standing.heard.present).map(_.machine.name)
-      val known: List[Machine] = Machine.resolve(List(Fury.userConfig, Machine.shared))
+    val known: List[Machine] = Machine.resolve(List(Fury.userConfig, Machine.shared))
 
-      known.filter { machine => heard.has(machine.name) }.each: machine =>
-        val fingerprint: Text = machine.identity.let(_.serialize[Hex]).or(t"")
+    service.offers(known).filter { offer => offer.advert.present && offer.machine.token.present }.each: offer =>
+      val machine: Machine = offer.machine
 
-        val port: Optional[Int] =
-          swarm.nodes().to[List].seek: advert =>
-            advert.node.tool == t"fury" && advert.node.identity == fingerprint &&
-              advert.services.exists(_.name == service.keyword)
-
-          . let(_.services.seek(_.name == service.keyword)).let(_.port)
-
-        port.let: port =>
-          if !links.contains(machine.name) && dialling.putIfAbsent(machine.name, true).isEmpty then
-            val task: Task[Unit] =
-              scala.caps.unsafe.unsafeAssumePure:
-                async:
-                  try call(machine.copy(port = port)) finally dialling.remove(machine.name)
+      if !links.contains(machine.name) && dialling.putIfAbsent(machine.name, true).isEmpty then
+        val task: Task[Unit] =
+          scala.caps.unsafe.unsafeAssumePure:
+            async:
+              try call(machine) finally dialling.remove(machine.name)
 
   // Makes a link to the Fury of a machine, and keeps it until it ends.
   def call(machine: Machine)(using Monitor): Unit =
-    Peer.exchange[Handoff, Unit](machine, t"fury", Fury.version, Handoff.codec, Handoff.port):
-      session => keep(machine.name, session)
-
+    service.exchange(machine) { session => keep(machine.name, session) }
     ()
 
-  // What takes the calls of other machines' Furies, each of which is a link from then on.
-  def listener(identity: Peer.Identity, token: Text)(using Monitor): Peer.Listener[Handoff] =
-    Peer.Listener[Handoff]
-      ( t"fury", Fury.version, Handoff.codec, token, identity, Nil, () => Unset )
-      ( session => keep(t"${session.peer.identity.hostname}:${uuid()}", session) )
-
   // The service: a listener for the Fury of another machine, and the making of links to
-  // those this machine may call. It is run by every daemon, since a swarm is of use only if
-  // its machines take each other's work.
-  val service: Tool.Service = new Tool.Service:
-    def keyword: Text = t"work"
-    def portKeyword: Text = fury.ui.WorkPort.setting.name
-    def port: Int = fury.ui.WorkPort.default
-    override def always: Boolean = true
+  // those which listen too. It is Pyrocosm's listener for a tool's own kind (`PeerService`),
+  // which no daemon runs unless it is asked to: by `listen` in a configuration, which starts
+  // it with the daemon, or by `fury listen`, which runs it until it is stopped. Its port is a
+  // setting like any other, with a flag, `--work-port`; `work-port` in a configuration is for
+  // every daemon. The words of `capability` describe this machine to the others.
+  val service: PeerService[Handoff] = new PeerService[Handoff](t"fury", t"listen", fury.ui.WorkPort):
+    def version: Text = Fury.version
+    def codec: Channel.Codec[Handoff] = Handoff.codec
+    private val over: Atomic[Boolean] = Atomic(true)
 
-    // The port is a setting like any other, with a flag, `--work-port`, which the daemon is
-    // started with by the command that starts it; `work-port` in a configuration is for
-    // every daemon.
-    override def declared: List[Setting of Text] = List(fury.ui.WorkPort.setting)
+    // The links are made by a task of the service's own, for as long as it runs.
+    override def started(port: Int)(using Monitor, Probate): Unit =
+      over() = false
 
-    @scala.caps.unsafe.untrackedCaptures
-    @volatile
-    private var listener: Optional[Peer.Listener[Handoff]] = Unset
+      val dialler: Task[Unit] =
+        scala.caps.unsafe.unsafeAssumePure:
+          async:
+            while !over() do
+              try dial() catch case _: Exception => ()
+              snooze(5.0*Second)
 
-    private val stopped: Atomic[Boolean] = Atomic(false)
+    // A machine which no longer takes work has no link along which it would be offered any.
+    override def stopped(): Unit =
+      over() = true
+      hangup()
 
-    def serve(port: Int, settings: Text => Optional[Text])(using monitor: Monitor, probate: Probate)
-    :   Unit =
-
-      safely(Peer.identity).let: identity =>
-        Peer.token.let: token =>
-          val made: Peer.Listener[Handoff] = Farm.listener(identity, token)
-
-          listener = made
-
-          val dialler: Task[Unit] =
-            scala.caps.unsafe.unsafeAssumePure:
-              async:
-                while !stopped() do
-                  try dial() catch case _: Exception => ()
-                  snooze(5.0*Second)
-
-          made.serve(port)
-
-    def stop(): Unit =
-      stopped() = true
-      listener.let(_.stop())
+    def handle(session: Peer.Session[Handoff])(using Monitor): Unit =
+      keep(t"${session.peer.identity.hostname}:${uuid()}", session)

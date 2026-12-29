@@ -657,12 +657,15 @@ it (it is busy, or its compiler is another release), if nothing is heard of it f
 seconds, or if the link is lost. Steps are given to this machine and to each linked machine
 in turn, four to a machine at most; how they are shared out is not yet clever.
 
-- Every daemon listens for the Fury of other machines on port 8094 (`work-port` in
-  `~/.config/fury/config.tel`, or `--work-port` on the command which starts the daemon), and
-  admits whoever its machine's swarm admits. What is written for it must be a port, a whole
-  number from 0 to 65535: where it is not, the daemon does not listen, and every command says
-  so until it is put right. A machine which compiles a step runs that step's macros and
-  compiler plugins: joining a swarm is trusting its machines with that.
+- A daemon takes the work of other machines only where it is asked to: where
+  `~/.config/fury/config.tel` says `listen`, from when the daemon starts, or for as long as
+  `fury listen` runs. A machine which was not asked neither compiles for another nor has
+  another compile for it. It listens on port 8094 (`work-port` in the configuration, or
+  `--work-port` on the command), and admits whoever its machine's swarm admits. What is
+  written for the port must be a port, a whole number from 0 to 65535: where it is not, the
+  daemon does not listen, and every command says so until it is put right. A machine which
+  compiles a step runs that step's macros and compiler plugins: joining a swarm is trusting
+  its machines with that.
 - A link is made by the machine which joined, to the machine which invited it, and work then
   goes both ways along it. Two machines which are both linked to a third, and not to each
   other, do not compile for each other.

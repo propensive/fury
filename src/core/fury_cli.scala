@@ -48,7 +48,9 @@ import threads.platformThreads
 // machine (daemon, web front-end, swarm membership) — and never affects what a build produces
 // (fury.md §11). The daemon is a node of the Pyrocosm swarm, as every tool's is: `fury swarm`
 // and its subcommands come from `Tool`. It serves an MCP server too (`McpServer`), which every
-// Fury daemon runs, and which the machine's hub serves with every other tool's.
+// Fury daemon runs, and which the machine's hub serves with every other tool's. It takes the
+// work of other machines' Furies (`Farm.service`) only where it is asked to, as every tool's
+// daemon does: where a configuration says `listen`, or for as long as `fury listen` runs.
 val Fury: Tool =
   Tool
     ( t"fury",
@@ -62,6 +64,7 @@ object ui:
   val Check = Subcommand("check", "parse and validate the build file")
   val Build = Subcommand("build", "build a module, and each module it needs")
   val Cancel = Subcommand("cancel", "stop every build which is under way")
+  val Listen = Subcommand("listen", "compile steps for Fury on other machines until Ctrl+C")
   val Schedule = Subcommand("schedule", "say how builds decide when to compile each step, or change it")
   val Telemetry = Subcommand("telemetry", "say where builds record what they measure of themselves")
   val Engine = Subcommand("engine", "say whether builds are paused, or pause or resume them")
@@ -74,10 +77,11 @@ object ui:
   val Cache = Subcommand("cache", "say what is kept of earlier builds, or clear it")
   val Clear = Subcommand("clear", "delete everything which is kept of earlier builds")
 
-  // The port the daemon takes the work of other machines' Furies on (`Farm.service`, which
-  // declares it): `--work-port`, or `work-port` in a configuration, and Pyrocosm's port for
-  // it where neither says. What is written for it must be a port (`Ports.parse`), or the
-  // service is not started, and every command says so.
+  // The port a daemon which takes the work of other machines' Furies takes it on
+  // (`Farm.service`, which declares it): `--work-port`, or `work-port` in a configuration, and
+  // Pyrocosm's port for it where neither says. What is written for it must be a port
+  // (`Ports.parse`), or the service is not started, and every command says so. The port
+  // alone starts nothing: a daemon takes work where a configuration says `listen`.
   val WorkPort: Tool.PortSetting =
     Tool.port
       ( t"workPort", pyrocosm.Ports.furyWork,
@@ -87,7 +91,9 @@ object ui:
   // `dispatch`, which is what offers it as a command line is completed, and none may be the
   // name of a command of a build file (`Commanding.reserved`).
   val own: List[Subcommand] =
-    List(Check, Build, Cancel, Schedule, Engine, Telemetry, Editing.ui.Editor, Edit, Cache)
+    List
+      ( Check, Build, Cancel, Schedule, Engine, Telemetry, Editing.ui.Editor, Edit, Cache,
+        Listen )
 
 object Client uses parasite.threads, surveillance.Watcher:
   def run(): Unit =
@@ -221,6 +227,43 @@ private def dispatch()
             val where: Text = if halt.background then t", which was in the background" else t""
             Out.println(t"fury: cancelled ${halt.label}$where")
 
+          done
+
+    // `fury listen [--work-port <port>]`: this machine compiles steps for the Fury of other
+    // machines, and has them compile for it, until Ctrl+C; as the daemon does for as long as
+    // it lives where a configuration says `listen`. The listener is advertised on the swarm,
+    // so a machine which has joined this one finds it; `fury swarm invite` is how it joins.
+    // Its settings are read here, while the command line is there to read.
+    case ui.Listen() :: rest =>
+      val port: Tool.Ported = Fury.port(ui.WorkPort)
+      Fury.declare()
+      val settings: Text -> Optional[Text] = Fury.reader(Farm.service)
+      val refused: List[Text] = unknown(rest)
+      val surplus: Boolean = !said(rest).nil
+
+      ambient:
+        import probates.cancelProbate
+
+        if !refused.nil || surplus
+        then Fury.misuse(t"fury listen [--work-port <port>] [--capability <words>]", refused)
+        else if !port.valid then Fury.misported(port)
+        else
+          val number: Int = port.number.or(ui.WorkPort.default)
+          val stopped: Atomic[Boolean] = Atomic(false)
+
+          // The service holds the monitor which the wait for Ctrl+C is given too, which the
+          // two do not contend for; it is vouched pure for the task which runs it.
+          val serve: () -> Unit =
+            scala.caps.unsafe.unsafeAssumePure { () => Fury.run(Farm.service, number, settings) }
+
+          Err.println(t"fury: taking the work of other machines on port $number (Ctrl+C to stop)")
+
+          async:
+            try serve() finally stopped() = true
+
+          Attend.until(stopped())(())
+          Farm.service.stop()
+          Err.println(t"fury: no longer taking the work of other machines")
           done
 
     // The policy the daemon's builds are scheduled by, which a build takes as it starts. The

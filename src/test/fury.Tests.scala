@@ -1895,21 +1895,22 @@ project plays
       . assert(_ == true)
 
     suite(m"Handing a step to another machine"):
+      // The jar is Pyrocosm's to make and to lay out (`Blobs`), which has the tests of what
+      // it refuses; this is that Fury's use of it gives back what it was given.
       test(m"files as one are the same bytes in any order, and come apart as they were"):
         import environments.javaBaseEnvironment
-        val first = Bundles.pack(List((t"b/two.txt", t"two".sysData), (t"one.txt", t"one".sysData)))
-        val second = Bundles.pack(List((t"one.txt", t"one".sysData), (t"b/two.txt", t"two".sysData)))
-        val escaping = Bundles.pack(List((t"../outside.txt", t"no".sysData)))
+        val first = pyrocosm.Blobs.pack(List((t"b/two.txt", t"two".sysData), (t"one.txt", t"one".sysData)))
+        val second = pyrocosm.Blobs.pack(List((t"one.txt", t"one".sysData), (t"b/two.txt", t"two".sysData)))
 
         Caching.pending().lay((false, false, t"", false)): pending =>
-          val sound: Boolean = Bundles.unpack(first, t"$pending/classes")
-          val text: Text = String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(t"$pending/classes/b/two.txt".s)), "UTF-8").tt
-          val again: Optional[Data] = Bundles.tree(t"$pending/classes")
-          val refused: Boolean = !Bundles.unpack(escaping, t"$pending/classes")
+          val classes: Path on Linux = t"$pending/classes".as[Path on Linux]
+          val sound: Boolean = pyrocosm.Blobs.unpack(first, classes)
+          val text: Text = Disk.text(t"$pending/classes/b/two.txt").or(t"")
+          val again: Data = pyrocosm.Blobs.bundle(classes)
           Caching.discard(pending)
 
           ( pyrocosm.Blobs.digest(first) == pyrocosm.Blobs.digest(second), sound, text,
-            refused && again.lay(false) { data => pyrocosm.Blobs.digest(data) == pyrocosm.Blobs.digest(first) } )
+            pyrocosm.Blobs.digest(again) == pyrocosm.Blobs.digest(first) )
 
       . assert(_ == (true, true, t"two", true))
 
@@ -1933,8 +1934,7 @@ project plays
         supervise:
           val identity: Peer.Identity = Peer.identity
           val token: Text = Peer.token.or(t"")
-          val listener = Farm.listener(identity, token)
-          val serving = async(listener.serve(port))
+          val serving = async(Farm.service.serve(port, _ => Unset))
 
           // The listener is stopped and each link ended however the test ends, so that
           // neither is left to whatever runs next in the same JVM.
@@ -2006,7 +2006,7 @@ project plays
               bad.lay(List[Text]())(_.run.notices.map(_.file.ends(t"/src/yorick.scala")).map(_.toString.tt)) )
 
           finally
-            listener.stop()
+            Farm.service.stop()
             Farm.hangup()
             safely(serving.await())
 
@@ -2663,8 +2663,13 @@ project plays
           Farm.service.declared.map(_.name), Fury.serviceSettings.map(_.name) )
 
       . assert:
-          _ == ( pyrocosm.Ports.furyWork, pyrocosm.Ports.furyWork, t"workPort", List(t"workPort"),
-                 List(t"workPort") )
+          _ == ( pyrocosm.Ports.furyWork, pyrocosm.Ports.furyWork, t"workPort",
+                 List(t"workPort", t"capability"), List(t"workPort", t"capability") )
+
+      test(m"a daemon takes the work of other machines only where `listen` asks it to"):
+        (Farm.service.always, Farm.service.keyword)
+
+      . assert(_ == (false, t"listen"))
 
     suite(m"What the suite leaves behind"):
       test(m"a thread of Fury's which is still running is named"):
