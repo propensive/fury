@@ -51,6 +51,8 @@ import threads.platformThreads
 // Fury daemon runs, and which the machine's hub serves with every other tool's. It takes the
 // work of other machines' Furies (`Farm.service`) only where it is asked to, as every tool's
 // daemon does: where a configuration says `listen`, or for as long as `fury listen` runs.
+// Its `own` subcommands are named, since a build file's commands are subcommands too, where
+// one is: the manpage, which is installed once for every project, has none of those.
 val Fury: Tool =
   Tool
     ( t"fury",
@@ -58,7 +60,8 @@ val Fury: Tool =
         t"and runs them through tools, memoized in the content-addressed store, on this " +
         t"machine or across a swarm of them.",
       web      = Watching.web,
-      services = List(Farm.service, McpServer.service) )
+      services = List(Farm.service, McpServer.service),
+      own      = fury.ui.own.map(_.name).to[Set] )
 
 object ui:
   val Check = Subcommand("check", "parse and validate the build file")
