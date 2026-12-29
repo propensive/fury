@@ -35,7 +35,7 @@ package fury
 import soundness.*
 
 import fontMetrics.averageFontMetric
-import pyrocosm.{Actions, Activity, Block, Event, Inline, Interface, Panel, Tone, Tool}
+import pyrocosm.{Actions, Activity, Block, Charting, Event, Inline, Interface, Panel, Tone, Tool}
 import pyrocosm.WebService
 
 // The web front-end, which the daemon serves at `fury serve`: the builds it has carried out,
@@ -43,7 +43,8 @@ import pyrocosm.WebService
 // build's steps: a band for each rank of them, those which need nothing at the centre, each
 // step a sector of its band as wide as it has sources, and filled as far as its compiler has
 // got. It is drawn once, and from then on only the bands in which something moved are sent,
-// over the socket every Pyrocosm front-end keeps with its page.
+// over the socket every Pyrocosm front-end keeps with its page, which is what a chart of
+// Pyrocosm's does when it is shown again (`Charting.Plot`).
 object Watching:
   // A step in the chart: its name, and how much of its band is its. How far it has got is
   // no part of it: it is the same step throughout, so that the chart is laid out once.
@@ -62,10 +63,14 @@ object Watching:
   // The chart is gold at its top left and passes through orange to crimson at its bottom
   // right, whichever band a sector is in. Its grout is white, whatever page it is on: what
   // is behind the sectors is not a sheet of the palette's ground but a white ring which they
-  // cover, but for the grout. A sector for which `active` holds, which are numbered in the
-  // order they are drawn in, is filled in the blue of a gauge in a terminal instead: it is a
-  // step which is being compiled.
-  private val gauge: Color in Srgb = Srgb(0.149, 0.545, 0.824)
+  // cover, but for the grout. Those colours are Fury's own, and are the same on every page.
+  //
+  // A sector for which `active` holds, which are numbered in the order they are drawn in, is
+  // a step which is being compiled, and is filled in the first of the colours the page's
+  // theme gives a chart's series instead: the page is sent it as the theme's custom property
+  // (`Charting.themed`), so it is that colour in light and in dark.
+  private val palette: ChartPalette = Charting.palette()
+  private val gauge: Color in Srgb = palette.series.to[List].head.or(palette.foreground)
 
   def styled(active: Int -> Boolean): Chart.Standard =
     new Chart.Standard
@@ -127,8 +132,6 @@ object Watching:
     unsafely:
       Dag(steps.nodes.map(node(_))) { step => steps.successors(step.name).map(node(_)) }
 
-  private def show(svg: Svg): Text = svg.in[Xml].show
-
   // How often a chart is drawn again, at most: no more often than `fastest`, and for no
   // more than one part in `share` of the time, since a large graph takes long to draw.
   private val fastest: Long = 100L
@@ -136,10 +139,12 @@ object Watching:
 
   // A chart of a build, and the figure it is shown as. The steps are laid out once, when the
   // chart is made, and how far each has got is read from the watch whenever it is drawn.
-  // It is drawn again when the watch has changed, and each band whose drawing is not what
-  // was last sent is sent: the page replaces that band, and the rest stay as they are.
+  // It is drawn again when the watch has changed, and shown again (`Charting.Plot`), which
+  // sends each band whose drawing is not what was last sent: the page replaces that band, and
+  // the rest stay as they are.
   final class Charted(watch: Builds.Watch):
     private given Node is Progressive = node => watch.completion(node.name)
+    private given ChartPalette = palette
 
     // The steps in the order their sectors are drawn in, which is how a style knows them.
     private val order: java.util.ArrayList[Text] = java.util.ArrayList()
@@ -150,8 +155,6 @@ object Watching:
     private val chart: Drawn = graph(watch).chart(Annulus())
     chart.fit.bands.each { band => band.sectors.each { sector => order.add(sector.node.name) } }
 
-    private val sent: java.util.HashMap[Text, Text] = java.util.HashMap()
-
     @scala.caps.unsafe.untrackedCaptures
     private var revision: Long = watch.revision
 
@@ -161,10 +164,11 @@ object Watching:
     @scala.caps.unsafe.untrackedCaptures
     private var cost: Long = 0L
 
-    val figure: pyrocosm.Figure =
-      val drawing: Chart.Drawing = chart.drawing
-      drawing.parts.to[List].each { (pair: (Svg.Id, Svg.Figure)) => sent.put(pair(0).text, pair(1).in[Xml].show) }
-      pyrocosm.Figure(Inline.text(t"The steps of ${watch.label}, and how far each has got"), show(drawing.in[Svg]))
+    private val plot: Charting.Plot =
+      val alt: List[Inline] = Inline.text(t"The steps of ${watch.label}, and how far each has got")
+      Charting.Plot(alt, chart.drawing)
+
+    val figure: pyrocosm.Figure = plot.figure
 
     def refresh(): Unit = synchronized:
       val latest: Long = watch.revision
@@ -173,17 +177,7 @@ object Watching:
 
       if latest != revision && due then
         revision = latest
-        val drawing: Chart.Drawing = chart.drawing
-        lazy val whole: Text = show(drawing.in[Svg])
-
-        drawing.parts.to[List].each: (pair: (Svg.Id, Svg.Figure)) =>
-          val part: Text = pair(0).text
-          val markup: Text = pair(1).in[Xml].show
-
-          if sent.get(part) != markup then
-            sent.put(part, markup)
-            figure.replace(part, markup, whole)
-
+        plot.show(chart.drawing)
         drawn = java.lang.System.currentTimeMillis
         cost = drawn - began
 

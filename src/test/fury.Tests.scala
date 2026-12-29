@@ -1856,6 +1856,17 @@ project plays
 
       . assert(_ == (true, true, false, t"replace rank-1", true))
 
+      test(m"a step being compiled is in the theme's colour for a series, as its custom property"):
+        val watch = elsinore()
+        val charted = new Watching.Charted(watch)
+        val first: Text = charted.figure.svg
+        watch.advance(t"hamlet", 0.5)
+        charted.refresh()
+        val property: Text = t"var(--pyro-chart-series-1"
+        (first.contains(property), charted.figure.svg.contains(property))
+
+      . assert(_ == (false, true))
+
       test(m"a chart which has not moved sends nothing"):
         val watch = elsinore()
         val charted = new Watching.Charted(watch)
