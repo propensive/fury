@@ -117,6 +117,8 @@ object McpTests extends Suite(m"Fury MCP tests"):
     . let(Loopback.text(_)).or(t"")
 
   def run(): Unit =
+    Leftovers.begin()
+
     suite(m"What the daemon answers"):
       test(m"the builds of a build file are listed, those in flight first"):
         val over: Builds.Watch = elsinore(t"/denmark/listed")
@@ -235,7 +237,7 @@ object McpTests extends Suite(m"Fury MCP tests"):
           terminal.close(Builds.built, t"")
           val ended: Api.Launch = Answering.launched(launch.id)
 
-          ( launch.joined, launch.running, again.id == launch.id, cancelled, terminal.halt.get,
+          ( launch.joined, launch.running, again.id == launch.id, cancelled, terminal.halt(),
             ended.running, ended.outcome, ended.output )
 
       . assert(_ == (true, true, true, false, false, false, t"built", t""))
@@ -298,7 +300,9 @@ object McpTests extends Suite(m"Fury MCP tests"):
         val listing: Text =
           post(session, rpc(2, t"tools/list", t"{}")).let(Loopback.text(_)).or(t"")
 
-        List(t"builds", t"build", t"check", t"modules", t"launch", t"launched", t"cancel")
+        List
+          ( t"builds", t"build", t"check", t"modules", t"launch", t"launched", t"cancel",
+            t"daemon", t"jobs", t"job" )
         . filter { tool => !listing.contains(t""""name": "$tool"""") }
 
       . assert(_ == Nil)
@@ -334,3 +338,9 @@ object McpTests extends Suite(m"Fury MCP tests"):
         . let(Loopback.text(_)).let(_.contains(t"Agents, and the MCP server"))
 
       . assert(_ == true)
+
+    suite(m"What the suite leaves behind"):
+      test(m"no thread the suite started is still running when it ends"):
+        Leftovers.threads()
+
+      . assert(_ == Nil)

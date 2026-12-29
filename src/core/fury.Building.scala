@@ -34,7 +34,8 @@ package fury
 
 import soundness.*
 
-import pyrocosm.{operands, strays, Block, Inline, Manner, TerminalRenderer, Tone, Tool}
+import pyrocosm.{operands, strays, Attend, Block, Inline, Manner, TerminalRenderer, Tone}
+import pyrocosm.Tool
 import pyrocosm.standardRendering.given
 
 // Fury's own exit statuses, which are numbered from 32 as every Pyrocosm tool's are: the rest
@@ -259,7 +260,7 @@ object Building:
   // it was come to: by this two askings are known to be of the same build file.
   def root(directory: Text): Text =
     val found: Text = Buildfile.locate(directory).let(_.parent).let(_.encode).or(directory)
-    safely(java.io.File(found.s).getCanonicalPath.nn.tt).or(found)
+    pyrocosm.Filing.canonical(found)
 
   // The build, for whoever asked for it at a terminal. It is known for as long as it is
   // carried out (`Builds.ask`), so that another asking for the same can be referred to it.
@@ -272,7 +273,8 @@ object Building:
       artifacts: List[Text] = Nil,
       fresh:     Boolean    = false,
       halt:      Halting.Halt = Halting.Halt(),
-      quiet:     Boolean    = false )
+      quiet:     Boolean    = false,
+      watch:     Optional[Attend.Watch] = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Outcome =
 
@@ -283,7 +285,7 @@ object Building:
         (build, plan, root, chosen, universe, ledger) =>
           Construction.run
             ( build, plan, root, width, manner, chosen, universe, fresh, ledger, halt = halt,
-              quiet = quiet, asking = asking )
+              quiet = quiet, asking = asking, watch = watch )
 
   // The build, with nobody at a terminal to see it (`Construction.unattended`), for an
   // `asking` which whoever asked has made already, to follow it by. What it says is kept for
@@ -291,7 +293,8 @@ object Building:
   def unattended
     ( directory: Text,
       width:     Int,
-      asking:    Builds.Asking )
+      asking:    Builds.Asking,
+      id:        Optional[Text] = Unset )
     ( using Stdio, Environment, Monitor )
   :   Outcome =
 
@@ -307,7 +310,7 @@ object Building:
             fresh, halt, asking ):
           (build, plan, root, chosen, universe, ledger) =>
             Construction.unattended
-              ( build, plan, root, width, chosen, universe, fresh, ledger, asking, halt )
+              ( build, plan, root, width, chosen, universe, fresh, ledger, asking, halt, id )
 
     finally halt.close()
 
@@ -318,7 +321,7 @@ object Building:
       val result: Outcome = outcome
 
       val abandoned: Boolean =
-        asking.halt.get || asking.watches.exists(_.outcome == Builds.abandoned)
+        asking.halt() || asking.watches.exists(_.outcome == Builds.abandoned)
 
       if abandoned || result == Tool.Aborted then asking.close(Builds.abandoned, t"")
       else if result == Exit.Ok then asking.close(Builds.built, t"")
@@ -522,22 +525,16 @@ object Building:
   // whose atoms cannot be made, or whose sections do not have one interface, is not made:
   // a file which says nothing of its module's interface is not one to release.
   private def filed(target: Text, path: Text, parts: List[Liras.Part], file: Text)(using Stdio): Boolean =
-    val began: Long = java.lang.System.nanoTime
+    val began: Long = monotonic().long
     val name: Text = t"$target $path"
-    def took: Text = t"${(java.lang.System.nanoTime - began)/1000000L}ms"
+    def took: Text = t"${(monotonic().long - began)/1000000L}ms"
 
     if parts.nil then
       Err.println(t"  ✗ $name: not made, since nothing was built for it")
       false
     else Liras.assemble(target, parts, Dotty.version, false) match
       case Liras.Made.File(data, _) =>
-        val written: Boolean =
-          try
-            val place = java.nio.file.Paths.get(file.s).nn
-            java.nio.file.Files.createDirectories(place.getParent.nn)
-            java.nio.file.Files.write(place, Array.unsafeJvm(data))
-            true
-          catch case _: Exception => false
+        val written: Boolean = Disk.replace(file, data)
 
         val sections: Text = parts.map(_.universe).join(t", ")
 

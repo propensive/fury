@@ -48,7 +48,9 @@ import threads.platformThreads
 // machine (daemon, web front-end, swarm membership) — and never affects what a build produces
 // (fury.md §11). The daemon is a node of the Pyrocosm swarm, as every tool's is: `fury swarm`
 // and its subcommands come from `Tool`. It serves an MCP server too (`McpServer`), which every
-// Fury daemon runs, and which the machine's hub serves with every other tool's.
+// Fury daemon runs, and which the machine's hub serves with every other tool's. It takes the
+// work of other machines' Furies (`Farm.service`) only where it is asked to, as every tool's
+// daemon does: where a configuration says `listen`, or for as long as `fury listen` runs.
 val Fury: Tool =
   Tool
     ( t"fury",
@@ -62,6 +64,7 @@ object ui:
   val Check = Subcommand("check", "parse and validate the build file")
   val Build = Subcommand("build", "build a module, and each module it needs")
   val Cancel = Subcommand("cancel", "stop every build which is under way")
+  val Listen = Subcommand("listen", "compile steps for Fury on other machines until Ctrl+C")
   val Schedule = Subcommand("schedule", "say how builds decide when to compile each step, or change it")
   val Telemetry = Subcommand("telemetry", "say where builds record what they measure of themselves")
   val Engine = Subcommand("engine", "say whether builds are paused, or pause or resume them")
@@ -74,20 +77,29 @@ object ui:
   val Cache = Subcommand("cache", "say what is kept of earlier builds, or clear it")
   val Clear = Subcommand("clear", "delete everything which is kept of earlier builds")
 
-  // The port the daemon takes the work of other machines' Furies on (`Farm.service`, which
-  // declares it): `--work-port`, or `work-port` in a configuration, and Pyrocosm's port for
-  // it where neither says. What is written for it must be a port (`Ports.parse`), or the
-  // service is not started, and every command says so.
+  // The port a daemon which takes the work of other machines' Furies takes it on
+  // (`Farm.service`, which declares it): `--work-port`, or `work-port` in a configuration, and
+  // Pyrocosm's port for it where neither says. What is written for it must be a port
+  // (`Ports.parse`), or the service is not started, and every command says so. The port
+  // alone starts nothing: a daemon takes work where a configuration says `listen`.
   val WorkPort: Tool.PortSetting =
     Tool.port
       ( t"workPort", pyrocosm.Ports.furyWork,
         t"the port on which the daemon takes the work of other machines" )
 
+  // The port the daemon serves its MCP server on (`McpServer.service`, which declares it):
+  // `--mcp-port`, or `mcp-port` in a configuration, and any free port where neither says,
+  // since the machine's hub finds the server by its advert and not by a port it knows.
+  val McpPort: Tool.PortSetting =
+    Tool.port(t"mcpPort", 0, t"the port on which the daemon serves the MCP server")
+
   // The subcommands which are Fury's own, as its usage lists them: each is matched in
   // `dispatch`, which is what offers it as a command line is completed, and none may be the
   // name of a command of a build file (`Commanding.reserved`).
   val own: List[Subcommand] =
-    List(Check, Build, Cancel, Schedule, Engine, Telemetry, Editing.ui.Editor, Edit, Cache)
+    List
+      ( Check, Build, Cancel, Schedule, Engine, Telemetry, Editing.ui.Editor, Edit, Cache,
+        Listen )
 
 object Client uses parasite.threads, surveillance.Watcher:
   def run(): Unit =
@@ -204,7 +216,8 @@ private def dispatch()
             stopping.outcome[Building.Outcome]:
               Building.run
                 ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
-                  Manner.detect(asked.terse), asked.artifacts, asked.fresh, halt )
+                  Manner.detect(asked.terse), asked.artifacts, asked.fresh, halt,
+                  watch = stopping.watch )
 
           finally halt.close()
 
@@ -220,6 +233,43 @@ private def dispatch()
             val where: Text = if halt.background then t", which was in the background" else t""
             Out.println(t"fury: cancelled ${halt.label}$where")
 
+          done
+
+    // `fury listen [--work-port <port>]`: this machine compiles steps for the Fury of other
+    // machines, and has them compile for it, until Ctrl+C; as the daemon does for as long as
+    // it lives where a configuration says `listen`. The listener is advertised on the swarm,
+    // so a machine which has joined this one finds it; `fury swarm invite` is how it joins.
+    // Its settings are read here, while the command line is there to read.
+    case ui.Listen() :: rest =>
+      val port: Tool.Ported = Fury.port(ui.WorkPort)
+      Fury.declare()
+      val settings: Text -> Optional[Text] = Fury.reader(Farm.service)
+      val refused: List[Text] = unknown(rest)
+      val surplus: Boolean = !said(rest).nil
+
+      ambient:
+        import probates.cancelProbate
+
+        if !refused.nil || surplus
+        then Fury.misuse(t"fury listen [--work-port <port>] [--capability <words>]", refused)
+        else if !port.valid then Fury.misported(port)
+        else
+          val number: Int = port.number.or(ui.WorkPort.default)
+          val stopped: Atomic[Boolean] = Atomic(false)
+
+          // The service holds the monitor which the wait for Ctrl+C is given too, which the
+          // two do not contend for; it is vouched pure for the task which runs it.
+          val serve: () -> Unit =
+            scala.caps.unsafe.unsafeAssumePure { () => Fury.run(Farm.service, number, settings) }
+
+          Err.println(t"fury: taking the work of other machines on port $number (Ctrl+C to stop)")
+
+          async:
+            try serve() finally stopped() = true
+
+          Attend.until(stopped())(())
+          Farm.service.stop()
+          Err.println(t"fury: no longer taking the work of other machines")
           done
 
     // The policy the daemon's builds are scheduled by, which a build takes as it starts. The
@@ -249,35 +299,40 @@ private def dispatch()
       ambient(Fury.misuse(Engine.synopsis, refused))
 
     case ui.Engine() :: ui.Pause() :: name :: _ if name() != t"" =>
-      Halting.suggest(name)(!_.paused.get)
+      Halting.suggest(name)(!_.paused())
+      val watch: Attend.Watch = Attend.watch()
 
       ambient:
         Halting.pause(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
           // What the build is compiling goes on to its end, and the command waits for it.
-          if Construction.settle(halt.name)
+          if Construction.settle(halt.name, watch)
           then Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, and nothing is being compiled for it")
-          else Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, though ${halt.compiling.get} of its steps are still being compiled")
+          else Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, though ${halt.compiling()} of its steps are still being compiled")
 
-        Exit.Ok
+        watch.outcome[Exit | Tool.Aborted.type](Exit.Ok)
 
     case ui.Engine() :: ui.Pause() :: rest =>
-      rest.head.let(Halting.suggest(_)(!_.paused.get))
+      rest.head.let(Halting.suggest(_)(!_.paused()))
+
+      // The wait is behind a board, which may be left: the command was then interrupted,
+      // and ends as one which was, with the builds paused all the same.
+      val watch: Attend.Watch = Attend.watch()
 
       ambient:
-        val already: Boolean = Scheduling.paused.getAndSet(true)
+        val already: Boolean = Scheduling.paused.swap(true)
 
         // What is being compiled goes on to its end, and the command waits for it, so that
         // whatever follows it has the machine to itself.
-        val quiet: Boolean = Construction.settle()
+        val quiet: Boolean = Construction.settle(watch = watch)
         val paused: Text = if already then t"were paused already" else t"are paused"
 
         if quiet then Out.println(t"fury: builds $paused, and nothing is being compiled")
-        else Out.println(t"fury: builds $paused, though ${Scheduling.active.get} of their steps are still being compiled")
+        else Out.println(t"fury: builds $paused, though ${Scheduling.active()} of their steps are still being compiled")
 
-        Exit.Ok
+        watch.outcome[Exit | Tool.Aborted.type](Exit.Ok)
 
     case ui.Engine() :: ui.Resume() :: name :: _ if name() != t"" =>
-      Halting.suggest(name)(_.paused.get)
+      Halting.suggest(name)(_.paused())
 
       ambient:
         Halting.resume(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
@@ -286,7 +341,7 @@ private def dispatch()
         Exit.Ok
 
     case ui.Engine() :: ui.Resume() :: rest =>
-      rest.head.let(Halting.suggest(_)(_.paused.get))
+      rest.head.let(Halting.suggest(_)(_.paused()))
 
       ambient:
         Out.println(t"fury: builds ${if Halting.resume() then t"are resumed" else t"were not paused"}")
@@ -303,17 +358,17 @@ private def dispatch()
 
     case ui.Engine() :: Nil =>
       ambient:
-        val active: Int = Scheduling.active.get
+        val active: Int = Scheduling.active()
         val steps: Text = if active == 1 then t"1 step is" else t"$active steps are"
-        val state: Text = if Scheduling.paused.get then t"paused" else t"not paused"
+        val state: Text = if Scheduling.paused() then t"paused" else t"not paused"
         Out.println(t"fury: builds are $state; $steps being compiled")
 
         // The builds under way, in the order they come in: the first has the machine first.
         Halting.ranked.each: halt =>
           val boosted: Text = if halt.boosted then t", boosted" else t""
-          val paused: Text = if halt.paused.get then t", paused" else t""
-          val waiting: Text = if halt.wanting.get > 0 then t", ${halt.wanting.get} waiting" else t""
-          Out.println(t"  ${halt.name}: ${halt.label}; ${halt.compiling.get} compiling$waiting$boosted$paused")
+          val paused: Text = if halt.paused() then t", paused" else t""
+          val waiting: Text = if halt.wanting() > 0 then t", ${halt.wanting()} waiting" else t""
+          Out.println(t"  ${halt.name}: ${halt.label}; ${halt.compiling()} compiling$waiting$boosted$paused")
 
         Exit.Ok
 
@@ -326,7 +381,7 @@ private def dispatch()
 
       ambient:
         if !refused.nil || surplus then Fury.misuse(t"fury telemetry", refused) else
-          val file: Text = Telemetry.file.toString.tt
+          val file: Text = Telemetry.file
           Out.println(t"fury: builds on this machine record themselves in $file")
           done
 
@@ -350,7 +405,7 @@ private def dispatch()
             stopping.outcome[Building.Outcome]:
               Editing.run
                 ( summon[WorkingDirectory].directory(), width, Manner.detect(terse), !once,
-                  halt )
+                  halt, stopping.watch )
 
           finally halt.close()
 
@@ -434,7 +489,7 @@ private def dispatch()
               stopping.outcome[Commanding.Outcome]:
                 Commanding.run
                   ( summon[WorkingDirectory].directory(), command, words, width,
-                    Manner.detect(), halt )
+                    Manner.detect(), halt, stopping.watch )
 
             finally halt.close()
 

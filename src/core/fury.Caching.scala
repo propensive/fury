@@ -35,6 +35,7 @@ package fury
 import soundness.*
 
 import filesystemBackends.javaBaseFilesystem
+import probates.cancelProbate
 import systems.javaBaseSystem
 import pyrocosm.{Digests, Filing}
 
@@ -98,40 +99,45 @@ object Caching:
 
     def classes: Text = t"$directory/classes"
 
-  private def path(text: Text): Optional[Path on Linux] = safely(text.as[Path on Linux])
-  private def native(text: Text): jnf.Path = jnf.Paths.get(text.s).nn
+  private def path(text: Text): Optional[Path on Linux] = Disk.path(text)
+  private def unique(): Text = Uuid()(using capricious.Random.secure).show
 
   def key(parts: List[Text]): Text = Digests.of((t"fury-cache $version" :: parts)*)
 
   // The digest of a file, which is asked for of the same libraries by every step, and so is
   // remembered for as long as the file is as large and as old as it was.
-  private val digests: java.util.concurrent.ConcurrentHashMap[Text, Text] =
-    java.util.concurrent.ConcurrentHashMap()
+  private val digests: TrieMap[Text, Text] = TrieMap()
 
   def digest(file: Text): Text =
-    val stamp: Text =
-      try
-        val found: jnf.Path = native(file)
-        t"$file ${jnf.Files.size(found)} ${jnf.Files.getLastModifiedTime(found).nn.toMillis}"
-      catch case _: Exception => file
+    val stamp: Text = Digests.stamp(file).lay(file) { stamp => t"$file ${stamp.text}" }
 
-    digests.computeIfAbsent
+    digests.getOrElseUpdate
       ( stamp,
-        _ =>
-          path(file).lay(t"absent"): found =>
-            if Filing.directory(found) then Digests.tree(found)
-            else Filing.data(found).lay(t"absent")(Digests.of(_)) )
-    . nn
+        path(file).lay(t"absent"): found =>
+          if Filing.directory(found) then Digests.tree(found)
+          else Filing.data(found).lay(t"absent")(Digests.of(_)) )
 
   // A file as a line of a key: where it is, from the root, and what is in it.
   def line(kind: Text, root: Text, file: Text): Text =
     t"$kind ${Filing.relative(root, file)} ${path(file).let(Filing.data(_)).lay(t"absent")(Digests.of(_))}"
 
-  private def beneath(directory: Text): List[Text] =
-    path(directory).lay(List[Text]())(Filing.beneath(_).map(_.encode))
+  private def beneath(directory: Text): List[Text] = Disk.beneath(directory)
 
+  // Whether the bytes of a word, which is of ASCII, are among those of a file.
   private def contains(data: Data, word: Text): Boolean =
-    java.lang.String(Array.unsafeJvm(data), java.nio.charset.StandardCharsets.ISO_8859_1).contains(word.s)
+    val all: scala.Array[Byte] = Array.unsafeJvm(data)
+    val sought: scala.Array[Byte] = Array.unsafeJvm(word.sysData)
+    val last: Int = all.length - sought.length
+    var index: Int = 0
+    var found: Boolean = sought.length == 0
+
+    while !found && index <= last do
+      var matched: Int = 0
+      while matched < sought.length && all(index + matched) == sought(matched) do matched += 1
+      found = matched == sought.length
+      index += 1
+
+    found
 
   // Whether what was made has a macro: a class of it names the compiler's own `Quotes`,
   // which whatever a macro runs must be given, and a step has classes whichever universe it
@@ -180,6 +186,9 @@ object Caching:
         val sorted: List[Text] = (atoms + others).stdlibSorted
         (Digests.of((t"interface" :: sorted)*), true, made)
 
+  // The lines of an interface are in the order the JVM has its strings in, each once: that is
+  // the order every interface kept so far was digested in, and Soundness's own orderings of
+  // text are not promised to be the same for every character, so the JVM is still asked.
   extension (texts: List[Text])
     private def stdlibSorted: List[Text] =
       val ordered: java.util.TreeSet[String] = java.util.TreeSet()
@@ -194,7 +203,7 @@ object Caching:
         t"interface ${entry.interface}", t"content ${entry.content}",
         t"macros ${if entry.macros then t"yes" else t"no"}", t"sources ${entry.sources}",
         t"warnings ${entry.warnings}", t"millis ${entry.millis}",
-        t"made ${java.lang.System.currentTimeMillis}" )
+        t"made ${now().long}" )
 
   private def write(directory: Text, lines: List[Text]): Boolean =
     path(t"$directory/$recorded").lay(false)(Filing.replace(_, lines.join(t"", t"\n", t"\n")))
@@ -209,7 +218,7 @@ object Caching:
             case _                    => ()
 
   private def number(fields: Map[Text, Text], name: Text): Long =
-    try java.lang.Long.parseLong(fields.at(name).or(t"0").s) catch case _: Exception => 0L
+    try fields.at(name).or(t"0").s.toLong catch case _: Exception => 0L
 
   private def entry(key: Text, directory: Text, fields: Map[Text, Text], unfiled: Boolean)
   :   Optional[Entry] =
@@ -244,17 +253,12 @@ object Caching:
 
   // A directory nothing reads, for what is being made.
   def pending()(using Environment): Optional[Text] =
-    val directory: Text = t"$waiting/${java.util.UUID.randomUUID.toString.tt}"
-
-    try
-      jnf.Files.createDirectories(native(t"$directory/classes"))
-      directory
-    catch case _: Exception => Unset
+    val directory: Text = t"$waiting/${unique()}"
+    if Disk.ensure(t"$directory/classes") then directory else Unset
 
   def discard(directory: Text): Unit = path(directory).let(Filing.wipe(_))
 
-  def ensure(directory: Text): Unit =
-    try jnf.Files.createDirectories(native(directory)) catch case _: Exception => ()
+  def ensure(directory: Text): Unit = Disk.ensure(directory)
 
   // What was made is given its record, and moved to its key. Where an entry is there already,
   // another build made the same thing first, and that one stands; unless this one is to stand
@@ -278,26 +282,77 @@ object Caching:
       file(kept, step, universe, atoms, replace)
       kept
 
-  // The threads which write the files, and how many files they have still to write. They are
-  // of the least priority, since nothing waits for what they do.
-  private val writers: java.util.concurrent.ExecutorService =
-    java.util.concurrent.Executors.newFixedThreadPool
-      ( 2,
-        work =>
-          val thread: Thread = Thread(null, work, "fury-lira", 1L << 28)
-          thread.setDaemon(true)
-          thread.setPriority(Thread.MIN_PRIORITY)
-          thread )
-    . nn
+  // The files which are still to be written, and what writes them: two threads at most, each
+  // of which lasts only for as long as there is a file to write, so that nothing is left
+  // running by a daemon, or by a test, which has written all it had to. A file is assembled
+  // by recursion as deep as what it holds is nested, so a writer's thread has a deep stack.
+  private val owed: Atomic[Int] = Atomic(0)
+  private val mutex: Mutex = Mutex()
+  private val written: Mutex.Condition = mutex.condition()
+  private val limit: Int = 2
+  private val deep: Memory = 256.mib
+  private val queued: Atomic.Ref[List[() -> Unit]] = Atomic.Ref(Nil)
+  private val writers: Atomic[Int] = Atomic(0)
 
-  private val owed: java.util.concurrent.atomic.AtomicInteger =
-    java.util.concurrent.atomic.AtomicInteger(0)
+  // The next file to write, for a writer which has written its last: where there is none,
+  // the writer is counted out in the same step, and ends.
+  private def next(): Optional[() -> Unit] = mutex:
+    queued() match
+      case work :: more =>
+        queued() = more
+        work
+
+      case _ =>
+        writers.since(_ - 1)
+        Unset
+
+  private def drain(): Unit =
+    // Soundness has no way to say how urgent a thread's work is: the writers are of the
+    // least priority, since nothing waits for what they do.
+    Thread.currentThread.nn.setPriority(Thread.MIN_PRIORITY)
+
+    def recur(): Unit = next().let: work =>
+      work()
+      recur()
+
+    recur()
+
+  // A writer is under no supervisor: it outlives the build which gave it its first file.
+  private def enqueue(work: () -> Unit): Unit =
+    val begin: Boolean = mutex:
+      queued() = queued() + List(work)
+
+      if writers() >= limit then false else
+        writers.since(_ + 1)
+        true
+
+    if begin then
+      given Threading = threads.stackThreads(deep)
+      given Monitor = scala.caps.unsafe.unsafeAssumePure(unsupervised.orphanMonitor)
+
+      try
+        val writer: Task[Unit] = scala.caps.unsafe.unsafeAssumePure(async(drain()))
+      catch case _: Exception =>
+        // No thread could be had: what is queued is not written, and the next build which
+        // finds each entry unfiled writes its file.
+        val dropped: Int = mutex:
+          val count: Int = queued().count { _ => true }
+          queued() = Nil
+          writers.since(_ - 1)
+          count
+
+        paid(dropped)
 
   // Waits until every file which is to be written has been, for as long as `millis`.
-  def settled(millis: Long = 600000L): Boolean =
-    val limit: Long = java.lang.System.currentTimeMillis + millis
-    while owed.get > 0 && java.lang.System.currentTimeMillis < limit do Thread.sleep(10)
-    owed.get == 0
+  def settled(millis: Long = 600000L): Boolean = mutex:
+    val limit: Long = now().long + millis
+    while owed() > 0 && now().long < limit do written.await((limit - now().long).max(1L))
+    owed() == 0
+
+  // A file has been written, or will not be: whoever waits for them all is told.
+  private def paid(count: Int = 1): Unit = mutex:
+    owed.since(_ - count)
+    written.broadcast()
 
   // An entry's file is written, from what is unpacked, and moved to its key with its record:
   // which says, beside what the entry's own record says, how long the file took to make, how
@@ -307,37 +362,38 @@ object Caching:
   :   Unit =
 
     val target: Text = store
-    val scratch: Text = t"$filing/${java.util.UUID.randomUUID.toString.tt}"
+    val scratch: Text = t"$filing/${unique()}"
     val compiler: Text = Dotty.version
     val told: List[Text] = lines(entry, step, universe)
-    owed.incrementAndGet()
+    owed.since(_ + 1)
 
-    val work: Runnable = () =>
+    val work: () -> Unit = () =>
       try
-        val began: Long = java.lang.System.nanoTime
+        val began: Long = monotonic().long
         val part: Liras.Part = Liras.Part(universe, entry.classes, atoms)
 
         Liras.assemble(step, List(part), compiler, true) match
           case Liras.Made.File(data, opaque) =>
-            val took: Long = (java.lang.System.nanoTime - began)/1000000L
-            jnf.Files.createDirectories(native(scratch))
-            jnf.Files.write(native(t"$scratch/$filed"), Array.unsafeJvm(data))
+            val took: Long = (monotonic().long - began)/1000000L
 
             val more: List[Text] =
               List
                 ( t"packing $took", t"packed ${data.length}",
                   t"atoms ${if opaque then t"no" else t"yes"}" )
 
-            if !write(scratch, told + more) || place(target, scratch, entry.key, replace).absent
-            then discard(scratch)
+            val kept: Boolean =
+              Disk.replace(t"$scratch/$filed", data) && write(scratch, told + more) &&
+                place(target, scratch, entry.key, replace).present
+
+            if !kept then discard(scratch)
 
           case Liras.Made.Refused(_) =>
             ()
 
       catch case _: (Exception | StackOverflowError) => discard(scratch)
-      finally owed.decrementAndGet()
+      finally paid()
 
-    try writers.execute(work) catch case _: Exception => owed.decrementAndGet()
+    enqueue(work)
 
   // A directory which is whole is moved to its key, in one step, and where it is then is the
   // answer; or there is none, and it is where it was.
@@ -347,7 +403,7 @@ object Caching:
   def settle(base: Text, directory: Text, key: Text, replace: Boolean)(using Environment)
   :   Optional[Text] =
 
-    place(base, directory, key, replace, t"$waiting/${java.util.UUID.randomUUID.toString.tt}")
+    place(base, directory, key, replace, t"$waiting/${unique()}")
 
   // The same, of a thread which has no environment to ask where anything is: what is moved
   // aside is moved beside what it was.
@@ -357,12 +413,7 @@ object Caching:
 
     val target: Text = t"$base/$key"
 
-    def move(from: Text, to: Text): Boolean =
-      try
-        jnf.Files.move(native(from), native(to), jnf.StandardCopyOption.ATOMIC_MOVE)
-        true
-      catch case _: Exception => false
-
+    def move(from: Text, to: Text): Boolean = Disk.move(from, to)
     def there: Boolean = path(t"$target/$recorded").let(Filing.exists(_)).or(false)
 
     if move(directory, target) then target
@@ -371,7 +422,7 @@ object Caching:
       discard(directory)
       target
     else
-      val aside: Text = aside0.or(t"$base/pending/${java.util.UUID.randomUUID.toString.tt}")
+      val aside: Text = aside0.or(t"$base/pending/${unique()}")
 
       if move(target, aside) && move(directory, target) then
         discard(aside)
@@ -387,7 +438,7 @@ object Caching:
   :   Optional[Text] =
 
     val lines: List[Text] =
-      List(t"key $key", t"artifact $name", t"made ${java.lang.System.currentTimeMillis}")
+      List(t"key $key", t"artifact $name", t"made ${now().long}")
 
     if !path(t"$directory/$recorded").lay(false)(Filing.replace(_, lines.join(t"", t"\n", t"\n")))
     then Unset
@@ -398,22 +449,15 @@ object Caching:
     val from: Text = t"$entry/artifact"
     beneath(from).all { file => copy(file, t"$to/${Filing.relative(from, file)}") }
 
-  def size(file: Text): Long = try jnf.Files.size(native(file)) catch case _: Exception => 0L
+  def size(file: Text): Long = Disk.size(file)
 
   // What was left in `pending` by a build which did not end: anything there for a day.
   def sweep()(using Environment): Unit =
-    val limit: Long = java.lang.System.currentTimeMillis - 24L*60*60*1000
+    val limit: Long = now().long - 24L*60*60*1000
 
     List(waiting, filing).each: left =>
-      try
-        val found = jnf.Files.list(native(left)).nn
-
-        try
-          found.forEach: directory =>
-            if jnf.Files.getLastModifiedTime(directory).nn.toMillis < limit
-            then discard(directory.nn.toString.tt)
-        finally found.close()
-      catch case _: Exception => ()
+      Disk.children(left).each: directory =>
+        if Disk.modified(directory).lay(false)(_ < limit) then discard(directory)
 
   // What the cache holds: how many entries are filed, and how many of them have no atoms; how
   // many bytes the files are, and how many what is unpacked of them is; and how long the
@@ -423,13 +467,7 @@ object Caching:
 
   private def bytes(directory: Text): Long =
     var total: Long = 0L
-
-    try
-      val all = jnf.Files.walk(native(directory)).nn
-      try all.forEach { file => if jnf.Files.isRegularFile(file) then total += jnf.Files.size(file) }
-      finally all.close()
-    catch case _: Exception => ()
-
+    Disk.beneath(directory).each { file => total += Disk.size(file) }
     total
 
   def measure()(using Environment): Measure =
@@ -438,20 +476,13 @@ object Caching:
     var compiling: Long = 0L
     var packing: Long = 0L
 
-    try
-      val found = jnf.Files.list(native(store)).nn
-
-      try
-        found.forEach: directory =>
-          record(directory.nn.toString.tt).let: fields =>
-            if fields.defines(t"packed") then
-              entries += 1
-              if fields.at(t"atoms").or(t"yes") == t"no" then opaque += 1
-              compiling += number(fields, t"millis")
-              packing += number(fields, t"packing")
-
-      finally found.close()
-    catch case _: Exception => ()
+    Disk.children(store).each: directory =>
+      record(directory).let: fields =>
+        if fields.defines(t"packed") then
+          entries += 1
+          if fields.at(t"atoms").or(t"yes") == t"no" then opaque += 1
+          compiling += number(fields, t"millis")
+          packing += number(fields, t"packing")
 
     Measure(entries, opaque, bytes(store), bytes(worked), compiling, packing)
 
@@ -473,14 +504,15 @@ object Caching:
     path(t"$store/$key/$filed").let(Filing.exists(_)).or(false)
 
   // A file of an entry, where a build's own tree has it: a copy, so that nothing done to it
-  // there is done to the entry.
+  // there is done to the entry. The copy is as old as the file and may be run if the file
+  // may, which galilei's copy does not promise, so the JVM's own is asked for it.
   def copy(from: Text, to: Text): Boolean =
     try
-      val target: jnf.Path = native(to)
-      jnf.Files.createDirectories(target.getParent.nn)
+      val target: jnf.Path = jnf.Paths.get(to.s).nn
+      Disk.ensure(Disk.parent(to))
 
       jnf.Files.copy
-        ( native(from), target, jnf.StandardCopyOption.REPLACE_EXISTING,
+        ( jnf.Paths.get(from.s).nn, target, jnf.StandardCopyOption.REPLACE_EXISTING,
           jnf.StandardCopyOption.COPY_ATTRIBUTES )
 
       true
@@ -492,25 +524,15 @@ object Caching:
   // replaced by a new link, made beside it and moved onto it, so that the link is never
   // absent. (On macOS a path through a link may still not resolve for an instant as the
   // link is replaced, though the link is there throughout.)
-  private val points: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong(0L)
+  private val points: Atomic[Long] = Atomic(0L)
 
   def point(link: Text, target: Text): Unit =
-    try
-      val found: jnf.Path = native(link)
-      val aim: jnf.Path = native(target)
+    val current: Optional[Text] = Disk.aim(link)
 
-      if jnf.Files.isSymbolicLink(found) && jnf.Files.readSymbolicLink(found) == aim then ()
-      else
-        if !jnf.Files.isSymbolicLink(found) && jnf.Files.exists(found) then discard(link)
-        jnf.Files.createDirectories(found.getParent.nn)
+    if current != target then
+      if current.absent && Disk.exists(link) then discard(link)
 
-        val beside: jnf.Path =
-          found.resolveSibling(s".${found.getFileName}.${ProcessHandle.current.nn.pid}.${points.incrementAndGet()}").nn
+      val beside: Text =
+        t"${Disk.parent(link)}/.${Disk.name(link)}.${pyrocosm.Platform.pid}.${points.since(_ + 1L)}"
 
-        jnf.Files.createSymbolicLink(beside, aim)
-
-        try jnf.Files.move(beside, found, jnf.StandardCopyOption.ATOMIC_MOVE, jnf.StandardCopyOption.REPLACE_EXISTING)
-        catch case error: Exception =>
-          jnf.Files.deleteIfExists(beside)
-          throw error
-    catch case _: Exception => ()
+      if Disk.link(beside, target) && !Disk.move(beside, link) then Disk.unlink(beside)

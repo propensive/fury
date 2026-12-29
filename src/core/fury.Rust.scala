@@ -107,17 +107,19 @@ object Rust:
 
   private def property(name: String): String = Optional(java.lang.System.getProperty(name)).or("")
 
-  // The machine Fury is on, as Rust names it.
+  // The machine Fury is on, as Rust names it, from what Pyrocosm makes of the JVM's word for
+  // it (`Platform.host`). One which is unknown has a name no toolchain has.
   lazy val host: Text =
-    val machine: String = property("os.arch") match
-      case "aarch64" | "arm64" => "aarch64"
-      case _                   => "x86_64"
+    val platform: pyrocosm.Platform = pyrocosm.Platform.host
 
-    val system: String = property("os.name").toLowerCase.nn
+    val machine: Text = platform.arch.lay(t"unknown"):
+      case pyrocosm.Platform.Arch.Arm64 => t"aarch64"
+      case pyrocosm.Platform.Arch.X64   => t"x86_64"
 
-    if system.contains("mac") then t"$machine-apple-darwin"
-    else if system.contains("win") then t"$machine-pc-windows-msvc"
-    else t"$machine-unknown-linux-gnu"
+    platform.os.lay(t"$machine-unknown-unknown"):
+      case pyrocosm.Platform.Os.Macos   => t"$machine-apple-darwin"
+      case pyrocosm.Platform.Os.Windows => t"$machine-pc-windows-msvc"
+      case pyrocosm.Platform.Os.Linux   => t"$machine-unknown-linux-gnu"
 
   private def executable(path: jnf.Path): Optional[Text] =
     if jnf.Files.isExecutable(path) && !jnf.Files.isDirectory(path) then path.toString.tt else Unset

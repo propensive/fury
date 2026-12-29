@@ -50,20 +50,23 @@ import pyrocosm.McpService
 // A build is not waited for: `launch` answers at once, and `launched` is asked again as the
 // build goes, since a call's answer is passed back whole, and a call which waited for a build
 // would be given up on before it came.
-object McpServer extends Mcp.Server():
-  class Session() extends Mcp.Session
-  def initialize(): Session = new Session()
-
-  def name: Text = t"fury"
-
+//
+// The server is made from Pyrocosm's (`pyrocosm.McpServer`), which every tool's is: its
+// session, its version, its documentation, and the four tools every daemon answers, of what
+// it is and serves (`daemon`) and of its jobs (`jobs`, `job`, `cancel`). A build is a job,
+// whoever asked for it (`Construction`), and a launch's is under the launch's id.
+object McpServer extends pyrocosm.McpServer(t"fury"):
   def description: Text =
     t"The builds of the Fury daemon, the build file of a project, and the launching of a build"
 
-  def prompts: List[Mcp.Prompt] = Nil
+  def release: Text = Fury.version
 
-  // A development build's version is a tree hash, which is no semver; such a build serves as
-  // 0.0.0.
-  def version: Semver = safely(Fury.version.as[Semver]).or(unsafely(t"0.0.0".as[Semver]))
+  // The documentation is `doc/guide/agents.md`, which travels in the jar as `fury/agents.md`.
+  override def document: Text = t"agents.md"
+
+  override def daemon(): pyrocosm.McpServer.Daemon = super.daemon()
+  override def jobs(): List[pyrocosm.McpServer.Job] = super.jobs()
+  override def job(id: Text): List[pyrocosm.McpServer.Job] = super.job(id)
 
   @tool
   @about
@@ -115,21 +118,20 @@ object McpServer extends Mcp.Server():
       "diagnostic — and the builds it has started, which `build` shows step by step" )
   def launched(id: Text): Api.Launch = Answering.launched(id)
 
-  @tool
-  @about
-    ( "Abandons a build which `launch` started, as leaving its board would: the steps being " +
-      "compiled are finished, and no more are started. `true` if it was running; `false` too " +
-      "for a launch which `joined` a build asked for at a terminal, which is theirs to abandon" )
-  def cancel(id: Text): Boolean = Answering.cancel(id)
+  // A launch is called off by the id `launch` gave, as it was before a build was a job: the
+  // steps being compiled are finished, and no more are started, and it is `false` for a
+  // launch which `joined` a build asked for at a terminal, which is theirs to abandon. Any
+  // other id is a job's, and a build asked for at a terminal is called off by its own.
+  override def cancel(id: Text): Boolean =
+    if Headless.find(id).present then Answering.cancel(id) else super.cancel(id)
 
   @resource("fury://docs")
   @about("How to use this server: its tools, what they answer with, and how a build is followed")
   def docs: Text = documentation
 
-  // The documentation, `doc/guide/agents.md`, which travels in the jar as `fury/agents.md`.
-  lazy val documentation: Text =
-    pyrocosm.Resources.text(t"fury/agents.md")
-    . or(t"The documentation was not bundled with this build of Fury.")
-
-  // The server as the daemon serves it, and as the web front-end answers `/mcp` with it.
-  val service: McpService = unsafely(McpService(McpServer))
+  // The server as the daemon serves it, and as the web front-end answers `/mcp` with it. Its
+  // port is a setting the service declares (`ui.McpPort`), so that `--mcp-port` is read where
+  // the daemon starts as `mcp-port` in a configuration is.
+  val service: McpService =
+    unsafely:
+      McpService(McpServer, fury.ui.McpPort.default, declared = List(fury.ui.McpPort.setting))

@@ -125,6 +125,8 @@ object CompletionTests extends Suite(m"Fury completion tests"):
     offered(List(t"")): arguments => arguments.head.let(Halting.suggest(_)(admit))
 
   def run(): Unit =
+    Leftovers.begin()
+
     suite(m"The subcommands"):
       test(m"none of Fury's own may be the name of a command of a build file"):
         fury.ui.own.map(_.name).filter(!Commanding.reserved.has(_))
@@ -346,8 +348,8 @@ object CompletionTests extends Suite(m"Fury completion tests"):
         val third = Halting.open(t"the build of plays/yorick", t"/elsinore")
         Halting.pause(second.name)
         third.close()
-        val paused: List[Text] = named(_.paused.get)
-        val running: List[Text] = named(!_.paused.get)
+        val paused: List[Text] = named(_.paused())
+        val running: List[Text] = named(!_.paused())
         first.close()
         second.close()
 
@@ -392,3 +394,9 @@ object CompletionTests extends Suite(m"Fury completion tests"):
         project()(commanded(_, t"link", t"--speed", t"thorough", t""))
 
       . assert(_ == List(t"--only"))
+
+    suite(m"What the suite leaves behind"):
+      test(m"no thread the suite started is still running when it ends"):
+        Leftovers.threads()
+
+      . assert(_ == Nil)

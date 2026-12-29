@@ -34,7 +34,7 @@ package fury
 
 import soundness.*
 
-import pyrocosm.{Manner, Tool}
+import pyrocosm.{Attend, Manner, Tool}
 
 // What an editor is shown of the build (`fury editor`).
 //
@@ -142,7 +142,8 @@ object Editing:
       width:     Int,
       manner:    Manner,
       kept:      Boolean,
-      halt:      Halting.Halt = Halting.Halt() )
+      halt:      Halting.Halt = Halting.Halt(),
+      watch:     Optional[Attend.Watch] = Unset )
     ( using Stdio, Console, Environment, Monitor, Resident, Watcher )
   :   Building.Outcome =
 
@@ -151,7 +152,7 @@ object Editing:
         reading.build.lay[Building.Outcome](Check.failed(reading, manner)): build =>
           if !Check.report(reading, manner) then Tool.Failed else
             val root: Text = reading.file.parent.let(_.encode).or(t"/")
-            carry(build, root, width, manner, first, record, halt)
+            carry(build, root, width, manner, first, record, halt, watch)
 
     if !kept then once(true, Unset) else
       Buildfile.locate(directory).lay[Building.Outcome](Check.missing(directory)): file =>
@@ -189,7 +190,8 @@ object Editing:
       manner: Manner,
       first:  Boolean,
       record: Optional[Rebuilding.Account],
-      halt:   Halting.Halt )
+      halt:   Halting.Halt,
+      watch:  Optional[Attend.Watch] )
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Building.Outcome =
 
@@ -224,6 +226,6 @@ object Editing:
           case plan: Plan.Planned =>
             Construction.run
               ( build, plan, root, width, manner, none, slice.universe, choices = choices,
-                record = record, halt = halt )
+                record = record, halt = halt, watch = watch )
 
       outcomes.seek(_ != Exit.Ok).or(Exit.Ok)

@@ -26,8 +26,9 @@ Things to know:
   client which connects before then finds nothing there, and one which listed the tools
   before Fury's daemon started lists them again to see Fury's.
 - A daemon serves its own tools on a port of its own as well, which `mcp-port` in
-  `~/.config/fury/config.tel` chooses, and at `/fury/mcp` on the hub while `fury serve` is
-  serving. Their names there have no `fury_` before them.
+  `~/.config/fury/config.tel` chooses, or `--mcp-port` on the command which starts it, and at
+  `/fury/mcp` on the hub while `fury serve` is serving. Their names there have no `fury_` before
+  them.
 - `fury quit` stops the server with the daemon.
 
 ## Tools
@@ -45,8 +46,16 @@ row  `check`     `workspace`                                    what `fury check
 row  `modules`   `workspace`                                    the [modules][module] and [commands][command] the build file declares
 row  `launch`    `workspace`, `targets`, `universe?`, `fresh?`  starts a build of the modules `targets`, each as `project/module`, and answers at once with the launch
 row  `launched`  `id`                                           a launch: whether it is running, how it ended, all it has printed, and the builds it started
-row  `cancel`    `id`                                           abandons a launch; `true` if it was running
+row  `cancel`    `id`                                           abandons a launch, or calls off a job; `true` if it was running
+row  `daemon`                                                   the daemon: its version, its pid, its machine, and the services it runs, each with its port
+row  `jobs`                                                     the jobs the daemon is carrying out and has lately carried out, the newest first
+row  `job`       `id`                                           the job of an id, as `jobs` lists it; none, where there is no such job
 ```
+
+Every build is a job for as long as it is carried out, whoever asked for it: a launch's has
+the launch's id, and a build asked for at a terminal has an id of its own, which `jobs` lists
+and `cancel` calls off as leaving its board would. The last three tools, and what they answer
+with, are the same in every Pyrocosm tool's server.
 
 A tool which cannot answer fails with a message which says why, after its code:
 `↯/f.33.24.1 no build is known as 12; builds lists those which are kept`.

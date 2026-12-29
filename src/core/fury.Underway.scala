@@ -34,9 +34,6 @@ package fury
 
 import soundness.*
 
-import java.util.concurrent as juc
-import java.util.concurrent.atomic as juca
-
 // The steps this daemon is compiling, by their keys, whichever build each is for. A step's key
 // is a digest of everything it is made from (`Caching`), so two builds which ask for one key
 // ask for one thing; and where the second asks while the first is still compiling it, it is
@@ -68,33 +65,32 @@ object Underway:
   private final class Flight(val key: Text, val by: Text):
     // How many builds want what is being compiled: the leader, and each which follows. When
     // none does, the compiler is stopped.
-    val wanted: juca.AtomicInteger = juca.AtomicInteger(1)
+    val wanted: Atomic[Int] = Atomic(1)
     val stop: Halting.Stop = Halting.Stop()
 
-    def unwanted(): Unit = if wanted.decrementAndGet() <= 0 then stop.stop()
+    def unwanted(): Unit = if wanted.since(_ - 1) <= 0 then stop.stop()
 
-    private val over: juc.CountDownLatch = juc.CountDownLatch(1)
-    private val ending: juca.AtomicReference[Optional[Landed]] = juca.AtomicReference(Unset)
-    private val ended: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    private val over: Latch = Latch()
+    private val ending: Atomic.Ref[Optional[Landed]] = Atomic.Ref(Unset)
+    private val ended: Atomic[Boolean] = Atomic(false)
 
-    private val heeding: juc.CopyOnWriteArrayList[Compiler.Progress -> Unit] =
-      juc.CopyOnWriteArrayList()
+    private val heeding: Atomic.Ref[List[Compiler.Progress -> Unit]] = Atomic.Ref(Nil)
 
-    def heed(listener: Compiler.Progress -> Unit): Unit = heeding.add(listener)
+    def heed(listener: Compiler.Progress -> Unit): Unit = heeding.since(listener :: _)
 
     def advance(progress: Compiler.Progress): Unit =
-      heeding.forEach { listener => listener.nn(progress) }
+      heeding().reverse.each { listener => listener(progress) }
 
     // The flight is over, as `landed` or with nothing to show; it is over only once.
     def end(landed: Optional[Landed]): Boolean =
-      if !ended.compareAndSet(false, true) then false else
-        ending.set(landed)
+      if !ended.replace(false, true) then false else
+        ending() = landed
         true
 
-    def release(): Unit = over.countDown()
+    def release(): Unit = over.release()
 
     // An `Unset` is a null, so what is read here is not said to be anything else.
-    def outcome: Optional[Landed] = ending.get match
+    def outcome: Optional[Landed] = ending() match
       case landed: Landed => landed
       case _              => Unset
 
@@ -102,24 +98,28 @@ object Underway:
       over.await()
       outcome
 
-  private val flights: juc.ConcurrentHashMap[Text, Flight] = juc.ConcurrentHashMap()
+  private val flights: TrieMap[Text, Flight] = TrieMap()
 
   // How many failures are remembered.
   private val recalled: Int = 256
+
+  // Soundness has no map which forgets what was least lately read, so it is the JDK's, read
+  // and written under a lock.
+  private val recall: Mutex = Mutex()
 
   private val failures: java.util.LinkedHashMap[Text, Landed] =
     new java.util.LinkedHashMap[Text, Landed](16, 0.75f, true):
       override def removeEldestEntry(eldest: java.util.Map.Entry[Text, Landed] | Null): Boolean =
         size > recalled
 
-  private def failed(key: Text): Optional[Landed] = failures.synchronized:
+  private def failed(key: Text): Optional[Landed] = recall:
     failures.get(key) match
       case landed: Landed => landed
       case _              => Unset
 
   // The claim of the build which compiles the step.
   final class Lead private[Underway] (flight: Flight):
-    private val left: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    private val left: Atomic[Boolean] = Atomic(false)
 
     def advance(progress: Compiler.Progress): Unit = flight.advance(progress)
 
@@ -130,7 +130,7 @@ object Underway:
     // with it unless another build follows, when it goes on for that build's sake; which of
     // the two is the answer.
     def leave(): Boolean =
-      if left.compareAndSet(false, true) then flight.unwanted()
+      if left.replace(false, true) then flight.unwanted()
       flight.stop.stopped
 
     // The step was compiled, or failed to be. Whatever follows is told once the table no
@@ -139,7 +139,7 @@ object Underway:
       val landed: Landed = Landed(run, entry, root)
 
       if flight.end(landed) then
-        failures.synchronized:
+        recall:
           if run.result == Compiler.Result.Failure then failures.put(flight.key, landed)
           else failures.remove(flight.key)
 
@@ -155,7 +155,7 @@ object Underway:
 
   // The claim of a build which found the step being compiled, or found that it had failed.
   final class Follow private[Underway] (flight: Flight, val settled: Boolean):
-    private val left: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    private val left: Atomic[Boolean] = Atomic(false)
 
     // What the leader's build is of.
     def by: Text = flight.by
@@ -164,7 +164,7 @@ object Underway:
     // too, and nothing else follows, the step's compiler is stopped, and the answer is that
     // it was.
     def leave(): Boolean =
-      if left.compareAndSet(false, true) then flight.unwanted()
+      if left.replace(false, true) then flight.unwanted()
       flight.stop.stopped
 
     def heed(listener: Compiler.Progress -> Unit): Unit = flight.heed(listener)
@@ -189,9 +189,9 @@ object Underway:
   private def fresh(key: Text, by: Text): Lead | Follow =
     val mine: Flight = Flight(key, by)
 
-    flights.putIfAbsent(key, mine) match
+    flights.putIfAbsent(key, mine).getOrElse[Optional[Flight]](Unset) match
       case prior: Flight =>
-        prior.wanted.incrementAndGet()
+        prior.wanted.since(_ + 1)
         Follow(prior, false)
 
       case _ =>
@@ -201,13 +201,13 @@ object Underway:
   def count: Int = flights.size
 
   // What is remembered of the steps which failed is forgotten.
-  def forget(): Unit = failures.synchronized(failures.clear())
+  def forget(): Unit = recall(failures.clear())
 
   // An artifact is linked by one build at a time: a second which wants the same one waits for
   // the first, and then finds in the cache what the first linked. There are a fixed number of
   // locks, and a key has one of them, so nothing is kept of a key once it is linked.
-  private val stripes: juc.ConcurrentHashMap[Int, Object] = juc.ConcurrentHashMap()
+  private val stripes: TrieMap[Int, Mutex] = TrieMap()
 
   def alone[result](key: Text)(body: => result): result =
-    val stripe: Object = stripes.computeIfAbsent((key.s.hashCode & 0x7fffffff)%64, _ => new Object).nn
-    stripe.synchronized(body)
+    val stripe: Mutex = stripes.getOrElseUpdate((key.s.hashCode & 0x7fffffff)%64, Mutex())
+    stripe(body)

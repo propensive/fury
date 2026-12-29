@@ -34,93 +34,18 @@ package fury
 
 import soundness.*
 
-import alphabets.hexLowerCase
 import environments.javaBaseEnvironment
 import probates.cancelProbate
-import pyrocosm.{Blobs, Channel, Digests, Machine, Peer, Swarm, Tool}
+import pyrocosm.{Blobs, Channel, Machine, Peer, PeerService}
 
-import java.nio.file as jnf
-import java.util.concurrent as juc
-
-// Files as one, to be sent: a jar whose entries are in the order of their names and have no
-// times, so that the same files are the same bytes, and have the same digest, wherever and
-// whenever they are put together.
-object Bundles:
-  private def native(text: Text): jnf.Path = jnf.Paths.get(text.s).nn
-
-  def pack(files: List[(Text, Data)]): Data =
-    val sorted: java.util.TreeMap[String, Data] = java.util.TreeMap()
-    files.each { (name, bytes) => sorted.put(name.s, bytes) }
-    val bytes: java.io.ByteArrayOutputStream = java.io.ByteArrayOutputStream()
-    val out: java.util.zip.ZipOutputStream = java.util.zip.ZipOutputStream(bytes)
-    val names: java.util.Iterator[String] = sorted.keySet.nn.iterator.nn
-
-    while names.hasNext do
-      val name: String = names.next.nn
-      val entry: java.util.zip.ZipEntry = java.util.zip.ZipEntry(name)
-      entry.setTime(0L)
-      out.putNextEntry(entry)
-      out.write(Array.unsafeJvm(sorted.get(name).nn))
-      out.closeEntry()
-
-    out.close()
-    Array.unsafeFrozen(bytes.toByteArray.nn)
-
-  // Every file beneath a directory, each by its path from it.
-  def tree(directory: Text): Optional[Data] =
-    try
-      val root: jnf.Path = native(directory)
-      val found: java.util.ArrayList[(Text, Data)] = java.util.ArrayList()
-      val walk: java.util.stream.Stream[jnf.Path] = jnf.Files.walk(root).nn
-
-      try
-        val paths: java.util.Iterator[jnf.Path] = walk.iterator.nn
-
-        while paths.hasNext do
-          val path: jnf.Path = paths.next.nn
-
-          if jnf.Files.isRegularFile(path) then
-            val name: Text = root.relativize(path).nn.toString.replace('\\', '/').nn.tt
-            found.add((name, Array.unsafeFrozen(jnf.Files.readAllBytes(path).nn)))
-
-      finally walk.close()
-
-      val files: List[(Text, Data)] = List.build: files =>
-        found.forEach { file => files.add(file.nn) }
-
-      pack(files)
-
-    catch case _: Exception => Unset
-
-  // Each entry is written beneath `directory`, and nowhere else, whatever it is named.
-  def unpack(data: Data, directory: Text): Boolean =
-    try
-      val root: jnf.Path = native(directory).toAbsolutePath.nn.normalize.nn
-      val bytes: java.io.ByteArrayInputStream = java.io.ByteArrayInputStream(Array.unsafeJvm(data))
-      val in: java.util.zip.ZipInputStream = java.util.zip.ZipInputStream(bytes)
-      var entry: java.util.zip.ZipEntry | Null = in.getNextEntry
-      var sound: Boolean = true
-
-      while entry != null do
-        val target: jnf.Path = root.resolve(entry.nn.getName).nn.normalize.nn
-
-        if !target.startsWith(root) then sound = false
-        else if !entry.nn.isDirectory then
-          jnf.Files.createDirectories(target.getParent)
-          jnf.Files.write(target, in.readAllBytes)
-
-        entry = in.getNextEntry
-
-      in.close()
-      sound
-
-    catch case _: Exception => false
-
-// Steps compiled for this machine by another, and for another by this one. Every Fury daemon
-// takes work (`Farm.service`, which a daemon always runs), on the port its node advertises to
-// the swarm; and every daemon keeps a link to the Fury of each machine its own machine is
-// linked to and may call. The machine which was invited cannot call the one which joined it,
-// so a link is made by whichever end may, and either end asks the other along it.
+// Steps compiled for this machine by another, and for another by this one. A Fury daemon
+// takes work only where it is asked to (`Farm.service`, which a configuration starts with
+// `listen`, and `fury listen` runs until it is stopped), on the port its node then advertises
+// to the swarm; and a daemon which takes work keeps a link to the Fury of each machine which
+// offers the same. Work goes both ways along a link, so a daemon which was not asked to take
+// work makes no link either: it neither compiles for another machine nor has one compile for
+// it. The machine which was invited cannot call the one which joined it, so a link is made
+// by whichever end may, and either end asks the other along it.
 //
 // A build which is about to compile a step asks for somewhere to do it (`seat`): this
 // machine, or a link, each in its turn. A step given to a link is compiled here after all if
@@ -136,7 +61,7 @@ object Farm:
 
   // How many steps a link is given at once, and how many a daemon compiles for others at once.
   val share: Int = 4
-  def room: Int = (java.lang.Runtime.getRuntime.nn.availableProcessors/2).max(1)
+  def room: Int = (pyrocosm.Platform.cores/2).max(1)
 
   // What a step is made from, as its build knows it: each file where it is on this machine.
   // `resources` are each a file and where it is to be among the classes, and `pending` is
@@ -161,20 +86,19 @@ object Farm:
   // compiled, what the worker's cache recorded of what it made, which is now in `pending`.
   case class Result(run: Dotty.Run, interface: Text, content: Text, macros: Boolean)
 
-  private val served: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(0)
-  private val turn: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(0)
-  private val links: juc.ConcurrentHashMap[Text, Line] = juc.ConcurrentHashMap()
-  private val dialling: juc.ConcurrentHashMap[Text, Boolean] = juc.ConcurrentHashMap()
+  private val served: Atomic[Int] = Atomic(0)
+  private val turn: Atomic[Int] = Atomic(0)
+  private val links: TrieMap[Text, Line] = TrieMap()
+  private val dialling: TrieMap[Text, Boolean] = TrieMap()
 
   // A directory of classes as a jar in the store of blobs, by where it is: what is kept by
   // its key never changes, so it is bundled once.
-  private val bundled: juc.ConcurrentHashMap[Text, Blobs.Entry] = juc.ConcurrentHashMap()
+  private val bundled: TrieMap[Text, Blobs.Entry] = TrieMap()
 
-  private def path(text: Text): jnf.Path = jnf.Paths.get(text.s).nn
-  private def uuid(): Text = java.util.UUID.randomUUID.toString.tt
+  private def uuid(): Text = Uuid()(using capricious.Random.secure).show
 
   private def open: List[Line] = List.build: open =>
-    links.values.nn.forEach { link => if link.nn.live then open.add(link.nn) }
+    links.values.foreach { link => if link.live then open.add(link) }
 
   // Ends every link, each of which is made again if the machines still want it.
   def hangup(): Unit = open.each(_.close())
@@ -182,7 +106,7 @@ object Farm:
   // How many steps this machine would compile at once, by the schedule its builds keep.
   def capacity: Int = Scheduling.policy match
     case Scheduling.Policy.Learned      => Scheduling.best(Scheduling.Model.here)
-    case Scheduling.Policy.Fixed(limit, _) => limit.min(java.lang.Runtime.getRuntime.nn.availableProcessors)
+    case Scheduling.Policy.Fixed(limit, _) => limit.min(pyrocosm.Platform.cores)
 
   // How many more steps the links would take now, by what each last said of itself.
   def vacancies: Int =
@@ -202,26 +126,15 @@ object Farm:
       (if end < 0 then rest else rest.substring(0, end).nn).tt
 
   // How large a file is, or all the files of a directory, which is found once for each.
-  private val weights: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
+  private val weights: TrieMap[Text, Long] = TrieMap()
 
   private def weight(file: Text): Long =
-    weights.computeIfAbsent
+    weights.getOrElseUpdate
       ( file,
-        _ =>
+        if !Disk.directory(file) then Disk.size(file) else
           var sum: Long = 0L
-
-          try
-            val found: jnf.Path = path(file)
-
-            if jnf.Files.isRegularFile(found) then sum = jnf.Files.size(found)
-            else if jnf.Files.isDirectory(found) then
-              val walk = jnf.Files.walk(found).nn
-              try walk.forEach { each => if jnf.Files.isRegularFile(each) then sum += jnf.Files.size(each) }
-              finally walk.close()
-          catch case _: Exception => ()
-
-          java.lang.Long.valueOf(sum) )
-    . nn.longValue
+          Disk.beneath(file).each { each => sum += Disk.size(each) }
+          sum )
 
   // Where a step of the learned schedule is compiled: on the link which would have it done
   // soonest, or here, where the answer is `Unset`. Here it takes its work at the rate this
@@ -245,23 +158,23 @@ object Farm:
           least = cost
           best = link
 
-    best.let(_.active.incrementAndGet())
+    best.let(_.active.since(_ + 1))
     best
 
   // How many more steps the links would take now.
   def spare: Int =
     var sum: Int = 0
-    open.each { link => sum += (share - link.active.get).max(0) }
+    open.each { link => sum += (share - link.active()).max(0) }
     sum
 
   // Where the next step is compiled: on a link, or, where the answer is `Unset`, here. Each
   // link with room has its turn, and so does this machine while `local` says it has room.
   def seat(local: Boolean): Optional[Line] =
-    val free: List[Line] = open.filter(_.active.get < share)
+    val free: List[Line] = open.filter(_.active() < share)
     val seats: Int = free.count { _ => true } + (if local then 1 else 0)
 
     if free.nil then Unset else
-      val chosen: Int = (turn.getAndIncrement & 0x7fffffff)%seats
+      val chosen: Int = (turn.ere(_ + 1) & 0x7fffffff)%seats
       var index: Int = 0
       var found: Optional[Line] = Unset
 
@@ -269,54 +182,55 @@ object Farm:
         if index == chosen then found = link
         index += 1
 
-      found.let(_.active.incrementAndGet())
+      found.let(_.active.since(_ + 1))
       found
 
   // ── a link ──────────────────────────────────────────────────────────────────────────────
 
   final class Line(val name: Text, session: Peer.Session[Handoff], store: Blobs.Store):
-    val active: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(0)
+    val active: Atomic[Int] = Atomic(0)
     private val assembly: Blobs.Assembly = Blobs.Assembly(store)
 
     // What the other machine last said of itself: how many steps it is compiling, and how
     // many it would. Until it has said, it is taken to have room for `share`.
-    private val busy: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(0)
-    private val wide: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(share)
+    private val busy: Atomic[Int] = Atomic(0)
+    private val wide: Atomic[Int] = Atomic(share)
     def heard(active: Int, room: Int): Unit =
-      busy.set(active)
-      wide.set(room)
+      busy() = active
+      wide() = room
 
     // How many more steps it would take: what it says it has room for, less those it is
     // compiling, or those it has been given, which it may not yet have counted.
-    def vacant: Int = (wide.get - busy.get.max(active.get)).max(0)
+    def vacant: Int = (wide() - busy().max(active())).max(0)
 
     // What it has of what steps are compiled against: each thing it was sent, and each it made.
-    private val held: juc.ConcurrentHashMap[Text, java.lang.Boolean] = juc.ConcurrentHashMap()
-    def holds(token: Text): Boolean = held.containsKey(token)
-    def hold(token: Text): Unit = held.put(token, java.lang.Boolean.TRUE)
+    private val held: TrieMap[Text, Boolean] = TrieMap()
+    def holds(token: Text): Boolean = held.contains(token)
+    def hold(token: Text): Unit = held(token) = true
 
     // What has been learned of it: the seconds it takes for each second of work, and the
     // bytes it is sent in a second. Each is moved a part of the way to what was last seen.
-    private val pace: juc.atomic.AtomicReference[java.lang.Double] = juc.atomic.AtomicReference(java.lang.Double.valueOf(1.0))
-    private val speed: juc.atomic.AtomicReference[java.lang.Double] = juc.atomic.AtomicReference(java.lang.Double.valueOf(3.0e7))
+    private val pace: Atomic.Ref[Double] = Atomic.Ref(1.0)
+    private val speed: Atomic.Ref[Double] = Atomic.Ref(3.0e7)
 
     def cost(work: Double, lacking: Long): Double =
-      0.3 + work*pace.get.nn.doubleValue + lacking/speed.get.nn.doubleValue
+      0.3 + work*pace() + lacking/speed()
 
     def learn(work: Double, seconds: Double, sent: Long, sending: Double): Unit =
       if work >= 1.0 && seconds > sending then
         val seen: Double = ((seconds - sending)/work).max(0.2).min(10.0)
-        pace.set(java.lang.Double.valueOf(pace.get.nn.doubleValue + 0.2*(seen - pace.get.nn.doubleValue)))
+        pace() = pace() + 0.2*(seen - pace())
 
       if sent > 1000000L && sending > 0.02 then
         val seen: Double = sent/sending
-        speed.set(java.lang.Double.valueOf(speed.get.nn.doubleValue + 0.3*(seen - speed.get.nn.doubleValue)))
+        speed() = speed() + 0.3*(seen - speed())
 
-    def described: Text = s"pace ${pace.get} speed ${speed.get} busy ${busy.get} room ${wide.get}".tt
-    private val waiting: juc.ConcurrentHashMap[Text, juc.LinkedBlockingQueue[Handoff]] = juc.ConcurrentHashMap()
+    def described: Text = s"pace ${pace()} speed ${speed()} busy ${busy()} room ${wide()}".tt
+    private val waiting: TrieMap[Text, Mailbox[Handoff]] = TrieMap()
+    private val shipping: Mutex = Mutex()
 
-    private val ended: juc.atomic.AtomicBoolean = juc.atomic.AtomicBoolean(false)
-    def live: Boolean = !ended.get
+    private val ended: Atomic[Boolean] = Atomic(false)
+    def live: Boolean = !ended()
     def blobs: Blobs.Store = store
 
     def send(message: Handoff): Boolean =
@@ -329,44 +243,42 @@ object Farm:
 
     // A blob is sent whole before another is begun, so that two steps which lack the same one
     // do not have its chunks arrive among each other's.
-    def ship(digest: Text, data: Data): Boolean = synchronized:
+    def ship(digest: Text, data: Data): Boolean = shipping:
       try
-        Blobs.chunks(data).each: (offset, chunk) =>
-          session.send(Handoff.Blob(digest, offset, offset + chunk.length >= data.length), chunk)
-
+        Blobs.supply(session, digest, data)(Handoff.Blob(_, _, _))
         true
       catch case _: Exception =>
         close()
         false
 
     // What is said of a step from now on is put where whoever is waiting for it will find it.
-    def await(id: Text): juc.LinkedBlockingQueue[Handoff] =
-      val queue: juc.LinkedBlockingQueue[Handoff] = juc.LinkedBlockingQueue()
-      waiting.put(id, queue)
+    def await(id: Text): Mailbox[Handoff] =
+      val queue: Mailbox[Handoff] = Mailbox()
+      waiting(id) = queue
       queue
 
     def forget(id: Text): Unit = waiting.remove(id)
 
     // A link which is lost tells everyone waiting on it, once.
     def close(): Unit =
-      if !ended.getAndSet(true) then
+      if !ended.swap(true) then
         try session.close() catch case _: Exception => ()
 
-        waiting.forEach: (id, queue) =>
-          queue.nn.offer(Handoff.Unmade(id.nn, t"the link was lost"))
+        waiting.foreach: (id, queue) =>
+          queue.offer(Handoff.Unmade(id, t"the link was lost"))
 
     // Reads the link until it ends. A step which is offered is served on a task of its own.
     def pump()(using Monitor): Unit =
       try
         while live do
           session.receive() match
+            // A blob whose bytes do not follow it, or are not what it said they were, is
+            // one the link cannot be trusted with again.
             case Channel.Frame.Message(Handoff.Blob(digest, _, last)) =>
-              session.receive() match
-                case Channel.Frame.Raw(data) => assembly.receive(digest, data, last)
-                case _                       => close()
+              if assembly.take(session, digest, last) == false then close()
 
             case Channel.Frame.Message(offer: Handoff.Offer) =>
-              val queue: juc.LinkedBlockingQueue[Handoff] = await(offer.id)
+              val queue: Mailbox[Handoff] = await(offer.id)
               val link: Line = this
 
               val task: Task[Unit] =
@@ -374,15 +286,12 @@ object Farm:
                   async:
                     try serve(link, offer, queue) finally forget(offer.id)
 
-            case Channel.Frame.Message(Handoff.Beat) =>
-              ()
-
             case Channel.Frame.Message(Handoff.Load(active, room)) =>
               heard(active, room)
 
             case Channel.Frame.Message(message) =>
               Handoff.id(message).let: id =>
-                Optional(waiting.get(id)).let(_.offer(message))
+                waiting.getOrElse[Optional[Mailbox[Handoff]]](id, Unset).let(_.offer(message))
 
             case Channel.Frame.Closed =>
               close()
@@ -432,58 +341,70 @@ object Farm:
   // one jar, which is kept among the blobs so that it need not be made again to be sent.
   private def blob(link: Line, file: Text): Optional[Blobs.Entry] =
     try
-      if jnf.Files.isDirectory(path(file)) then
-        Optional(bundled.get(file)).or:
-          Bundles.tree(file).let: data =>
+      if Disk.directory(file) then
+        bundled.getOrElse[Optional[Blobs.Entry]](file, Unset).or:
+          bundle(file).let: data =>
             val digest: Text = Blobs.digest(data)
             link.blobs.put(digest, data)
             val entry: Blobs.Entry = Blobs.Entry(digest, true, file)
-            if file.contains(t"/fury/store/") then bundled.put(file, entry)
+            if file.contains(t"/fury/store/") then bundled(file) = entry
             entry
 
-      else if jnf.Files.isRegularFile(path(file)) then Blobs.Entry(Caching.digest(file), false, file)
+      else if Disk.file(file) then Blobs.Entry(Caching.digest(file), false, file)
       else Unset
 
     catch case _: Exception => Unset
 
+  // Every file beneath a directory as one jar, and a jar laid out beneath a directory, each
+  // as Pyrocosm does it for every tool (`Blobs`).
+  private def bundle(directory: Text): Optional[Data] =
+    Disk.path(directory).let { path => safely(Blobs.bundle(path)) }
+
+  private def unpack(data: Data, directory: Text): Boolean =
+    Disk.path(directory).lay(false)(Blobs.unpack(data, _))
+
   private def bytes(link: Line, entry: Blobs.Entry): Optional[Data] =
-    try
-      if entry.directory then link.blobs.get(entry.digest)
-      else Array.unsafeFrozen(jnf.Files.readAllBytes(path(entry.name)).nn)
+    try if entry.directory then link.blobs.get(entry.digest) else Disk.data(entry.name)
     catch case _: Exception => Unset
 
   // Hands a step to a link, and waits for it. `Unset` is the answer whenever the step is
   // still to be compiled, for whatever reason: the link's seat is given back either way.
   def compile(link: Line, job: Job)(progress: Compiler.Progress -> Unit): Optional[Result] =
     val id: Text = uuid()
-    val queue: juc.LinkedBlockingQueue[Handoff] = link.await(id)
-    val began: Long = java.lang.System.nanoTime
-    val sent: juc.atomic.AtomicLong = juc.atomic.AtomicLong(0L)
-    val sending: juc.atomic.AtomicLong = juc.atomic.AtomicLong(0L)
+    val queue: Mailbox[Handoff] = link.await(id)
+    val began: Long = monotonic().long
+    val sent: Atomic[Long] = Atomic(0L)
+    val sending: Atomic[Long] = Atomic(0L)
 
     // What the link took is learned from, and it is recorded beside what the builds record.
     def account(how: Text): Unit =
-      val seconds: Double = (java.lang.System.nanoTime - began)/1.0e9
-      if how == t"made" then link.learn(job.work, seconds, sent.get, sending.get/1.0e9)
+      val seconds: Double = (monotonic().long - began)/1.0e9
+      if how == t"made" then link.learn(job.work, seconds, sent(), sending()/1.0e9)
 
       Telemetry.event:
-        s"handoff\t${job.step}\t${link.name}\t$how\t${job.work}\t$seconds\t${sent.get}\t${sending.get/1.0e9}\t${link.described}".tt
+        s"handoff\t${job.step}\t${link.name}\t$how\t${job.work}\t$seconds\t${sent()}\t${sending()/1.0e9}\t${link.described}".tt
 
     def abandon(): Optional[Result] =
       link.send(Handoff.Cancel(id))
       Unset
 
     try
-      val files: List[(Text, Data)] =
+      val read: List[(Text, Optional[Data])] =
         (job.scala + job.java + job.resources.map(_(0))).map: file =>
-          (relative(job.root, file), Array.unsafeFrozen(jnf.Files.readAllBytes(path(file)).nn))
+          (relative(job.root, file), Disk.data(file))
 
-      val inputs: Data = Bundles.pack(files)
+      val files: List[(Text, Data)] =
+        read.bind { (name, data) => data.lay(List[(Text, Data)]()) { data => List((name, data)) } }
+
+      val inputs: Data = Blobs.pack(files)
       val bundle: Blobs.Entry = Blobs.Entry(Blobs.digest(inputs), true, t"inputs")
       val classpath: List[Optional[Blobs.Entry]] = job.classpath.map(blob(link, _))
       val plugins: List[Optional[Blobs.Entry]] = job.plugins.map(blob(link, _))
 
-      if classpath.exists(_.absent) || plugins.exists(_.absent) then Unset else
+      // A step of which a file cannot be read is not handed over: it is compiled here, where
+      // whatever is wrong with the file is said.
+      if read.exists(_(1).absent) then abandon()
+      else if classpath.exists(_.absent) || plugins.exists(_.absent) then Unset else
         val entries: List[Blobs.Entry] = classpath.bind(_.lay(List[Blobs.Entry]())(List(_)))
         val added: List[Blobs.Entry] = plugins.bind(_.lay(List[Blobs.Entry]())(List(_)))
 
@@ -495,10 +416,10 @@ object Farm:
               job.stack.long, job.javaStack.long )
 
         def shipped(digest: Text, data: Data): Boolean =
-          val start: Long = java.lang.System.nanoTime
+          val start: Long = monotonic().long
           val done: Boolean = link.ship(digest, data)
-          sending.addAndGet(java.lang.System.nanoTime - start)
-          sent.addAndGet(data.length.toLong)
+          sending.since(_ + (monotonic().long - start))
+          sent.since(_ + data.length.toLong)
           done
 
         def supplied(digests: List[Text]): Boolean =
@@ -511,7 +432,7 @@ object Farm:
           link.blobs.get(made.output.digest).let: data =>
             val classes: Text = t"${job.pending}/classes"
 
-            if !Bundles.unpack(data, classes) || Caching.content(classes) != made.content then Unset
+            if !unpack(data, classes) || Caching.content(classes) != made.content then Unset
             else
               val run: Dotty.Run =
                 Dotty.Run(Compiler.Result.Success, made.notes.map(notice(_, job.root)), made.millis)
@@ -519,8 +440,8 @@ object Farm:
               Result(run, made.interface, made.content, made.macros)
 
         def hear(): Optional[Result] =
-          queue.poll(quiet, juc.TimeUnit.MILLISECONDS) match
-            case null =>
+          queue.poll(quiet) match
+            case Unset =>
               // A machine which says nothing is not given the next step either.
               link.close()
               Unset
@@ -566,14 +487,14 @@ object Farm:
 
     finally
       link.forget(id)
-      link.active.decrementAndGet()
+      link.active.since(_ - 1)
 
   // ── serving ─────────────────────────────────────────────────────────────────────────────
 
   // One step, compiled for the other end of a link, as this machine would compile it for
   // itself: into a directory which nothing reads, and from there to its key, so that it is
   // kept here too, for whoever asks next.
-  private def serve(link: Line, offer: Handoff.Offer, queue: juc.LinkedBlockingQueue[Handoff])
+  private def serve(link: Line, offer: Handoff.Offer, queue: Mailbox[Handoff])
     ( using Monitor )
   :   Unit =
 
@@ -582,7 +503,7 @@ object Farm:
 
     // What is kept is sent as it is: its classes as one jar, and what was recorded of them.
     def reply(entry: Caching.Entry, notes: List[Handoff.Note], millis: Long): Unit =
-      Bundles.tree(entry.classes).lay(unmade(t"what was made could not be read")): data =>
+      bundle(entry.classes).lay(unmade(t"what was made could not be read")): data =>
         val digest: Text = Blobs.digest(data)
 
         // What was made is kept as it is sent, so that a step compiled against it, which
@@ -599,7 +520,7 @@ object Farm:
       val all: List[Blobs.Entry] = offer.inputs :: (offer.classpath + offer.plugins)
       link.send(Handoff.Need(id, link.blobs.missing(all.map(_.digest).distinct)))
 
-      val started: Boolean = queue.poll(supply, juc.TimeUnit.MILLISECONDS) match
+      val started: Boolean = queue.poll(supply) match
         case Handoff.Start(_) => true
         case _                => false
 
@@ -610,20 +531,23 @@ object Farm:
           try
             val root: Text = t"$scratch/root"
             val classes: Text = t"$pending/classes"
-            val sound: Boolean = link.blobs.get(offer.inputs.digest).lay(false)(Bundles.unpack(_, root))
+            val sound: Boolean = link.blobs.get(offer.inputs.digest).lay(false)(unpack(_, root))
 
-            if !sound then
+            // Each resource is put where it is to be among the classes, and each source read.
+            def laid: Boolean = offer.resources.all: placed =>
+              Disk.data(t"$root/${placed.from}").lay(false)(Disk.replace(t"$classes/${placed.to}", _))
+
+            val read: List[(Text, Optional[Text])] =
+              if !sound then Nil
+              else (offer.scala + offer.java).map { file => (file, Disk.text(t"$root/$file")) }
+
+            if !sound || !laid || read.exists(_(1).absent) then
               Caching.discard(pending)
               unmade(t"its sources could not be laid out")
             else
-              offer.resources.each: placed =>
-                val target: jnf.Path = path(t"$classes/${placed.to}")
-                jnf.Files.createDirectories(target.getParent)
-                jnf.Files.copy(path(t"$root/${placed.from}"), target, jnf.StandardCopyOption.REPLACE_EXISTING)
-
               def texts(files: List[Text]): Map[Text, Text] = Map.build: texts =>
-                files.each: file =>
-                  texts(t"$root/$file") = String(jnf.Files.readAllBytes(path(t"$root/$file")), "UTF-8").tt
+                read.each: (file, text) =>
+                  if files.has(file) then text.let { text => texts(t"$root/$file") = text }
 
               val entries: List[Text] = offer.classpath.map { entry => link.blobs.path(entry.digest).encode }
 
@@ -633,26 +557,26 @@ object Farm:
 
               // How far the compiler has got is said when it changes, and again every few
               // seconds whether it has or not, so that the asker knows the step is alive.
-              val latest: juc.atomic.AtomicReference[Handoff] =
-                juc.atomic.AtomicReference(Handoff.Progress(id, 0, t""))
+              val latest: Atomic.Ref[Handoff] =
+                Atomic.Ref(Handoff.Progress(id, 0, t""))
 
               val told: Compiler.Progress -> Unit =
                 scala.caps.unsafe.unsafeAssumePure: (progress: Compiler.Progress) =>
                   val permille: Int = (progress.complete*1000).toInt.max(0).min(1000)
                   val next: Handoff = Handoff.Progress(id, permille, progress.stage)
 
-                  if latest.getAndSet(next) != next then link.send(next)
+                  if latest.swap(next) != next then link.send(next)
 
-              val done: juc.atomic.AtomicBoolean = juc.atomic.AtomicBoolean(false)
+              val done: Atomic[Boolean] = Atomic(false)
 
               val ticker: Task[Unit] =
                 scala.caps.unsafe.unsafeAssumePure:
                   async:
-                    while !done.get && link.live do
+                    while !done() && link.live do
                       snooze(tick.toDouble/1000.0*Second)
-                      if !done.get then link.send(latest.get.nn)
+                      if !done() then link.send(latest())
 
-              Scheduling.active.incrementAndGet()
+              Scheduling.active.since(_ + 1)
 
               val run: Dotty.Run =
                 try
@@ -662,8 +586,8 @@ object Farm:
                         !offer.scala.nil, target, classes, Memory(offer.stack), Memory(offer.javaStack) )
                       ( told )
                 finally
-                  Scheduling.active.decrementAndGet()
-                  done.set(true)
+                  Scheduling.active.since(_ - 1)
+                  done() = true
 
               val notes: List[Handoff.Note] = run.notices.map(note(_, root))
 
@@ -698,11 +622,11 @@ object Farm:
           reply(entry, Nil, entry.millis)
 
         case _ =>
-          if Scheduling.paused.get then unmade(t"it is paused")
-          else if served.incrementAndGet() > room.max(capacity) || Scheduling.active.get >= capacity then
-            served.decrementAndGet()
+          if Scheduling.paused() then unmade(t"it is paused")
+          else if served.since(_ + 1) > room.max(capacity) || Scheduling.active() >= capacity then
+            served.since(_ - 1)
             unmade(t"it is busy")
-          else try compiled() finally served.decrementAndGet()
+          else try compiled() finally served.since(_ - 1)
 
     catch case error: Exception => unmade(t"it failed: ${error.toString.tt}")
 
@@ -712,93 +636,64 @@ object Farm:
   private def keep(name: Text, session: Peer.Session[Handoff])(using Monitor): Unit =
     Blobs.store.let: store =>
       val link: Line = new Line(name, session, store)
-      links.put(name, link)
+      links(name) = link
 
       // Each end says how busy it is, once a second, for as long as the link lasts.
       val teller: Task[Unit] =
         scala.caps.unsafe.unsafeAssumePure:
           async:
             while link.live do
-              link.send(Handoff.Load(Scheduling.active.get, capacity))
+              link.send(Handoff.Load(Scheduling.active(), capacity))
               snooze(1.0*Second)
 
       try link.pump() finally links.remove(name, link)
 
-  // A link is made to the Fury of each machine this one is linked to, may call, and has heard
-  // of taking work: which is said by its node's advertisement, with the port it takes it on.
+  // A link is made to the Fury of each machine which offers to take work, and which this one
+  // has the means to call: one on the swarm whose daemon advertises the service, with the
+  // port it takes work on, by the token of the machine declared with the same identity.
   private def dial()(using Monitor): Unit =
-    Swarm.of(t"fury").let: swarm =>
-      val heard: List[Text] = swarm.connections.filter(_.standing.heard.present).map(_.machine.name)
-      val known: List[Machine] = Machine.resolve(List(Fury.userConfig, Machine.shared))
+    val known: List[Machine] = Machine.resolve(List(Fury.userConfig, Machine.shared))
 
-      known.filter { machine => heard.has(machine.name) }.each: machine =>
-        val fingerprint: Text = machine.identity.let(_.serialize[Hex]).or(t"")
+    service.offers(known).filter { offer => offer.advert.present && offer.machine.token.present }.each: offer =>
+      val machine: Machine = offer.machine
 
-        val port: Optional[Int] =
-          swarm.nodes().to[List].seek: advert =>
-            advert.node.tool == t"fury" && advert.node.identity == fingerprint &&
-              advert.services.exists(_.name == service.keyword)
-
-          . let(_.services.seek(_.name == service.keyword)).let(_.port)
-
-        port.let: port =>
-          if !links.containsKey(machine.name) && dialling.putIfAbsent(machine.name, true) == null then
-            val task: Task[Unit] =
-              scala.caps.unsafe.unsafeAssumePure:
-                async:
-                  try call(machine.copy(port = port)) finally dialling.remove(machine.name)
+      if !links.contains(machine.name) && dialling.putIfAbsent(machine.name, true).isEmpty then
+        val task: Task[Unit] =
+          scala.caps.unsafe.unsafeAssumePure:
+            async:
+              try call(machine) finally dialling.remove(machine.name)
 
   // Makes a link to the Fury of a machine, and keeps it until it ends.
   def call(machine: Machine)(using Monitor): Unit =
-    Peer.exchange[Handoff, Unit](machine, t"fury", Fury.version, Handoff.codec, Handoff.port):
-      session => keep(machine.name, session)
-
+    service.exchange(machine) { session => keep(machine.name, session) }
     ()
 
-  // What takes the calls of other machines' Furies, each of which is a link from then on.
-  def listener(identity: Peer.Identity, token: Text)(using Monitor): Peer.Listener[Handoff] =
-    Peer.Listener[Handoff]
-      ( t"fury", Fury.version, Handoff.codec, token, identity, Nil, () => Unset )
-      ( session => keep(t"${session.peer.identity.hostname}:${uuid()}", session) )
-
   // The service: a listener for the Fury of another machine, and the making of links to
-  // those this machine may call. It is run by every daemon, since a swarm is of use only if
-  // its machines take each other's work.
-  val service: Tool.Service = new Tool.Service:
-    def keyword: Text = t"work"
-    def portKeyword: Text = fury.ui.WorkPort.setting.name
-    def port: Int = fury.ui.WorkPort.default
-    override def always: Boolean = true
+  // those which listen too. It is Pyrocosm's listener for a tool's own kind (`PeerService`),
+  // which no daemon runs unless it is asked to: by `listen` in a configuration, which starts
+  // it with the daemon, or by `fury listen`, which runs it until it is stopped. Its port is a
+  // setting like any other, with a flag, `--work-port`; `work-port` in a configuration is for
+  // every daemon. The words of `capability` describe this machine to the others.
+  val service: PeerService[Handoff] = new PeerService[Handoff](t"fury", t"listen", fury.ui.WorkPort):
+    def version: Text = Fury.version
+    def codec: Channel.Codec[Handoff] = Handoff.codec
+    private val over: Atomic[Boolean] = Atomic(true)
 
-    // The port is a setting like any other, with a flag, `--work-port`, which the daemon is
-    // started with by the command that starts it; `work-port` in a configuration is for
-    // every daemon.
-    override def declared: List[Setting of Text] = List(fury.ui.WorkPort.setting)
+    // The links are made by a task of the service's own, for as long as it runs.
+    override def started(port: Int)(using Monitor, Probate): Unit =
+      over() = false
 
-    @scala.caps.unsafe.untrackedCaptures
-    @volatile
-    private var listener: Optional[Peer.Listener[Handoff]] = Unset
+      val dialler: Task[Unit] =
+        scala.caps.unsafe.unsafeAssumePure:
+          async:
+            while !over() do
+              try dial() catch case _: Exception => ()
+              snooze(5.0*Second)
 
-    private val stopped: juc.atomic.AtomicBoolean = juc.atomic.AtomicBoolean(false)
+    // A machine which no longer takes work has no link along which it would be offered any.
+    override def stopped(): Unit =
+      over() = true
+      hangup()
 
-    def serve(port: Int, settings: Text => Optional[Text])(using monitor: Monitor, probate: Probate)
-    :   Unit =
-
-      safely(Peer.identity).let: identity =>
-        Peer.token.let: token =>
-          val made: Peer.Listener[Handoff] = Farm.listener(identity, token)
-
-          listener = made
-
-          val dialler: Task[Unit] =
-            scala.caps.unsafe.unsafeAssumePure:
-              async:
-                while !stopped.get do
-                  try dial() catch case _: Exception => ()
-                  snooze(5.0*Second)
-
-          made.serve(port)
-
-    def stop(): Unit =
-      stopped.set(true)
-      listener.let(_.stop())
+    def handle(session: Peer.Session[Handoff])(using Monitor): Unit =
+      keep(t"${session.peer.identity.hostname}:${uuid()}", session)

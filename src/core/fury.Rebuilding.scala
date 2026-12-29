@@ -38,7 +38,6 @@ import sortingAlgorithms.timsort
 
 import java.nio.file as jnf
 import java.util.concurrent as juc
-import java.util.concurrent.atomic as juca
 
 
 // A build which is kept up: carried out, and then carried out again whenever a file it is made
@@ -154,7 +153,7 @@ object Rebuilding:
   // build was abandoned by whoever was watching it.
   final class Account:
     val told: juc.ConcurrentHashMap[Text, Told] = juc.ConcurrentHashMap()
-    val abandoned: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    val abandoned: Atomic[Boolean] = Atomic(false)
 
     def note(step: Text, universe: Text, key: Text, options: List[Text]): Unit =
       told.put(t"$step for $universe", Told(key, options))
@@ -164,7 +163,7 @@ object Rebuilding:
   private case class Standing(label: Text, root: Text, told: Map[Text, Told])
 
   private val standing: juc.ConcurrentHashMap[Text, Standing] = juc.ConcurrentHashMap()
-  private val serial: juca.AtomicLong = juca.AtomicLong(0L)
+  private val serial: Atomic[Long] = Atomic(0L)
 
   // Where two builds of one build file compile a step differently: the step, and what each
   // gives its compiler which the other does not.
@@ -227,16 +226,16 @@ object Rebuilding:
   :   Optional[List[Text]] =
 
     // The files are looked at straight away, for what changed while the build ran.
-    val stirred: juca.AtomicBoolean = juca.AtomicBoolean(true)
-    val found: juca.AtomicReference[List[Text]] = juca.AtomicReference(Nil)
-    val ticks: juca.AtomicInteger = juca.AtomicInteger(0)
+    val stirred: Atomic[Boolean] = Atomic(true)
+    val found: Atomic.Ref[List[Text]] = Atomic.Ref(Nil)
+    val ticks: Atomic[Int] = Atomic(0)
 
     def altered(): Boolean =
-      val due: Boolean = ticks.incrementAndGet()%idle == 0
+      val due: Boolean = ticks.since(_ + 1)%idle == 0
 
-      if !stirred.getAndSet(false) && !due then false else
+      if !stirred.swap(false) && !due then false else
         val now: List[Text] = changed(before, seen(inputs().files))
-        found.set(now)
+        found() = now
         !now.nil
 
     // The files are looked at four times a second, until one has changed or the invocation
@@ -261,7 +260,7 @@ object Rebuilding:
 
         try
           val listen: Runnable = scala.caps.unsafe.unsafeAssumePure: () =>
-            try watch.batches(quiet*Second).each { _ => stirred.set(true) }
+            try watch.batches(quiet*Second).each { _ => stirred() = true }
             catch case _: Exception => ()
 
           val thread: Thread = Thread(listen, "fury-watch")
@@ -272,7 +271,7 @@ object Rebuilding:
         finally watch.unregister()
 
     if listened.absent then attend()
-    if halt.stopped || found.get.nn.nil then Unset else found.get.nn
+    if halt.stopped || found().nil then Unset else found()
 
   // Carries `once` out, and again whenever a file of `inputs` changes, until the user says
   // stop. `once` is told whether it is the first time, and is given a record to keep of what
@@ -282,14 +281,14 @@ object Rebuilding:
     ( using Resident, Stdio, Monitor, Watcher )
   :   outcome =
 
-    val id: Text = t"${serial.incrementAndGet()}"
+    val id: Text = t"${serial.since(_ + 1L)}"
     val said: juc.ConcurrentHashMap[Text, Text] = juc.ConcurrentHashMap()
 
     def round(first: Boolean): (outcome, Boolean) =
       val record: Account = Account()
       val result: outcome = once(first, record)
       compare(id, label, root, record, said)
-      (result, record.abandoned.get || halt.stopped)
+      (result, record.abandoned() || halt.stopped)
 
     def recur(before: Map[Text, Seen], last: outcome, abandoned: Boolean): outcome =
       if abandoned then last else
