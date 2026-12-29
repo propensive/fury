@@ -35,7 +35,6 @@ package fury
 import soundness.*
 
 import java.util.concurrent as juc
-import java.util.concurrent.atomic as juca
 
 // The steps this daemon is compiling, by their keys, whichever build each is for. A step's key
 // is a digest of everything it is made from (`Caching`), so two builds which ask for one key
@@ -68,14 +67,14 @@ object Underway:
   private final class Flight(val key: Text, val by: Text):
     // How many builds want what is being compiled: the leader, and each which follows. When
     // none does, the compiler is stopped.
-    val wanted: juca.AtomicInteger = juca.AtomicInteger(1)
+    val wanted: Atomic[Int] = Atomic(1)
     val stop: Halting.Stop = Halting.Stop()
 
-    def unwanted(): Unit = if wanted.decrementAndGet() <= 0 then stop.stop()
+    def unwanted(): Unit = if wanted.since(_ - 1) <= 0 then stop.stop()
 
     private val over: juc.CountDownLatch = juc.CountDownLatch(1)
-    private val ending: juca.AtomicReference[Optional[Landed]] = juca.AtomicReference(Unset)
-    private val ended: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    private val ending: Atomic.Ref[Optional[Landed]] = Atomic.Ref(Unset)
+    private val ended: Atomic[Boolean] = Atomic(false)
 
     private val heeding: juc.CopyOnWriteArrayList[Compiler.Progress -> Unit] =
       juc.CopyOnWriteArrayList()
@@ -87,14 +86,14 @@ object Underway:
 
     // The flight is over, as `landed` or with nothing to show; it is over only once.
     def end(landed: Optional[Landed]): Boolean =
-      if !ended.compareAndSet(false, true) then false else
-        ending.set(landed)
+      if !ended.replace(false, true) then false else
+        ending() = landed
         true
 
     def release(): Unit = over.countDown()
 
     // An `Unset` is a null, so what is read here is not said to be anything else.
-    def outcome: Optional[Landed] = ending.get match
+    def outcome: Optional[Landed] = ending() match
       case landed: Landed => landed
       case _              => Unset
 
@@ -119,7 +118,7 @@ object Underway:
 
   // The claim of the build which compiles the step.
   final class Lead private[Underway] (flight: Flight):
-    private val left: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    private val left: Atomic[Boolean] = Atomic(false)
 
     def advance(progress: Compiler.Progress): Unit = flight.advance(progress)
 
@@ -130,7 +129,7 @@ object Underway:
     // with it unless another build follows, when it goes on for that build's sake; which of
     // the two is the answer.
     def leave(): Boolean =
-      if left.compareAndSet(false, true) then flight.unwanted()
+      if left.replace(false, true) then flight.unwanted()
       flight.stop.stopped
 
     // The step was compiled, or failed to be. Whatever follows is told once the table no
@@ -155,7 +154,7 @@ object Underway:
 
   // The claim of a build which found the step being compiled, or found that it had failed.
   final class Follow private[Underway] (flight: Flight, val settled: Boolean):
-    private val left: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    private val left: Atomic[Boolean] = Atomic(false)
 
     // What the leader's build is of.
     def by: Text = flight.by
@@ -164,7 +163,7 @@ object Underway:
     // too, and nothing else follows, the step's compiler is stopped, and the answer is that
     // it was.
     def leave(): Boolean =
-      if left.compareAndSet(false, true) then flight.unwanted()
+      if left.replace(false, true) then flight.unwanted()
       flight.stop.stopped
 
     def heed(listener: Compiler.Progress -> Unit): Unit = flight.heed(listener)
@@ -191,7 +190,7 @@ object Underway:
 
     flights.putIfAbsent(key, mine) match
       case prior: Flight =>
-        prior.wanted.incrementAndGet()
+        prior.wanted.since(_ + 1)
         Follow(prior, false)
 
       case _ =>

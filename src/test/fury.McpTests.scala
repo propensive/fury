@@ -237,7 +237,7 @@ object McpTests extends Suite(m"Fury MCP tests"):
           terminal.close(Builds.built, t"")
           val ended: Api.Launch = Answering.launched(launch.id)
 
-          ( launch.joined, launch.running, again.id == launch.id, cancelled, terminal.halt.get,
+          ( launch.joined, launch.running, again.id == launch.id, cancelled, terminal.halt(),
             ended.running, ended.outcome, ended.output )
 
       . assert(_ == (true, true, true, false, false, false, t"built", t""))

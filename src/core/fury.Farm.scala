@@ -161,8 +161,8 @@ object Farm:
   // compiled, what the worker's cache recorded of what it made, which is now in `pending`.
   case class Result(run: Dotty.Run, interface: Text, content: Text, macros: Boolean)
 
-  private val served: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(0)
-  private val turn: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(0)
+  private val served: Atomic[Int] = Atomic(0)
+  private val turn: Atomic[Int] = Atomic(0)
   private val links: juc.ConcurrentHashMap[Text, Line] = juc.ConcurrentHashMap()
   private val dialling: juc.ConcurrentHashMap[Text, Boolean] = juc.ConcurrentHashMap()
 
@@ -245,23 +245,23 @@ object Farm:
           least = cost
           best = link
 
-    best.let(_.active.incrementAndGet())
+    best.let(_.active.since(_ + 1))
     best
 
   // How many more steps the links would take now.
   def spare: Int =
     var sum: Int = 0
-    open.each { link => sum += (share - link.active.get).max(0) }
+    open.each { link => sum += (share - link.active()).max(0) }
     sum
 
   // Where the next step is compiled: on a link, or, where the answer is `Unset`, here. Each
   // link with room has its turn, and so does this machine while `local` says it has room.
   def seat(local: Boolean): Optional[Line] =
-    val free: List[Line] = open.filter(_.active.get < share)
+    val free: List[Line] = open.filter(_.active() < share)
     val seats: Int = free.count { _ => true } + (if local then 1 else 0)
 
     if free.nil then Unset else
-      val chosen: Int = (turn.getAndIncrement & 0x7fffffff)%seats
+      val chosen: Int = (turn.ere(_ + 1) & 0x7fffffff)%seats
       var index: Int = 0
       var found: Optional[Line] = Unset
 
@@ -269,26 +269,26 @@ object Farm:
         if index == chosen then found = link
         index += 1
 
-      found.let(_.active.incrementAndGet())
+      found.let(_.active.since(_ + 1))
       found
 
   // ── a link ──────────────────────────────────────────────────────────────────────────────
 
   final class Line(val name: Text, session: Peer.Session[Handoff], store: Blobs.Store):
-    val active: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(0)
+    val active: Atomic[Int] = Atomic(0)
     private val assembly: Blobs.Assembly = Blobs.Assembly(store)
 
     // What the other machine last said of itself: how many steps it is compiling, and how
     // many it would. Until it has said, it is taken to have room for `share`.
-    private val busy: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(0)
-    private val wide: juc.atomic.AtomicInteger = juc.atomic.AtomicInteger(share)
+    private val busy: Atomic[Int] = Atomic(0)
+    private val wide: Atomic[Int] = Atomic(share)
     def heard(active: Int, room: Int): Unit =
-      busy.set(active)
-      wide.set(room)
+      busy() = active
+      wide() = room
 
     // How many more steps it would take: what it says it has room for, less those it is
     // compiling, or those it has been given, which it may not yet have counted.
-    def vacant: Int = (wide.get - busy.get.max(active.get)).max(0)
+    def vacant: Int = (wide() - busy().max(active())).max(0)
 
     // What it has of what steps are compiled against: each thing it was sent, and each it made.
     private val held: juc.ConcurrentHashMap[Text, java.lang.Boolean] = juc.ConcurrentHashMap()
@@ -297,26 +297,26 @@ object Farm:
 
     // What has been learned of it: the seconds it takes for each second of work, and the
     // bytes it is sent in a second. Each is moved a part of the way to what was last seen.
-    private val pace: juc.atomic.AtomicReference[java.lang.Double] = juc.atomic.AtomicReference(java.lang.Double.valueOf(1.0))
-    private val speed: juc.atomic.AtomicReference[java.lang.Double] = juc.atomic.AtomicReference(java.lang.Double.valueOf(3.0e7))
+    private val pace: Atomic.Ref[Double] = Atomic.Ref(1.0)
+    private val speed: Atomic.Ref[Double] = Atomic.Ref(3.0e7)
 
     def cost(work: Double, lacking: Long): Double =
-      0.3 + work*pace.get.nn.doubleValue + lacking/speed.get.nn.doubleValue
+      0.3 + work*pace() + lacking/speed()
 
     def learn(work: Double, seconds: Double, sent: Long, sending: Double): Unit =
       if work >= 1.0 && seconds > sending then
         val seen: Double = ((seconds - sending)/work).max(0.2).min(10.0)
-        pace.set(java.lang.Double.valueOf(pace.get.nn.doubleValue + 0.2*(seen - pace.get.nn.doubleValue)))
+        pace() = pace() + 0.2*(seen - pace())
 
       if sent > 1000000L && sending > 0.02 then
         val seen: Double = sent/sending
-        speed.set(java.lang.Double.valueOf(speed.get.nn.doubleValue + 0.3*(seen - speed.get.nn.doubleValue)))
+        speed() = speed() + 0.3*(seen - speed())
 
-    def described: Text = s"pace ${pace.get} speed ${speed.get} busy ${busy.get} room ${wide.get}".tt
+    def described: Text = s"pace ${pace()} speed ${speed()} busy ${busy()} room ${wide()}".tt
     private val waiting: juc.ConcurrentHashMap[Text, juc.LinkedBlockingQueue[Handoff]] = juc.ConcurrentHashMap()
 
-    private val ended: juc.atomic.AtomicBoolean = juc.atomic.AtomicBoolean(false)
-    def live: Boolean = !ended.get
+    private val ended: Atomic[Boolean] = Atomic(false)
+    def live: Boolean = !ended()
     def blobs: Blobs.Store = store
 
     def send(message: Handoff): Boolean =
@@ -349,7 +349,7 @@ object Farm:
 
     // A link which is lost tells everyone waiting on it, once.
     def close(): Unit =
-      if !ended.getAndSet(true) then
+      if !ended.swap(true) then
         try session.close() catch case _: Exception => ()
 
         waiting.forEach: (id, queue) =>
@@ -458,16 +458,16 @@ object Farm:
     val id: Text = uuid()
     val queue: juc.LinkedBlockingQueue[Handoff] = link.await(id)
     val began: Long = java.lang.System.nanoTime
-    val sent: juc.atomic.AtomicLong = juc.atomic.AtomicLong(0L)
-    val sending: juc.atomic.AtomicLong = juc.atomic.AtomicLong(0L)
+    val sent: Atomic[Long] = Atomic(0L)
+    val sending: Atomic[Long] = Atomic(0L)
 
     // What the link took is learned from, and it is recorded beside what the builds record.
     def account(how: Text): Unit =
       val seconds: Double = (java.lang.System.nanoTime - began)/1.0e9
-      if how == t"made" then link.learn(job.work, seconds, sent.get, sending.get/1.0e9)
+      if how == t"made" then link.learn(job.work, seconds, sent(), sending()/1.0e9)
 
       Telemetry.event:
-        s"handoff\t${job.step}\t${link.name}\t$how\t${job.work}\t$seconds\t${sent.get}\t${sending.get/1.0e9}\t${link.described}".tt
+        s"handoff\t${job.step}\t${link.name}\t$how\t${job.work}\t$seconds\t${sent()}\t${sending()/1.0e9}\t${link.described}".tt
 
     def abandon(): Optional[Result] =
       link.send(Handoff.Cancel(id))
@@ -497,8 +497,8 @@ object Farm:
         def shipped(digest: Text, data: Data): Boolean =
           val start: Long = java.lang.System.nanoTime
           val done: Boolean = link.ship(digest, data)
-          sending.addAndGet(java.lang.System.nanoTime - start)
-          sent.addAndGet(data.length.toLong)
+          sending.since(_ + (java.lang.System.nanoTime - start))
+          sent.since(_ + data.length.toLong)
           done
 
         def supplied(digests: List[Text]): Boolean =
@@ -566,7 +566,7 @@ object Farm:
 
     finally
       link.forget(id)
-      link.active.decrementAndGet()
+      link.active.since(_ - 1)
 
   // ── serving ─────────────────────────────────────────────────────────────────────────────
 
@@ -633,26 +633,26 @@ object Farm:
 
               // How far the compiler has got is said when it changes, and again every few
               // seconds whether it has or not, so that the asker knows the step is alive.
-              val latest: juc.atomic.AtomicReference[Handoff] =
-                juc.atomic.AtomicReference(Handoff.Progress(id, 0, t""))
+              val latest: Atomic.Ref[Handoff] =
+                Atomic.Ref(Handoff.Progress(id, 0, t""))
 
               val told: Compiler.Progress -> Unit =
                 scala.caps.unsafe.unsafeAssumePure: (progress: Compiler.Progress) =>
                   val permille: Int = (progress.complete*1000).toInt.max(0).min(1000)
                   val next: Handoff = Handoff.Progress(id, permille, progress.stage)
 
-                  if latest.getAndSet(next) != next then link.send(next)
+                  if latest.swap(next) != next then link.send(next)
 
-              val done: juc.atomic.AtomicBoolean = juc.atomic.AtomicBoolean(false)
+              val done: Atomic[Boolean] = Atomic(false)
 
               val ticker: Task[Unit] =
                 scala.caps.unsafe.unsafeAssumePure:
                   async:
-                    while !done.get && link.live do
+                    while !done() && link.live do
                       snooze(tick.toDouble/1000.0*Second)
-                      if !done.get then link.send(latest.get.nn)
+                      if !done() then link.send(latest())
 
-              Scheduling.active.incrementAndGet()
+              Scheduling.active.since(_ + 1)
 
               val run: Dotty.Run =
                 try
@@ -662,8 +662,8 @@ object Farm:
                         !offer.scala.nil, target, classes, Memory(offer.stack), Memory(offer.javaStack) )
                       ( told )
                 finally
-                  Scheduling.active.decrementAndGet()
-                  done.set(true)
+                  Scheduling.active.since(_ - 1)
+                  done() = true
 
               val notes: List[Handoff.Note] = run.notices.map(note(_, root))
 
@@ -698,11 +698,11 @@ object Farm:
           reply(entry, Nil, entry.millis)
 
         case _ =>
-          if Scheduling.paused.get then unmade(t"it is paused")
-          else if served.incrementAndGet() > room.max(capacity) || Scheduling.active.get >= capacity then
-            served.decrementAndGet()
+          if Scheduling.paused() then unmade(t"it is paused")
+          else if served.since(_ + 1) > room.max(capacity) || Scheduling.active() >= capacity then
+            served.since(_ - 1)
             unmade(t"it is busy")
-          else try compiled() finally served.decrementAndGet()
+          else try compiled() finally served.since(_ - 1)
 
     catch case error: Exception => unmade(t"it failed: ${error.toString.tt}")
 
@@ -719,7 +719,7 @@ object Farm:
         scala.caps.unsafe.unsafeAssumePure:
           async:
             while link.live do
-              link.send(Handoff.Load(Scheduling.active.get, capacity))
+              link.send(Handoff.Load(Scheduling.active(), capacity))
               snooze(1.0*Second)
 
       try link.pump() finally links.remove(name, link)
@@ -779,7 +779,7 @@ object Farm:
     @volatile
     private var listener: Optional[Peer.Listener[Handoff]] = Unset
 
-    private val stopped: juc.atomic.AtomicBoolean = juc.atomic.AtomicBoolean(false)
+    private val stopped: Atomic[Boolean] = Atomic(false)
 
     def serve(port: Int, settings: Text => Optional[Text])(using monitor: Monitor, probate: Probate)
     :   Unit =
@@ -793,12 +793,12 @@ object Farm:
           val dialler: Task[Unit] =
             scala.caps.unsafe.unsafeAssumePure:
               async:
-                while !stopped.get do
+                while !stopped() do
                   try dial() catch case _: Exception => ()
                   snooze(5.0*Second)
 
           made.serve(port)
 
     def stop(): Unit =
-      stopped.set(true)
+      stopped() = true
       listener.let(_.stop())

@@ -37,7 +37,6 @@ import soundness.*
 import sortingAlgorithms.timsort
 
 import java.util.concurrent as juc
-import java.util.concurrent.atomic as juca
 
 // Stopping what is under way, when whoever asked for it no longer wants it.
 //
@@ -55,16 +54,16 @@ object Halting:
   // What stops one compilation. Whatever runs the compilation says how it is stopped
   // (`arm`), as soon as it can be; and it is stopped once, whichever of the two comes first.
   final class Stop:
-    private val asked: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    private val asked: Atomic[Boolean] = Atomic(false)
     private val armed: juc.CopyOnWriteArrayList[Runnable] = juc.CopyOnWriteArrayList()
 
-    def stopped: Boolean = asked.get
+    def stopped: Boolean = asked()
 
     def arm(action: Runnable): Unit =
       armed.add(action)
-      if asked.get then act(action)
+      if asked() then act(action)
 
-    def stop(): Unit = if asked.compareAndSet(false, true) then armed.forEach(act(_))
+    def stop(): Unit = if asked.replace(false, true) then armed.forEach(act(_))
 
     // An action may be carried out twice, where it is armed as the stop is asked for: each
     // is one which does nothing the second time.
@@ -76,52 +75,52 @@ object Halting:
   final class Halt
     ( val label: Text = t"", val directory: Text = t"", val background: Boolean = false ):
 
-    private[Halting] val id: Long = serial.incrementAndGet()
-    private val asked: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    private[Halting] val id: Long = serial.since(_ + 1L)
+    private val asked: Atomic[Boolean] = Atomic(false)
     val began: Long = java.lang.System.currentTimeMillis
 
-    def stopped: Boolean = asked.get
-    def stop(): Unit = asked.set(true)
+    def stopped: Boolean = asked()
+    def stop(): Unit = asked() = true
 
     // What the invocation is called, for as long as it is under way: an animal no other
     // has. One which was never opened has no name.
-    private val named: juca.AtomicReference[Text] = juca.AtomicReference(t"")
-    def name: Text = named.get.nn
+    private val named: Atomic.Ref[Text] = Atomic.Ref(t"")
+    def name: Text = named()
 
     // Where the invocation comes among those under way: the least first. It is the order
     // they began in, until one is boosted, which puts it before every other.
-    private[Halting] val rank: juca.AtomicLong = juca.AtomicLong(id)
-    def boosted: Boolean = rank.get < 0L
+    private[Halting] val rank: Atomic[Long] = Atomic(id)
+    def boosted: Boolean = rank() < 0L
 
     // Whether the invocation alone is paused; and whether it is held, as it is while it or
     // the whole daemon is paused, when it starts nothing.
-    val paused: juca.AtomicBoolean = juca.AtomicBoolean(false)
-    def held: Boolean = paused.get || Scheduling.paused.get
+    val paused: Atomic[Boolean] = Atomic(false)
+    def held: Boolean = paused() || Scheduling.paused()
 
     // What the invocation has yet to finish, as a forecast needs it, for whichever build
     // works out how many steps the daemon should be compiling for all of them.
-    val pending: juca.AtomicReference[List[Scheduling.Pending]] = juca.AtomicReference(Nil)
+    val pending: Atomic.Ref[List[Scheduling.Pending]] = Atomic.Ref(Nil)
 
     // How many steps the invocation has ready and has not started: what it would compile
     // now, if it were let.
-    val wanting: juca.AtomicInteger = juca.AtomicInteger(0)
+    val wanting: Atomic[Int] = Atomic(0)
 
     // How many steps are being compiled for the invocation on this machine.
-    val compiling: juca.AtomicInteger = juca.AtomicInteger(0)
+    val compiling: Atomic[Int] = Atomic(0)
 
     // The invocation is beginning, and `fury cancel` may stop it until it is closed.
     def open(): Unit = live.synchronized:
-      if name == t"" then named.set(fresh())
+      if name == t"" then named() = fresh()
       live.put(java.lang.Long.valueOf(id), this)
 
     // The invocation is over, and there is no longer anything of it to stop.
     def close(): Unit =
-      wanting.set(0)
-      compiling.set(0)
-      pending.set(Nil)
+      wanting() = 0
+      compiling() = 0
+      pending() = Nil
       live.remove(java.lang.Long.valueOf(id))
 
-  private val serial: juca.AtomicLong = juca.AtomicLong(0L)
+  private val serial: Atomic[Long] = Atomic(0L)
 
   // By the order in which they began.
   private val live: juc.ConcurrentSkipListMap[java.lang.Long, Halt] = juc.ConcurrentSkipListMap()
@@ -193,12 +192,12 @@ object Halting:
     live.values.nn.forEach { halt => if halt != null && halt.name == name then found = halt }
     found
 
-  private val boosts: juca.AtomicLong = juca.AtomicLong(0L)
+  private val boosts: Atomic[Long] = Atomic(0L)
 
   // The invocation called `name` is put before every other, the last to be boosted first.
   def boost(name: Text): Optional[Halt] =
     named(name).let: halt =>
-      halt.rank.set(boosts.decrementAndGet())
+      halt.rank() = boosts.since(_ - 1L)
       halt
 
   // How many steps the invocations which come before one have ready and have not started.
@@ -209,35 +208,35 @@ object Halting:
   // empty for its sake.
   def elder(halt: Halt): Int =
     var count: Int = 0
-    val rank: Long = halt.rank.get
+    val rank: Long = halt.rank()
 
     live.values.nn.forEach: other =>
-      if other != null && !other.stopped && other.rank.get < rank then count += other.wanting.get
+      if other != null && !other.stopped && other.rank() < rank then count += other.wanting()
 
     count
 
   // The invocation called `name` is paused, and no other; it is unset if there is none.
   def pause(name: Text): Optional[Halt] =
     named(name).let: halt =>
-      halt.paused.set(true)
+      halt.paused() = true
       halt
 
   // The invocation called `name` is resumed, and no other. If every build was paused, the
   // rest stay so, each for itself: one which starts later is not paused.
   def resume(name: Text): Optional[Halt] =
     named(name).let: halt =>
-      if Scheduling.paused.getAndSet(false) then under.each(_.paused.set(true))
-      halt.paused.set(false)
+      if Scheduling.paused.swap(false) then under.each(_.paused() = true)
+      halt.paused() = false
       halt
 
   // Every invocation is resumed, however it was paused; whether any was.
   def resume(): Boolean =
-    var any: Boolean = Scheduling.paused.getAndSet(false)
-    under.each { halt => if halt.paused.getAndSet(false) then any = true }
+    var any: Boolean = Scheduling.paused.swap(false)
+    under.each { halt => if halt.paused.swap(false) then any = true }
     any
 
   // The invocations under way, in the order they come in.
-  def ranked: List[Halt] = under.order(_.rank.get)
+  def ranked: List[Halt] = under.order(_.rank())
 
   // The invocations under way which are admitted, by their names and with what each is, as
   // suggestions for an argument which names one.
@@ -250,7 +249,7 @@ object Halting:
   // What every invocation under way has yet to finish, together.
   def pending: List[Scheduling.Pending] =
     var all: List[Scheduling.Pending] = Nil
-    live.values.nn.forEach { halt => if halt != null && !halt.stopped then all = halt.pending.get.nn + all }
+    live.values.nn.forEach { halt => if halt != null && !halt.stopped then all = halt.pending() + all }
     all
 
   // How many steps are being compiled for the invocations which began after one. A build
@@ -258,10 +257,10 @@ object Halting:
   // it does not wait for them to end before it starts what it now has.
   def younger(halt: Halt): Int =
     var count: Int = 0
-    val rank: Long = halt.rank.get
+    val rank: Long = halt.rank()
 
     live.values.nn.forEach: other =>
-      if other != null && other.rank.get > rank then count += other.compiling.get
+      if other != null && other.rank() > rank then count += other.compiling()
 
     count
 

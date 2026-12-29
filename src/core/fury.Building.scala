@@ -320,7 +320,7 @@ object Building:
       val result: Outcome = outcome
 
       val abandoned: Boolean =
-        asking.halt.get || asking.watches.exists(_.outcome == Builds.abandoned)
+        asking.halt() || asking.watches.exists(_.outcome == Builds.abandoned)
 
       if abandoned || result == Tool.Aborted then asking.close(Builds.abandoned, t"")
       else if result == Exit.Ok then asking.close(Builds.built, t"")

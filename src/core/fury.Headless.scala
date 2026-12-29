@@ -34,7 +34,6 @@ package fury
 
 import java.io as ji
 import java.util.concurrent as juc
-import java.util.concurrent.atomic as juca
 
 import soundness.*
 
@@ -84,7 +83,7 @@ object Headless:
     def running: Boolean = asking.running
 
   private val launches: juc.ConcurrentLinkedDeque[Launch] = juc.ConcurrentLinkedDeque()
-  private val serial: juca.AtomicLong = juca.AtomicLong(0L)
+  private val serial: Atomic[Long] = Atomic(0L)
   private val lock: juc.locks.ReentrantLock = juc.locks.ReentrantLock()
 
   // Every launch which is kept, the newest first.
@@ -103,7 +102,7 @@ object Headless:
     def same(launch: Launch): Boolean =
       launch.running && launch.asking.same(root, targets, universe, Nil, fresh)
 
-    def id(): Text = t"launch-${serial.incrementAndGet()}"
+    def id(): Text = t"launch-${serial.since(_ + 1L)}"
 
     lock.lock()
 
@@ -135,7 +134,7 @@ object Headless:
   def cancel(id: Text): Boolean =
     find(id).lay(false): launch =>
       if !launch.running || launch.joined then false else
-        launch.asking.halt.set(true)
+        launch.asking.halt() = true
         true
 
   // The build says how it ended to the launch's asking (`Building.unattended`), which is how

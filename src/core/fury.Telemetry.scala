@@ -34,7 +34,6 @@ package fury
 
 import java.lang.management as jlm
 import java.util.concurrent as juc
-import java.util.concurrent.atomic as juca
 
 import soundness.*
 
@@ -79,12 +78,12 @@ object Telemetry:
   private val threads: com.sun.management.ThreadMXBean =
     jlm.ManagementFactory.getThreadMXBean.asInstanceOf[com.sun.management.ThreadMXBean]
 
-  private val serial: juca.AtomicLong = juca.AtomicLong(0L)
+  private val serial: Atomic[Long] = Atomic(0L)
 
   // Whether anything is written, or learned: not while Fury's own tests run.
-  private val muted: juca.AtomicBoolean = juca.AtomicBoolean(false)
-  def mute(): Unit = muted.set(true)
-  def recording: Boolean = !muted.get
+  private val muted: Atomic[Boolean] = Atomic(false)
+  def mute(): Unit = muted() = true
+  def recording: Boolean = !muted()
 
   // Something which happened beside any one build, as a line of its own file.
   def event(line: Text): Unit = synchronized:
@@ -118,10 +117,10 @@ object Telemetry:
   private def allocated(): Long =
     try threads.getTotalThreadAllocatedBytes catch case _: Throwable => 0L
 
-  final class Recording(val id: Text, locals: juca.AtomicInteger, writer: java.io.Writer):
+  final class Recording(val id: Text, locals: Atomic[Int], writer: java.io.Writer):
     private val began: Long = java.lang.System.currentTimeMillis
-    private val waited: juca.AtomicInteger = juca.AtomicInteger(0)
-    private val open: juca.AtomicBoolean = juca.AtomicBoolean(true)
+    private val waited: Atomic[Int] = Atomic(0)
+    private val open: Atomic[Boolean] = Atomic(true)
 
     // What is remembered for the model: how many steps were being compiled at each moment
     // something was recorded, each step's size, and when each began and ended here.
@@ -129,16 +128,16 @@ object Telemetry:
     private val sizes: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
     private val begun: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
     private val ended: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
-    private val others: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.0))
+    private val others: Atomic.Ref[Double] = Atomic.Ref(0.0)
 
     // The system's CPU use and this process's, each from 0 to 1 of every core, as they were
     // over the last second: the system's is asked for once a second and in one place, since
     // what is asked is the use since it was last asked.
-    private val whole: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.0))
-    private val own: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.0))
+    private val whole: Atomic.Ref[Double] = Atomic.Ref(0.0)
+    private val own: Atomic.Ref[Double] = Atomic.Ref(0.0)
 
     // How many cores other programs keep busy beyond what is usual, smoothed over a few seconds.
-    def outside: Double = others.get.nn.doubleValue
+    def outside: Double = others()
 
     // How full the heap was when it was last collected, which is how much of it is in use
     // and not merely not yet collected.
@@ -157,14 +156,14 @@ object Telemetry:
       val (count, millis) = collections()
 
       val now: Long = java.lang.System.currentTimeMillis - began
-      moments.add((now, locals.get))
-      val load: String = s"${whole.get}\t${own.get}\t${system.getSystemLoadAverage}"
+      moments.add((now, locals()))
+      val load: String = s"${whole()}\t${own()}\t${system.getSystemLoadAverage}"
       val memory: String = s"${heap.getUsed}\t${heap.getCommitted}\t$count\t$millis\t${allocated()}"
       val process: String = s"${system.getProcessCpuTime}\t${jit()}\t${system.getFreeMemorySize}"
-      s"$now\t${locals.get}\t${waited.get}\t$load\t$memory\t$process\t$outside\t$pressure"
+      s"$now\t${locals()}\t${waited()}\t$load\t$memory\t$process\t$outside\t$pressure"
 
     private def write(line: String): Unit = synchronized:
-      if open.get then
+      if open() then
         try
           writer.write(line)
           writer.write("\n")
@@ -176,12 +175,12 @@ object Telemetry:
       needs.each { need => write(s"edge\t$id\t${task.step}\t$need") }
 
     def start(step: Text): Unit =
-      waited.incrementAndGet()
+      waited.since(_ + 1)
       begun.put(step, java.lang.Long.valueOf(java.lang.System.currentTimeMillis - began))
       write(s"start\t$id\t$step\t${sample()}")
 
     def end(step: Text, where: Text, outcome: Text, millis: Long): Unit =
-      waited.decrementAndGet()
+      waited.since(_ - 1)
 
       if where == t"here" && outcome == t"compiled" then
         ended.put(step, java.lang.Long.valueOf(java.lang.System.currentTimeMillis - began))
@@ -193,15 +192,15 @@ object Telemetry:
 
       // Where the system will not say, nothing is known of other programs, and none is assumed.
       if all >= 0.0 && all <= 1.0 then
-        whole.set(java.lang.Double.valueOf(all))
-        own.set(java.lang.Double.valueOf(mine))
+        whole() = all
+        own() = mine
         val idle: Double = (all - mine).max(0.0)*cores
-        val compiling: Int = locals.get
+        val compiling: Int = locals()
         if recording then Scheduling.Model.here.accustom(compiling, idle)
 
         // What other programs are doing beyond what they usually do beside so many steps.
         val extra: Double = Scheduling.Model.here.beyond(compiling, idle)
-        others.set(java.lang.Double.valueOf(outside + 0.3*(extra - outside)))
+        others() = outside + 0.3*(extra - outside)
 
       write(s"sample\t$id\t${sample()}")
 
@@ -243,15 +242,15 @@ object Telemetry:
       write(s"done\t$id\t${java.lang.System.currentTimeMillis - began}")
 
       synchronized:
-        open.set(false)
+        open() = false
         try writer.close() catch case _: Exception => ()
 
-    def running: Boolean = open.get
+    def running: Boolean = open()
 
   // A session for one build, which samples the machine once a second until it is closed. One
   // which cannot write where it would writes nowhere, and the build is none the worse.
-  def open(label: Text, universe: Text, policy: Text, fresh: Boolean, locals: juca.AtomicInteger): Recording =
-    val id: Text = t"${java.lang.System.currentTimeMillis}-${serial.incrementAndGet()}"
+  def open(label: Text, universe: Text, policy: Text, fresh: Boolean, locals: Atomic[Int]): Recording =
+    val id: Text = t"${java.lang.System.currentTimeMillis}-${serial.since(_ + 1L)}"
 
     val writer: java.io.Writer =
       if !recording then java.io.StringWriter() else try

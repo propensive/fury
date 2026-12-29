@@ -34,7 +34,6 @@ package fury
 
 import java.util as ju
 import java.util.concurrent as juc
-import java.util.concurrent.atomic as juca
 
 import soundness.*
 
@@ -152,12 +151,12 @@ object Scheduling:
       parse(words).or(standard)
     catch case _: Exception => standard
 
-  private val chosen: juca.AtomicReference[Policy] = juca.AtomicReference(kept())
+  private val chosen: Atomic.Ref[Policy] = Atomic.Ref(kept())
 
-  def policy: Policy = chosen.get.nn
+  def policy: Policy = chosen()
 
   def choose(policy: Policy): Unit =
-    chosen.set(policy)
+    chosen() = policy
 
     try
       java.nio.file.Files.createDirectories(file.getParent)
@@ -190,10 +189,10 @@ object Scheduling:
   // Whether the daemon is paused: nothing new is compiled or linked, here or for another
   // machine, until it is resumed. What is being compiled goes on to its end. It is not kept
   // when the daemon stops: one which starts is not paused.
-  val paused: juca.AtomicBoolean = juca.AtomicBoolean(false)
+  val paused: Atomic[Boolean] = Atomic(false)
 
   // How many steps the daemon is compiling, for whichever build.
-  val active: juca.AtomicInteger = juca.AtomicInteger(0)
+  val active: Atomic[Int] = Atomic(0)
 
   // A step as it was compiled: how large it was, and how many seconds it spent with each
   // number of steps being compiled at once, itself among them.
@@ -209,7 +208,7 @@ object Scheduling:
     private val works: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
     private val counts: juc.ConcurrentHashMap[Text, java.lang.Integer] = juc.ConcurrentHashMap()
     private val usual: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
-    private val perByte: juca.AtomicReference[java.lang.Double] = juca.AtomicReference(java.lang.Double.valueOf(0.00012))
+    private val perByte: Atomic.Ref[Double] = Atomic.Ref(0.00012)
 
     private def at(table: juc.ConcurrentHashMap[Text, java.lang.Double], key: Text): Optional[Double] =
       val found: java.lang.Double | Null = table.get(key)
@@ -265,7 +264,7 @@ object Scheduling:
     def beyond(count: Int, cores: Double): Double = (cores - accustomed(count).or(cores)).max(0.0)
     def exposure(count: Int): Double = at(seen, count.toString.tt).or(0.0)
     def known(step: Text): Boolean = works.containsKey(step)
-    def byte: Double = perByte.get.nn.doubleValue
+    def byte: Double = perByte()
 
     // The work of a step: as it was measured, or as its size suggests.
     def work(step: Text, bytes: Long): Double =
@@ -341,7 +340,7 @@ object Scheduling:
           total += said
 
       if bytes > 100000.0 && total > 5.0 then
-        perByte.set(java.lang.Double.valueOf(byte + 0.3*(total/bytes - byte)))
+        perByte() = byte + 0.3*(total/bytes - byte)
 
       // Work is in the seconds a step takes alone, so the rate of a step alone is 1: when
       // what was learned says otherwise, every rate and every step's work are scaled alike,
@@ -350,7 +349,7 @@ object Scheduling:
         if alone > 0.0 && alone != 1.0 then
           rates.replaceAll { (_, rate) => java.lang.Double.valueOf(rate.nn.doubleValue/alone) }
           works.replaceAll { (_, work) => java.lang.Double.valueOf(work.nn.doubleValue/alone) }
-          perByte.set(java.lang.Double.valueOf(byte/alone))
+          perByte() = byte/alone
 
     def written: Text =
       val lines: juc.ConcurrentLinkedQueue[Text] = juc.ConcurrentLinkedQueue()
@@ -370,7 +369,7 @@ object Scheduling:
         try
           line.cut(t"\t") match
             case t"byte" :: value :: _ =>
-              perByte.set(java.lang.Double.valueOf(value.s.toDouble))
+              perByte() = value.s.toDouble
 
             case t"rate" :: count :: value :: time :: _ =>
               rates.put(count, java.lang.Double.valueOf(value.s.toDouble))

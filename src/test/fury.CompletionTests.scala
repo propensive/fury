@@ -348,8 +348,8 @@ object CompletionTests extends Suite(m"Fury completion tests"):
         val third = Halting.open(t"the build of plays/yorick", t"/elsinore")
         Halting.pause(second.name)
         third.close()
-        val paused: List[Text] = named(_.paused.get)
-        val running: List[Text] = named(!_.paused.get)
+        val paused: List[Text] = named(_.paused())
+        val running: List[Text] = named(!_.paused())
         first.close()
         second.close()
 

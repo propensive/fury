@@ -253,7 +253,7 @@ final class Watching(locale: Locale[Tongue.Chrome] = Tongue.english):
 
   // Whether a build is paused: it, or every build of the daemon.
   private def paused(watch: Builds.Watch): Boolean =
-    watch.running && (Scheduling.paused.get || Halting.named(watch.name).lay(false)(_.paused.get))
+    watch.running && (Scheduling.paused() || Halting.named(watch.name).lay(false)(_.paused()))
 
   private def standing(watch: Builds.Watch): Inline = watch.outcome match
     case Builds.built     => Inline.glyph(Tone.Success, pyrocosm.Glyph.Check)

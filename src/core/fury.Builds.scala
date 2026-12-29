@@ -37,7 +37,6 @@ import soundness.*
 import sortingAlgorithms.timsort
 
 import java.util.concurrent as juc
-import java.util.concurrent.atomic as juca
 
 // The builds this daemon has carried out and is carrying out, for whatever watches them: the
 // web front-end shows each as a chart of its steps. A build tells its `Watch` how far each
@@ -69,10 +68,10 @@ object Builds:
 
     private val standings: juc.ConcurrentHashMap[Text, Standing] = juc.ConcurrentHashMap()
     private val fractions: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
-    private val revisions: juca.AtomicLong = juca.AtomicLong(0L)
-    private val outcomes: juca.AtomicReference[Text] = juca.AtomicReference(t"")
-    private val endings: juca.AtomicLong = juca.AtomicLong(0L)
-    private val finished: juca.AtomicInteger = juca.AtomicInteger(0)
+    private val revisions: Atomic[Long] = Atomic(0L)
+    private val outcomes: Atomic.Ref[Text] = Atomic.Ref(t"")
+    private val endings: Atomic[Long] = Atomic(0L)
+    private val finished: Atomic[Int] = Atomic(0)
 
     val count: Int = steps.nodes.size
 
@@ -86,30 +85,30 @@ object Builds:
       if watched.contains(step) then
         standings.put(step, Standing.Compiling)
         fractions.put(step, java.lang.Double.valueOf(complete.max(0.0).min(1.0)))
-        revisions.incrementAndGet()
+        revisions.since(_ + 1L)
 
     // A step has ended, as `standing`.
     def end(step: Text, standing: Standing): Unit =
       if watched.contains(step) then
         standings.put(step, standing)
         if standing == Standing.Done then fractions.put(step, java.lang.Double.valueOf(1.0))
-        finished.incrementAndGet()
-        revisions.incrementAndGet()
+        finished.since(_ + 1)
+        revisions.since(_ + 1L)
 
     // The build is over, as `outcome`. It is over only once.
     def close(outcome: Text): Unit =
-      if outcomes.compareAndSet(t"", outcome) then
-        endings.set(java.lang.System.currentTimeMillis)
-        revisions.incrementAndGet()
+      if outcomes.replace(t"", outcome) then
+        endings() = java.lang.System.currentTimeMillis
+        revisions.since(_ + 1L)
 
-    def revision: Long = revisions.get
-    def outcome: Text = outcomes.get.nn
+    def revision: Long = revisions()
+    def outcome: Text = outcomes()
     def running: Boolean = outcome == t""
-    def ended: Int = finished.get
+    def ended: Int = finished()
 
     // How long the build has taken, or took, in milliseconds.
     def elapsed: Long =
-      val end: Long = endings.get
+      val end: Long = endings()
       (if end == 0L then java.lang.System.currentTimeMillis else end) - started
 
     def standing(step: Text): Standing = standings.getOrDefault(step, Standing.Waiting).nn
@@ -130,7 +129,7 @@ object Builds:
       if total <= 0.0 then (if count == 0 then 1.0 else ended.toDouble/count) else done/total
 
   private val watches: juc.ConcurrentLinkedDeque[Watch] = juc.ConcurrentLinkedDeque()
-  private val serial: juca.AtomicLong = juca.AtomicLong(0L)
+  private val serial: Atomic[Long] = Atomic(0L)
 
   // A build which is starting, of the build file in `root`: its steps, each named by its
   // reference and pointing at those it needs, and the weight of each, which is how much of the
@@ -138,7 +137,7 @@ object Builds:
   def open(label: Text, root: Text, steps: Dag[Text], weights: Map[Text, Double], name: Text = t"")
   :   Watch =
 
-    val number: Long = serial.incrementAndGet()
+    val number: Long = serial.since(_ + 1L)
 
     val watch =
       new Watch(t"$number", label, root, java.lang.System.currentTimeMillis, steps, weights, name)
@@ -164,25 +163,25 @@ object Builds:
       val fresh:     Boolean ):
 
     val started: Long = java.lang.System.currentTimeMillis
-    val halt: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    val halt: Atomic[Boolean] = Atomic(false)
 
     private val opened: juc.ConcurrentLinkedQueue[Watch] = juc.ConcurrentLinkedQueue()
-    private val outcomes: juca.AtomicReference[Text] = juca.AtomicReference(t"")
-    private val reasons: juca.AtomicReference[Text] = juca.AtomicReference(t"")
-    private val endings: juca.AtomicLong = juca.AtomicLong(0L)
+    private val outcomes: Atomic.Ref[Text] = Atomic.Ref(t"")
+    private val reasons: Atomic.Ref[Text] = Atomic.Ref(t"")
+    private val endings: Atomic[Long] = Atomic(0L)
 
     def note(watch: Watch): Unit = opened.add(watch)
 
     // The watches opened so far, the first first.
     def watches: List[Watch] = List.build: all => opened.forEach { watch => all.add(watch.nn) }
 
-    def outcome: Text = outcomes.get.nn
-    def reason: Text = reasons.get.nn
+    def outcome: Text = outcomes()
+    def reason: Text = reasons()
     def running: Boolean = outcome == t""
 
     // How long it has taken, or took, in milliseconds.
     def elapsed: Long =
-      val end: Long = endings.get
+      val end: Long = endings()
       (if end == 0L then java.lang.System.currentTimeMillis else end) - started
 
     // Whether this is an asking for the same as another would be.
@@ -199,9 +198,9 @@ object Builds:
 
     // The asking is over, as `outcome`, for `reason` where it has one. It is over only once.
     def close(outcome: Text, reason: Text): Unit =
-      if outcomes.compareAndSet(t"", outcome) then
-        reasons.set(reason)
-        endings.set(java.lang.System.currentTimeMillis)
+      if outcomes.replace(t"", outcome) then
+        reasons() = reason
+        endings() = java.lang.System.currentTimeMillis
         askings.remove(this)
 
   private val askings: juc.ConcurrentLinkedDeque[Asking] = juc.ConcurrentLinkedDeque()

@@ -538,7 +538,7 @@ object Caching:
   // replaced by a new link, made beside it and moved onto it, so that the link is never
   // absent. (On macOS a path through a link may still not resolve for an instant as the
   // link is replaced, though the link is there throughout.)
-  private val points: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong(0L)
+  private val points: Atomic[Long] = Atomic(0L)
 
   def point(link: Text, target: Text): Unit =
     try
@@ -551,7 +551,7 @@ object Caching:
         jnf.Files.createDirectories(found.getParent.nn)
 
         val beside: jnf.Path =
-          found.resolveSibling(s".${found.getFileName}.${ProcessHandle.current.nn.pid}.${points.incrementAndGet()}").nn
+          found.resolveSibling(s".${found.getFileName}.${ProcessHandle.current.nn.pid}.${points.since(_ + 1L)}").nn
 
         jnf.Files.createSymbolicLink(beside, aim)
 

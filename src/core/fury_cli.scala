@@ -250,7 +250,7 @@ private def dispatch()
       ambient(Fury.misuse(Engine.synopsis, refused))
 
     case ui.Engine() :: ui.Pause() :: name :: _ if name() != t"" =>
-      Halting.suggest(name)(!_.paused.get)
+      Halting.suggest(name)(!_.paused())
       val watch: Attend.Watch = Attend.watch()
 
       ambient:
@@ -258,19 +258,19 @@ private def dispatch()
           // What the build is compiling goes on to its end, and the command waits for it.
           if Construction.settle(halt.name, watch)
           then Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, and nothing is being compiled for it")
-          else Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, though ${halt.compiling.get} of its steps are still being compiled")
+          else Out.println(t"fury: ${halt.name}, ${halt.label}, is paused, though ${halt.compiling()} of its steps are still being compiled")
 
         watch.outcome[Exit | Tool.Aborted.type](Exit.Ok)
 
     case ui.Engine() :: ui.Pause() :: rest =>
-      rest.head.let(Halting.suggest(_)(!_.paused.get))
+      rest.head.let(Halting.suggest(_)(!_.paused()))
 
       // The wait is behind a board, which may be left: the command was then interrupted,
       // and ends as one which was, with the builds paused all the same.
       val watch: Attend.Watch = Attend.watch()
 
       ambient:
-        val already: Boolean = Scheduling.paused.getAndSet(true)
+        val already: Boolean = Scheduling.paused.swap(true)
 
         // What is being compiled goes on to its end, and the command waits for it, so that
         // whatever follows it has the machine to itself.
@@ -278,12 +278,12 @@ private def dispatch()
         val paused: Text = if already then t"were paused already" else t"are paused"
 
         if quiet then Out.println(t"fury: builds $paused, and nothing is being compiled")
-        else Out.println(t"fury: builds $paused, though ${Scheduling.active.get} of their steps are still being compiled")
+        else Out.println(t"fury: builds $paused, though ${Scheduling.active()} of their steps are still being compiled")
 
         watch.outcome[Exit | Tool.Aborted.type](Exit.Ok)
 
     case ui.Engine() :: ui.Resume() :: name :: _ if name() != t"" =>
-      Halting.suggest(name)(_.paused.get)
+      Halting.suggest(name)(_.paused())
 
       ambient:
         Halting.resume(name()).lay(Out.println(t"fury: no build under way is called ${name()}")): halt =>
@@ -292,7 +292,7 @@ private def dispatch()
         Exit.Ok
 
     case ui.Engine() :: ui.Resume() :: rest =>
-      rest.head.let(Halting.suggest(_)(_.paused.get))
+      rest.head.let(Halting.suggest(_)(_.paused()))
 
       ambient:
         Out.println(t"fury: builds ${if Halting.resume() then t"are resumed" else t"were not paused"}")
@@ -309,17 +309,17 @@ private def dispatch()
 
     case ui.Engine() :: Nil =>
       ambient:
-        val active: Int = Scheduling.active.get
+        val active: Int = Scheduling.active()
         val steps: Text = if active == 1 then t"1 step is" else t"$active steps are"
-        val state: Text = if Scheduling.paused.get then t"paused" else t"not paused"
+        val state: Text = if Scheduling.paused() then t"paused" else t"not paused"
         Out.println(t"fury: builds are $state; $steps being compiled")
 
         // The builds under way, in the order they come in: the first has the machine first.
         Halting.ranked.each: halt =>
           val boosted: Text = if halt.boosted then t", boosted" else t""
-          val paused: Text = if halt.paused.get then t", paused" else t""
-          val waiting: Text = if halt.wanting.get > 0 then t", ${halt.wanting.get} waiting" else t""
-          Out.println(t"  ${halt.name}: ${halt.label}; ${halt.compiling.get} compiling$waiting$boosted$paused")
+          val paused: Text = if halt.paused() then t", paused" else t""
+          val waiting: Text = if halt.wanting() > 0 then t", ${halt.wanting()} waiting" else t""
+          Out.println(t"  ${halt.name}: ${halt.label}; ${halt.compiling()} compiling$waiting$boosted$paused")
 
         Exit.Ok
 

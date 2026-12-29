@@ -33,7 +33,6 @@
 package fury
 
 import java.util.concurrent as juc
-import java.util.concurrent.atomic as juca
 
 import soundness.*
 
@@ -41,11 +40,11 @@ import soundness.*
 // read by whichever thread paints the gauges. `ended` is when it ended, and is negative until
 // it has.
 final class Advance(val step: Plan.Step):
-  val state: juca.AtomicReference[Compiler.Progress] =
-    juca.AtomicReference(Compiler.Progress(0.0, t""))
+  val state: Atomic.Ref[Compiler.Progress] =
+    Atomic.Ref(Compiler.Progress(0.0, t""))
 
-  val ended: juca.AtomicLong = juca.AtomicLong(-1L)
-  def over: Boolean = ended.get >= 0L
+  val ended: Atomic[Long] = Atomic(-1L)
+  def over: Boolean = ended() >= 0L
 
 // The band of gauges at the foot of a build's board: a row for each step being compiled, in
 // the order they started. A band which changed height with every step that started or ended
@@ -58,43 +57,43 @@ final class Advance(val step: Plan.Step):
 // Every time is in milliseconds, and is given, so that a band can be put through its paces
 // without waiting.
 final class Band(linger: Long = 500L, owner: Text = t""):
-  private val rows: juca.AtomicReference[List[Advance]] = juca.AtomicReference(Nil)
-  private val shrunk: juca.AtomicLong = juca.AtomicLong(0L)
+  private val rows: Atomic.Ref[List[Advance]] = Atomic.Ref(Nil)
+  private val shrunk: Atomic[Long] = Atomic(0L)
 
   // Of some rows, that whose step ended first.
   private def first(rows: List[Advance]): Optional[Advance] =
     var first: Optional[Advance] = Unset
 
     rows.each: row =>
-      if first.lay(true)(_.ended.get > row.ended.get) then first = row
+      if first.lay(true)(_.ended() > row.ended()) then first = row
 
     first
 
   def begin(step: Plan.Step): Advance = synchronized:
     val advance: Advance = Advance(step)
     Band.active.put(advance, owner)
-    val known: List[Advance] = rows.get.nn
+    val known: List[Advance] = rows()
 
-    rows.set:
+    rows() =
       first(known.filter(_.over)).lay(known + List(advance)): gone =>
         known.map { row => if row.step == gone.step then advance else row }
 
     advance
 
   def end(advance: Advance, now: Long): Unit =
-    advance.ended.set(now.max(0L))
+    advance.ended() = now.max(0L)
     Band.active.remove(advance)
 
   // The rows at a moment, once any which is due to go by then has gone.
   def shown(now: Long): List[Advance] = synchronized:
-    val known: List[Advance] = rows.get.nn
+    val known: List[Advance] = rows()
 
-    if now - shrunk.get >= linger then
-      first(known.filter { row => row.over && now - row.ended.get >= linger }).let: gone =>
-        rows.set(known.filter(_.step != gone.step))
-        shrunk.set(now)
+    if now - shrunk() >= linger then
+      first(known.filter { row => row.over && now - row.ended() >= linger }).let: gone =>
+        rows() = known.filter(_.step != gone.step)
+        shrunk() = now
 
-    rows.get.nn
+    rows()
 
 object Band:
   // Every step which is being compiled, and the name of the build it is compiled for: what

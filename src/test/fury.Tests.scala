@@ -849,10 +849,10 @@ project plays
         val first = Halting.open(t"hamlet", t"/elsinore")
         val second = Halting.open(t"lear", t"/dover")
         val third = Halting.open(t"macbeth", t"/dunsinane")
-        first.wanting.set(3)
-        second.wanting.set(2)
-        second.compiling.set(4)
-        third.compiling.set(1)
+        first.wanting() = 3
+        second.wanting() = 2
+        second.compiling() = 4
+        third.compiling() = 1
         val before = (Halting.elder(first), Halting.elder(second), Halting.elder(third))
         val later = (Halting.younger(first), Halting.younger(second), Halting.younger(third))
         first.close()
@@ -885,10 +885,10 @@ project plays
         Halting.pause(first.name)
         val one = (first.held, second.held, Halting.pause(t"unicorn").absent)
         val any = Halting.resume()
-        Scheduling.paused.set(true)
+        Scheduling.paused() = true
         val all = (first.held, second.held)
         Halting.resume(second.name)
-        val rest = (first.held, second.held, Scheduling.paused.get)
+        val rest = (first.held, second.held, Scheduling.paused())
         val again = Halting.resume()
         val none = (first.held, second.held, Halting.resume())
         first.close()
@@ -901,9 +901,9 @@ project plays
         val first = Halting.open(t"hamlet", t"/elsinore")
         val second = Halting.open(t"lear", t"/dover")
         val third = Halting.open(t"macbeth", t"/dunsinane")
-        first.wanting.set(1)
-        second.wanting.set(1)
-        third.wanting.set(1)
+        first.wanting() = 1
+        second.wanting() = 1
+        third.wanting() = 1
         val before = (Halting.elder(first), Halting.elder(third))
         Halting.boost(third.name)
         val boosted = (Halting.elder(first), Halting.elder(third), third.boosted)
@@ -929,8 +929,8 @@ project plays
       test(m"what every build under way has left is forecast together"):
         val first = Halting.open(t"hamlet", t"/elsinore")
         val second = Halting.open(t"lear", t"/dover")
-        first.pending.set(List(Scheduling.Pending(t"a:hamlet", 10.0, 10.0, Nil, false)))
-        second.pending.set(List(Scheduling.Pending(t"b:lear", 10.0, 10.0, Nil, false)))
+        first.pending() = List(Scheduling.Pending(t"a:hamlet", 10.0, 10.0, Nil, false))
+        second.pending() = List(Scheduling.Pending(t"b:lear", 10.0, 10.0, Nil, false))
         val both = Halting.pending.count { pending => pending.step == t"a:hamlet" || pending.step == t"b:lear" }
         second.close()
         val one = Halting.pending.count { pending => pending.step == t"a:hamlet" || pending.step == t"b:lear" }
@@ -945,12 +945,12 @@ project plays
         val other = java.nio.file.Files.createDirectory(directory.resolve("lear")).nn
         val link = directory.resolve("classes").nn
         Caching.point(link.toString.tt, one.toString.tt)
-        val missing = java.util.concurrent.atomic.AtomicInteger(0)
-        val going = java.util.concurrent.atomic.AtomicBoolean(true)
+        val missing = Atomic(0)
+        val going = Atomic(true)
 
         val watcher: Runnable = () =>
-          while going.get do
-            if !java.nio.file.Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS) then missing.incrementAndGet()
+          while going() do
+            if !java.nio.file.Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS) then missing.since(_ + 1)
 
         val thread = Thread(watcher, "fury-test-watcher")
         thread.start()
@@ -960,7 +960,7 @@ project plays
             Caching.point(link.toString.tt, (if index%2 == 0 then other else one).toString.tt)
 
         finally
-          going.set(false)
+          going() = false
           thread.join()
 
         // A link which says the same already is not touched.
@@ -968,7 +968,7 @@ project plays
         Caching.point(link.toString.tt, one.toString.tt)
         val untouched = java.nio.file.Files.getLastModifiedTime(link, java.nio.file.LinkOption.NOFOLLOW_LINKS) == before
         val left = if untouched then java.nio.file.Files.list(directory).nn.count else -1L
-        (missing.get, java.nio.file.Files.readSymbolicLink(link) == one, left)
+        (missing(), java.nio.file.Files.readSymbolicLink(link) == one, left)
 
       . assert(_ == (0, true, 3L))
 
@@ -1940,7 +1940,7 @@ project plays
           // neither is left to whatever runs next in the same JVM.
           try
             val machine = Machine(t"loopback", List(t"127.0.0.1"), port, identity.fingerprint, token, Nil)
-            val linked = java.util.concurrent.atomic.AtomicBoolean(false)
+            val linked = Atomic(false)
 
             // The listener may not yet be taking calls, on a machine which is slow to start
             // it, and a call which is refused is not made again by itself: it is made until
@@ -1948,7 +1948,7 @@ project plays
             def dial(tries: Int): Unit =
               Farm.call(machine)
 
-              if tries > 0 && !linked.get then
+              if tries > 0 && !linked() then
                 snooze(0.2*Second)
                 dial(tries - 1)
 
@@ -1959,7 +1959,7 @@ project plays
                 ( if tries == 0 then Unset else
                     snooze(0.1*Second)
                     seated(tries - 1) ): line =>
-                linked.set(true)
+                linked() = true
                 line
 
             val unique: Text = java.util.UUID.randomUUID.toString.tt.keep(8)
@@ -2146,18 +2146,18 @@ project plays
 
       test(m"a follower waits for its leader, on a thread of its own"):
         val key = t"underway-awaited"
-        val got = java.util.concurrent.atomic.AtomicLong(0L)
+        val got = Atomic(0L)
 
         (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
           case (lead: Underway.Lead, follow: Underway.Follow) =>
-            val wait: Runnable = () => got.set(follow.await().let(_.run.millis).or(-1L))
+            val wait: Runnable = () => got() = follow.await().let(_.run.millis).or(-1L)
             val thread = Thread(wait, "fury-test-follower")
             thread.start()
             Thread.sleep(50)
-            val before: Long = got.get
+            val before: Long = got()
             lead.land(ran(Compiler.Result.Success, 33L), Unset, t"/")
             thread.join(5000)
-            (before, got.get)
+            (before, got())
 
           case _ =>
             (-1L, -1L)
@@ -2243,14 +2243,14 @@ project plays
 
       test(m"a follower is told how far its leader's compiler has got"):
         val key = t"underway-progress"
-        val heard = java.util.concurrent.atomic.AtomicReference[Text](t"")
+        val heard = Atomic.Ref[Text](t"")
 
         (Underway.claim(key, t"hamlet"), Underway.claim(key, t"ophelia")) match
           case (lead: Underway.Lead, follow: Underway.Follow) =>
-            follow.heed { (progress: Compiler.Progress) => heard.set(progress.stage) }
+            follow.heed { (progress: Compiler.Progress) => heard() = progress.stage }
             lead.advance(Compiler.Progress(0.5, t"typer"))
             lead.abandon()
-            heard.get.nn
+            heard()
 
           case _ =>
             t"unclaimed"
@@ -2265,16 +2265,16 @@ project plays
 
       test(m"a compilation is stopped once, by whatever says how after it is asked or before"):
         val stop = Halting.Stop()
-        val count = java.util.concurrent.atomic.AtomicInteger(0)
-        val early: Runnable = () => count.incrementAndGet()
-        val late: Runnable = () => count.addAndGet(10)
+        val count = Atomic(0)
+        val early: Runnable = () => count.since(_ + 1)
+        val late: Runnable = () => count.since(_ + 10)
         stop.arm(early)
-        val before: (Boolean, Int) = (stop.stopped, count.get)
+        val before: (Boolean, Int) = (stop.stopped, count())
         stop.stop()
         stop.stop()
-        val between: (Boolean, Int) = (stop.stopped, count.get)
+        val between: (Boolean, Int) = (stop.stopped, count())
         stop.arm(late)
-        (before, between, count.get)
+        (before, between, count())
 
       . assert(_ == ((false, 0), (true, 1), 11))
 
@@ -2668,14 +2668,14 @@ project plays
 
     suite(m"What the suite leaves behind"):
       test(m"a thread of Fury's which is still running is named"):
-        val going = java.util.concurrent.atomic.AtomicBoolean(true)
-        val idle: Runnable = () => while going.get do Thread.sleep(10)
+        val going = Atomic(true)
+        val idle: Runnable = () => while going() do Thread.sleep(10)
         val thread = Thread(idle, "fury-test-lingerer")
         thread.start()
 
         try Leftovers.threads(0L)
         finally
-          going.set(false)
+          going() = false
           thread.join()
 
       . assert(_ == List(t"fury-test-lingerer"))
