@@ -35,6 +35,7 @@ package fury
 import soundness.*
 
 import filesystemBackends.javaBaseFilesystem
+import probates.cancelProbate
 import systems.javaBaseSystem
 import pyrocosm.{Digests, Filing}
 
@@ -278,26 +279,71 @@ object Caching:
       file(kept, step, universe, atoms, replace)
       kept
 
-  // The threads which write the files, and how many files they have still to write. They are
-  // of the least priority, since nothing waits for what they do.
-  private val writers: java.util.concurrent.ExecutorService =
-    java.util.concurrent.Executors.newFixedThreadPool
-      ( 2,
-        work =>
-          val thread: Thread = Thread(null, work, "fury-lira", 1L << 28)
-          thread.setDaemon(true)
-          thread.setPriority(Thread.MIN_PRIORITY)
-          thread )
-    . nn
+  // The files which are still to be written, and what writes them: two threads at most, each
+  // of which lasts only for as long as there is a file to write, so that nothing is left
+  // running by a daemon, or by a test, which has written all it had to. A file is assembled
+  // by recursion as deep as what it holds is nested, so a writer's thread has a deep stack.
+  private val owed: Atomic[Int] = Atomic(0)
+  private val mutex: Mutex = Mutex()
+  private val limit: Int = 2
+  private val deep: Memory = 256.mib
+  private val queued: Atomic.Ref[List[() -> Unit]] = Atomic.Ref(Nil)
+  private val writers: Atomic[Int] = Atomic(0)
 
-  private val owed: java.util.concurrent.atomic.AtomicInteger =
-    java.util.concurrent.atomic.AtomicInteger(0)
+  // The next file to write, for a writer which has written its last: where there is none,
+  // the writer is counted out in the same step, and ends.
+  private def next(): Optional[() -> Unit] = mutex:
+    queued() match
+      case work :: more =>
+        queued() = more
+        work
+
+      case _ =>
+        writers.since(_ - 1)
+        Unset
+
+  private def drain(): Unit =
+    // Soundness has no way to say how urgent a thread's work is: the writers are of the
+    // least priority, since nothing waits for what they do.
+    Thread.currentThread.nn.setPriority(Thread.MIN_PRIORITY)
+
+    def recur(): Unit = next().let: work =>
+      work()
+      recur()
+
+    recur()
+
+  // A writer is under no supervisor: it outlives the build which gave it its first file.
+  private def enqueue(work: () -> Unit): Unit =
+    val begin: Boolean = mutex:
+      queued() = queued() + List(work)
+
+      if writers() >= limit then false else
+        writers.since(_ + 1)
+        true
+
+    if begin then
+      given Threading = threads.stackThreads(deep)
+      given Monitor = scala.caps.unsafe.unsafeAssumePure(unsupervised.orphanMonitor)
+
+      try
+        val writer: Task[Unit] = scala.caps.unsafe.unsafeAssumePure(async(drain()))
+      catch case _: Exception =>
+        // No thread could be had: what is queued is not written, and the next build which
+        // finds each entry unfiled writes its file.
+        val dropped: Int = mutex:
+          val count: Int = queued().count { _ => true }
+          queued() = Nil
+          writers.since(_ - 1)
+          count
+
+        owed.since(_ - dropped)
 
   // Waits until every file which is to be written has been, for as long as `millis`.
   def settled(millis: Long = 600000L): Boolean =
     val limit: Long = java.lang.System.currentTimeMillis + millis
-    while owed.get > 0 && java.lang.System.currentTimeMillis < limit do Thread.sleep(10)
-    owed.get == 0
+    while owed() > 0 && java.lang.System.currentTimeMillis < limit do Thread.sleep(10)
+    owed() == 0
 
   // An entry's file is written, from what is unpacked, and moved to its key with its record:
   // which says, beside what the entry's own record says, how long the file took to make, how
@@ -310,9 +356,9 @@ object Caching:
     val scratch: Text = t"$filing/${java.util.UUID.randomUUID.toString.tt}"
     val compiler: Text = Dotty.version
     val told: List[Text] = lines(entry, step, universe)
-    owed.incrementAndGet()
+    owed.since(_ + 1)
 
-    val work: Runnable = () =>
+    val work: () -> Unit = () =>
       try
         val began: Long = java.lang.System.nanoTime
         val part: Liras.Part = Liras.Part(universe, entry.classes, atoms)
@@ -335,9 +381,9 @@ object Caching:
             ()
 
       catch case _: (Exception | StackOverflowError) => discard(scratch)
-      finally owed.decrementAndGet()
+      finally owed.since(_ - 1)
 
-    try writers.execute(work) catch case _: Exception => owed.decrementAndGet()
+    enqueue(work)
 
   // A directory which is whole is moved to its key, in one step, and where it is then is the
   // answer; or there is none, and it is where it was.

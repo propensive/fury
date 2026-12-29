@@ -117,6 +117,8 @@ object McpTests extends Suite(m"Fury MCP tests"):
     . let(Loopback.text(_)).or(t"")
 
   def run(): Unit =
+    Leftovers.begin()
+
     suite(m"What the daemon answers"):
       test(m"the builds of a build file are listed, those in flight first"):
         val over: Builds.Watch = elsinore(t"/denmark/listed")
@@ -334,3 +336,9 @@ object McpTests extends Suite(m"Fury MCP tests"):
         . let(Loopback.text(_)).let(_.contains(t"Agents, and the MCP server"))
 
       . assert(_ == true)
+
+    suite(m"What the suite leaves behind"):
+      test(m"no thread the suite started is still running when it ends"):
+        Leftovers.threads()
+
+      . assert(_ == Nil)

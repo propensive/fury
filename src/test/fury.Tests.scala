@@ -458,6 +458,8 @@ project plays
     t"").join(t"\n")
 
   def run(): Unit =
+    Leftovers.begin()
+
     suite(m"Shipped schemas"):
       List(t"build", t"tool", t"guarantees", t"local", t"lock", t"registry").each: name =>
         test(m"$name.schema.tel reconstructs and passes the validity battery"):
@@ -950,14 +952,16 @@ project plays
           while going.get do
             if !java.nio.file.Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS) then missing.incrementAndGet()
 
-        val thread = Thread(watcher)
+        val thread = Thread(watcher, "fury-test-watcher")
         thread.start()
 
-        List.range(0, 2000).each: index =>
-          Caching.point(link.toString.tt, (if index%2 == 0 then other else one).toString.tt)
+        try
+          List.range(0, 2000).each: index =>
+            Caching.point(link.toString.tt, (if index%2 == 0 then other else one).toString.tt)
 
-        going.set(false)
-        thread.join()
+        finally
+          going.set(false)
+          thread.join()
 
         // A link which says the same already is not touched.
         val before = java.nio.file.Files.getLastModifiedTime(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)
@@ -1920,79 +1924,91 @@ project plays
           java.nio.file.Files.createDirectories(path.getParent)
           java.nio.file.Files.write(path, text.s.getBytes("UTF-8"))
 
+        // A port which is free now, which the system chose: one which is written here is one
+        // which a listener an earlier run left behind may still hold.
+        val port: Int =
+          val socket: java.net.ServerSocket = java.net.ServerSocket(0)
+          try socket.getLocalPort finally socket.close()
+
         supervise:
-          val port: Int = 18093
           val identity: Peer.Identity = Peer.identity
           val token: Text = Peer.token.or(t"")
           val listener = Farm.listener(identity, token)
           val serving = async(listener.serve(port))
-          val machine = Machine(t"loopback", List(t"127.0.0.1"), port, identity.fingerprint, token, Nil)
-          val linked = java.util.concurrent.atomic.AtomicBoolean(false)
 
-          // The listener may not yet be taking calls, on a machine which is slow to start
-          // it, and a call which is refused is not made again by itself: it is made until
-          // one becomes a link.
-          def dial(tries: Int): Unit =
-            Farm.call(machine)
+          // The listener is stopped and each link ended however the test ends, so that
+          // neither is left to whatever runs next in the same JVM.
+          try
+            val machine = Machine(t"loopback", List(t"127.0.0.1"), port, identity.fingerprint, token, Nil)
+            val linked = java.util.concurrent.atomic.AtomicBoolean(false)
 
-            if tries > 0 && !linked.get then
-              snooze(0.2*Second)
-              dial(tries - 1)
+            // The listener may not yet be taking calls, on a machine which is slow to start
+            // it, and a call which is refused is not made again by itself: it is made until
+            // one becomes a link.
+            def dial(tries: Int): Unit =
+              Farm.call(machine)
 
-          val calling = async(dial(150))
+              if tries > 0 && !linked.get then
+                snooze(0.2*Second)
+                dial(tries - 1)
 
-          def seated(tries: Int): Optional[Farm.Line] =
-            Farm.seat(false).lay
-              ( if tries == 0 then Unset else
-                  snooze(0.1*Second)
-                  seated(tries - 1) ): line =>
-              linked.set(true)
-              line
+            val calling = async(dial(150))
 
-          val unique: Text = java.util.UUID.randomUUID.toString.tt.keep(8)
-          val root: Text = Caching.pending().or(t"/tmp/fury-handoff-$unique")
-          write(t"$root/src/hamlet.scala", t"package elsinore$unique\n\nobject Hamlet:\n  def line: String = \"To be\"\n")
-          write(t"$root/src/yorick.scala", t"package elsinore$unique\n\nobject Yorick:\n  def line: Int = \"alas\"\n")
-          write(t"$root/res/skull.txt", t"poor Yorick")
+            def seated(tries: Int): Optional[Farm.Line] =
+              Farm.seat(false).lay
+                ( if tries == 0 then Unset else
+                    snooze(0.1*Second)
+                    seated(tries - 1) ): line =>
+                linked.set(true)
+                line
 
-          def job(file: Text, pending: Text): Farm.Job =
-            Farm.Job
-              ( Caching.key(List(t"handoff $unique $file")), t"elsinore/core", t"jvm", root, Nil, Nil,
-                Dotty.jars(Dotty.library), List(t"$root/src/$file"), Nil,
-                List((t"$root/res/skull.txt", t"skull.txt")), Dotty.stack, Dotty.stack, pending )
+            val unique: Text = java.util.UUID.randomUUID.toString.tt.keep(8)
+            val root: Text = Caching.pending().or(t"/tmp/fury-handoff-$unique")
+            write(t"$root/src/hamlet.scala", t"package elsinore$unique\n\nobject Hamlet:\n  def line: String = \"To be\"\n")
+            write(t"$root/src/yorick.scala", t"package elsinore$unique\n\nobject Yorick:\n  def line: Int = \"alas\"\n")
+            write(t"$root/res/skull.txt", t"poor Yorick")
 
-          def once(file: Text): (Optional[Farm.Result], Boolean, Text) =
-            seated(300).lay((Unset, false, t"")): line =>
-              Caching.pending().lay((Unset, false, t"")): pending =>
-                val result = Farm.compile(line, job(file, pending))(_ => ())
-                val made = java.nio.file.Files.exists(java.nio.file.Paths.get(t"$pending/classes/elsinore$unique/Hamlet.class".s))
-                val resource = java.nio.file.Files.exists(java.nio.file.Paths.get(t"$pending/classes/skull.txt".s))
+            def job(file: Text, pending: Text): Farm.Job =
+              Farm.Job
+                ( Caching.key(List(t"handoff $unique $file")), t"elsinore/core", t"jvm", root, Nil, Nil,
+                  Dotty.jars(Dotty.library), List(t"$root/src/$file"), Nil,
+                  List((t"$root/res/skull.txt", t"skull.txt")), Dotty.stack, Dotty.stack, pending )
+
+            def once(file: Text): (Optional[Farm.Result], Boolean, Text) =
+              seated(300).lay((Unset, false, t"")): line =>
+                Caching.pending().lay((Unset, false, t"")): pending =>
+                  val result = Farm.compile(line, job(file, pending))(_ => ())
+                  val made = java.nio.file.Files.exists(java.nio.file.Paths.get(t"$pending/classes/elsinore$unique/Hamlet.class".s))
+                  val resource = java.nio.file.Files.exists(java.nio.file.Paths.get(t"$pending/classes/skull.txt".s))
+                  Caching.discard(pending)
+                  (result, made && resource, t"")
+
+            val (good, made, _) = once(t"hamlet.scala")
+            val kept: Optional[Caching.Entry] = Caching.lookup(job(t"hamlet.scala", t"").key)
+            val (again, remade, _) = once(t"hamlet.scala")
+            val (bad, _, _) = once(t"yorick.scala")
+
+            // A link which is lost gives the step back, to be compiled where it was asked for.
+            val lost: Boolean = seated(300).lay(false): line =>
+              line.close()
+
+              Caching.pending().lay(false): pending =>
+                val result = Farm.compile(line, job(t"hamlet.scala", pending))(_ => ())
                 Caching.discard(pending)
-                (result, made && resource, t"")
+                result.absent
+            kept.let { entry => Caching.discard(entry.directory) }
+            Caching.discard(root)
 
-          val (good, made, _) = once(t"hamlet.scala")
-          val kept: Optional[Caching.Entry] = Caching.lookup(job(t"hamlet.scala", t"").key)
-          val (again, remade, _) = once(t"hamlet.scala")
-          val (bad, _, _) = once(t"yorick.scala")
+            ( good.lay(false)(_.run.result == Compiler.Result.Success), made,
+              good.lay(false) { result => kept.lay(false)(_.content == result.content) },
+              again.lay(false)(_.run.result == Compiler.Result.Success) && remade,
+              bad.lay(false)(_.run.result == Compiler.Result.Failure), lost,
+              bad.lay(List[Text]())(_.run.notices.map(_.file.ends(t"/src/yorick.scala")).map(_.toString.tt)) )
 
-          // A link which is lost gives the step back, to be compiled where it was asked for.
-          val lost: Boolean = seated(300).lay(false): line =>
-            line.close()
-
-            Caching.pending().lay(false): pending =>
-              val result = Farm.compile(line, job(t"hamlet.scala", pending))(_ => ())
-              Caching.discard(pending)
-              result.absent
-          kept.let { entry => Caching.discard(entry.directory) }
-          Caching.discard(root)
-          listener.stop()
-          Farm.hangup()
-
-          ( good.lay(false)(_.run.result == Compiler.Result.Success), made,
-            good.lay(false) { result => kept.lay(false)(_.content == result.content) },
-            again.lay(false)(_.run.result == Compiler.Result.Success) && remade,
-            bad.lay(false)(_.run.result == Compiler.Result.Failure), lost,
-            bad.lay(List[Text]())(_.run.notices.map(_.file.ends(t"/src/yorick.scala")).map(_.toString.tt)) )
+          finally
+            listener.stop()
+            Farm.hangup()
+            safely(serving.await())
 
       . assert(_ == (true, true, true, true, true, true, List(t"true")))
 
@@ -2649,3 +2665,49 @@ project plays
       . assert:
           _ == ( pyrocosm.Ports.furyWork, pyrocosm.Ports.furyWork, t"workPort", List(t"workPort"),
                  List(t"workPort") )
+
+    suite(m"What the suite leaves behind"):
+      test(m"a thread of Fury's which is still running is named"):
+        val going = java.util.concurrent.atomic.AtomicBoolean(true)
+        val idle: Runnable = () => while going.get do Thread.sleep(10)
+        val thread = Thread(idle, "fury-test-lingerer")
+        thread.start()
+
+        try Leftovers.threads(0L)
+        finally
+          going.set(false)
+          thread.join()
+
+      . assert(_ == List(t"fury-test-lingerer"))
+
+      test(m"no thread the suite started is still running when it ends"):
+        Leftovers.threads()
+
+      . assert(_ == Nil)
+
+// What a suite started and did not end: a thread of Fury's which was not running when the
+// suite began and is running after it, which a long-lived JVM (that of whatever runs the
+// suites of many projects, one after another) would keep for as long as it lived. A thread
+// is Fury's by its name, which for a task is where in Fury's sources it was started, or what
+// was called from there: nothing else can be said to be the suite's in a JVM which is doing
+// other work at the same time. Soundness does not list a JVM's threads, so the JVM is asked.
+object Leftovers:
+  private def fury(): List[(Long, Text)] = List.build: found =>
+    Thread.getAllStackTraces.nn.keySet.nn.forEach: thread =>
+      val name: Text = thread.nn.getName.nn.tt
+      if thread.nn.isAlive && name.lower.contains(t"fury") then found.add((thread.nn.threadId, name))
+
+  private lazy val before: List[Long] = fury().map(_(0))
+
+  // Called as each suite begins: the first call is what is remembered.
+  def begin(): Unit = if before.nil then ()
+
+  // The names of the threads which are left, once every file the cache owes has been
+  // written, and each thread which is ending has had `millis` to end in.
+  def threads(millis: Long = 20000L): List[Text] =
+    Caching.settled(60000L)
+    val limit: Long = java.lang.System.currentTimeMillis + millis
+    def left(): List[Text] = fury().filter { (id, _) => !before.has(id) }.map(_(1))
+
+    while !left().nil && java.lang.System.currentTimeMillis < limit do Thread.sleep(50)
+    left()
