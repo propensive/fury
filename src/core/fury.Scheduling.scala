@@ -142,7 +142,7 @@ object Scheduling:
     said.nil || parse(said).present
 
   // Where the policy this machine's builds use is kept, between daemons.
-  private def file: java.nio.file.Path = Telemetry.kept(t"schedule")
+  private def file: java.nio.file.Path = java.nio.file.Path.of(Telemetry.kept(t"schedule").s).nn
 
   private def kept(): Policy =
     try
@@ -391,7 +391,7 @@ object Scheduling:
 
   object Model:
     private def file: java.nio.file.Path =
-      Telemetry.kept(t"model", t"${Telemetry.machine}.tsv")
+      java.nio.file.Path.of(Telemetry.kept(t"model", t"${Telemetry.machine}.tsv").s).nn
 
     // The model of this machine, as it was last kept.
     lazy val here: Model =

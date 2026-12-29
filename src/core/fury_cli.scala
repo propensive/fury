@@ -332,7 +332,7 @@ private def dispatch()
 
       ambient:
         if !refused.nil || surplus then Fury.misuse(t"fury telemetry", refused) else
-          val file: Text = Telemetry.file.toString.tt
+          val file: Text = Telemetry.file
           Out.println(t"fury: builds on this machine record themselves in $file")
           done
 

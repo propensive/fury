@@ -2653,7 +2653,7 @@ project plays
         val state: Text = Xdg.stateHome[Path on Linux].encode
 
         List(Telemetry.kept(t"schedule"), Telemetry.kept(t"model", t"yorick.tsv")).map: file =>
-          file.toString.tt.sub(state, t"<state>")
+          file.sub(state, t"<state>")
 
       . assert(_ == List(t"<state>/fury/schedule", t"<state>/fury/model/yorick.tsv"))
 
