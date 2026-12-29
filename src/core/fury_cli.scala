@@ -87,6 +87,12 @@ object ui:
       ( t"workPort", pyrocosm.Ports.furyWork,
         t"the port on which the daemon takes the work of other machines" )
 
+  // The port the daemon serves its MCP server on (`McpServer.service`, which declares it):
+  // `--mcp-port`, or `mcp-port` in a configuration, and any free port where neither says,
+  // since the machine's hub finds the server by its advert and not by a port it knows.
+  val McpPort: Tool.PortSetting =
+    Tool.port(t"mcpPort", 0, t"the port on which the daemon serves the MCP server")
+
   // The subcommands which are Fury's own, as its usage lists them: each is matched in
   // `dispatch`, which is what offers it as a command line is completed, and none may be the
   // name of a command of a build file (`Commanding.reserved`).

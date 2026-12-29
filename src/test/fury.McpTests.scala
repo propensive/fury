@@ -300,7 +300,9 @@ object McpTests extends Suite(m"Fury MCP tests"):
         val listing: Text =
           post(session, rpc(2, t"tools/list", t"{}")).let(Loopback.text(_)).or(t"")
 
-        List(t"builds", t"build", t"check", t"modules", t"launch", t"launched", t"cancel")
+        List
+          ( t"builds", t"build", t"check", t"modules", t"launch", t"launched", t"cancel",
+            t"daemon", t"jobs", t"job" )
         . filter { tool => !listing.contains(t""""name": "$tool"""") }
 
       . assert(_ == Nil)

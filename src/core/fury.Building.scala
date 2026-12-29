@@ -293,7 +293,8 @@ object Building:
   def unattended
     ( directory: Text,
       width:     Int,
-      asking:    Builds.Asking )
+      asking:    Builds.Asking,
+      id:        Optional[Text] = Unset )
     ( using Stdio, Environment, Monitor )
   :   Outcome =
 
@@ -309,7 +310,7 @@ object Building:
             fresh, halt, asking ):
           (build, plan, root, chosen, universe, ledger) =>
             Construction.unattended
-              ( build, plan, root, width, chosen, universe, fresh, ledger, asking, halt )
+              ( build, plan, root, width, chosen, universe, fresh, ledger, asking, halt, id )
 
     finally halt.close()
 

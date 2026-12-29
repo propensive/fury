@@ -351,18 +351,59 @@ object Construction:
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
-    // A board is a rich report's: a terse one has each step as a line when it ends.
-    val board: Optional[Board] =
-      if quiet then Unset else Boards.board(t"fury: build ${plan.label}", manner)
+    registered(plan.label, halt, asking, invoker, Unset): job =>
+      // A board is a rich report's: a terse one has each step as a line when it ends. It is
+      // the job's own board, so the build is one row of it and not two.
+      val board: Optional[Board] =
+        if quiet then Unset else Boards.board(t"fury: build ${plan.label}", manner, job)
 
-    watch.let(_.attend(board))
+      watch.let(_.attend(board))
 
-    val typed: Boolean = !quiet && Halting.typed
+      val typed: Boolean = !quiet && Halting.typed
 
-    conduct
-      ( build, plan, root, columns, manner, chosen, asked, fresh, ledger, choices, record, halt,
-        quiet, board, asking, typed ): work =>
-      unsafely(supervise(Boards.showing(board)(work())))
+      conduct
+        ( build, plan, root, columns, manner, chosen, asked, fresh, ledger, choices, record,
+          halt, quiet, board, asking, typed, job ): work =>
+        unsafely(supervise(Boards.showing(board)(work())))
+
+  // Who asked for a build at a terminal, as a job says it.
+  private def invoker(using Environment): Text = pyrocosm.Invoker.detect match
+    case pyrocosm.Invoker.Human         => t"human"
+    case pyrocosm.Invoker.Claude        => t"claude"
+    case pyrocosm.Invoker.Codex         => t"codex"
+    case pyrocosm.Invoker.GithubActions => t"github-actions"
+
+  // A build is a job of the daemon's (`Jobs.shared`) for as long as it is carried out,
+  // whoever asked for it and whether or not it has a board: every board, the dashboard and
+  // the MCP server's `jobs` show it, and calling the job off abandons the build as leaving
+  // its board would. `id` is the id of a launch, which is the job's too.
+  private def registered
+    ( label:   Text,
+      halt:    Halting.Halt,
+      asking:  Optional[Builds.Asking],
+      invoker: Text,
+      id:      Optional[Text] )
+    ( work: Text => Exit | Tool.Failed.type | Tool.Aborted.type )
+  :   Exit | Tool.Failed.type | Tool.Aborted.type =
+
+    val job: pyrocosm.Job =
+      pyrocosm.Jobs.shared.begin(pyrocosm.Inline.text(t"build $label"), invoker, id = id): () =>
+        halt.stop()
+        asking.let(_.halt() = true)
+
+    var outcome: pyrocosm.Job.Outcome = pyrocosm.Job.Outcome.Failed
+
+    try
+      val result: Exit | Tool.Failed.type | Tool.Aborted.type = work(job.id)
+
+      outcome =
+        if result == Exit.Ok then pyrocosm.Job.Outcome.Succeeded
+        else if result == Tool.Aborted then pyrocosm.Job.Outcome.Cancelled
+        else pyrocosm.Job.Outcome.Failed
+
+      result
+
+    finally pyrocosm.Jobs.shared.finish(job.id, outcome)
 
   // The plan carried out with nobody at a terminal to see it, as the daemon carries out a
   // build it was asked for from elsewhere (`Headless`): there is no board, each step is
@@ -377,14 +418,16 @@ object Construction:
       fresh:   Boolean,
       ledger:  Optional[Ledger],
       asking:  Builds.Asking,
-      halt:    Halting.Halt )
+      halt:    Halting.Halt,
+      id:      Optional[Text] = Unset )
     ( using Stdio, Environment, Monitor )
   :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
-    conduct
-      ( build, plan, root, columns, Manner.Terse, chosen, asked, fresh, ledger, Recipe.Choices(),
-        Unset, halt, true, Unset, asking, false )
-      ( _() )
+    registered(plan.label, halt, asking, t"mcp", id): job =>
+      conduct
+        ( build, plan, root, columns, Manner.Terse, chosen, asked, fresh, ledger,
+          Recipe.Choices(), Unset, halt, true, Unset, asking, false, job )
+        ( _() )
 
   // `shown` is given the work, and carries it out as it is to be seen: behind the board, or
   // as it is. `typed` is that someone is at a terminal, whose keys stop a build with no board.
@@ -404,7 +447,8 @@ object Construction:
       quiet:    Boolean,
       board:    Optional[Board],
       asking:   Optional[Builds.Asking],
-      typed:    Boolean )
+      typed:    Boolean,
+      job:      Text )
     ( shown: (() -> Map[Plan.Step, Verdict]) => Map[Plan.Step, Verdict] )
     ( using Stdio, Environment, Monitor )
   :   Exit | Tool.Failed.type | Tool.Aborted.type =
@@ -801,7 +845,24 @@ object Construction:
     // just ended has a full gauge, until its row goes. It is painted whenever a step starts or
     // ends, whenever a compiler says it has got further, and several times a second besides,
     // for the rows which go when nothing else happens.
-    def gauge(): Unit = board.let: board =>
+    // The job is told how far the build is whenever another step of it is done, which is
+    // what a build with no board has to show.
+    val told: Atomic[Int] = Atomic(-1)
+
+    def gauge(): Unit =
+      tell()
+      board.let(paint(_))
+
+    def tell(): Unit =
+      val count: Int = ended()
+
+      if told.swap(count) != count then
+        pyrocosm.Jobs.shared.progress
+          ( job,
+            pyrocosm.Status.Fraction(count.toDouble/total.max(1)),
+            pyrocosm.Inline.text(t"$count of $total steps done") )
+
+    def paint(board: Board): Unit =
       val count: Int = ended()
 
       val compiling: List[pyrocosm.Activity] =
@@ -829,7 +890,7 @@ object Construction:
 
       val whole: pyrocosm.Activity =
         pyrocosm.Activity
-          ( t"progress",
+          ( job,
             pyrocosm.Inline.text(t"$count of $total steps done$standing"),
             pyrocosm.Status.Fraction(count.toDouble/total.max(1)) )
 

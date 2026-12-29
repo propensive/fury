@@ -33,7 +33,6 @@
 package fury
 
 import java.io as ji
-import java.util.concurrent as juc
 
 import soundness.*
 
@@ -42,13 +41,16 @@ import probates.cancelProbate
 import termcapDefinitions.basicTermcap
 import threads.platformThreads
 
+import pyrocosm.Jobs
+
 // A build the daemon carries out itself, for a caller which is not at a terminal — its MCP
 // server (`McpServer`) — outside any invocation: there is no board and no working directory
 // but the one the caller names, what the build would have printed is kept for the caller to
 // read, and the environment is the daemon's own. The launch returns at once, and the build
 // is followed by asking for it again; `cancel` abandons it, as leaving its board would. The
 // build is the one `fury build` carries out (`Building.unattended`), so it is charted by the
-// web front-end as any other is.
+// web front-end as any other is, and it is a job of the daemon's (`Jobs.shared`) under the
+// launch's id, which calling that job off abandons too.
 //
 // Two askings for the same modules of the same build file, for the same universe, are one
 // build: a launch is given the launch which is already carrying that build out, and where it
@@ -66,6 +68,8 @@ object Headless:
   final class Launch
     ( val id: Text, val workspace: Text, val asking: Builds.Asking, val joined: Boolean ):
 
+    // A `Stdio` writes to a `java.io.PrintStream`, so what a launch prints is gathered by
+    // one, over an array of bytes.
     private val bytes: ji.ByteArrayOutputStream = ji.ByteArrayOutputStream()
 
     // Where the build prints: one stream for what it says and what it says is wrong, in the
@@ -82,12 +86,12 @@ object Headless:
     def reason: Text = asking.reason
     def running: Boolean = asking.running
 
-  private val launches: juc.ConcurrentLinkedDeque[Launch] = juc.ConcurrentLinkedDeque()
+  private val launches: Atomic.Ref[List[Launch]] = Atomic.Ref(Nil)
   private val serial: Atomic[Long] = Atomic(0L)
-  private val lock: juc.locks.ReentrantLock = juc.locks.ReentrantLock()
+  private val mutex: Mutex = Mutex()
 
   // Every launch which is kept, the newest first.
-  def all: List[Launch] = List.build: all => launches.forEach { launch => all.add(launch.nn) }
+  def all: List[Launch] = launches()
 
   def find(id: Text): Optional[Launch] = all.seek(_.id == id)
 
@@ -104,9 +108,7 @@ object Headless:
 
     def id(): Text = t"launch-${serial.since(_ + 1L)}"
 
-    lock.lock()
-
-    try
+    mutex:
       all.seek(same(_)).or:
         val launch: Launch = Builds.asked(root, targets, universe, Nil, fresh) match
           case asking: Builds.Asking =>
@@ -116,25 +118,28 @@ object Headless:
             val launch: Launch =
               Launch(id(), workspace, Builds.ask(root, targets, universe, Nil, fresh), false)
 
-            // On a thread of its own, supervised there: the request which launched it has
-            // returned.
-            val work: Runnable = () => carry(launch)
-            val thread = Thread(work, s"fury-${launch.id.s}")
-            thread.setDaemon(true)
-            thread.start()
+            // As a task of its own, which belongs to nothing: the request which launched it
+            // has returned.
+            given Monitor = scala.caps.unsafe.unsafeAssumePure(unsupervised.orphanMonitor)
+            val carried: Task[Unit] = scala.caps.unsafe.unsafeAssumePure(async(carry(launch)))
             launch
 
-        launches.addFirst(launch)
-        while launches.size > kept do launches.pollLast()
+        var count: Int = 0
+
+        launches() = launch :: launches().filter: _ =>
+          count += 1
+          count < kept
+
         launch
-    finally lock.unlock()
 
   // Abandons a launch which is being carried out; `false` for one which is over, is unknown,
-  // or joined a build which is somebody else's to abandon.
+  // or joined a build which is somebody else's to abandon. The launch's job is called off
+  // with it, where its build has got as far as being one.
   def cancel(id: Text): Boolean =
     find(id).lay(false): launch =>
       if !launch.running || launch.joined then false else
         launch.asking.halt() = true
+        Jobs.shared.cancel(id)
         true
 
   // The build says how it ended to the launch's asking (`Building.unattended`), which is how
@@ -146,8 +151,10 @@ object Headless:
     given Stdio = Stdio(launch.stream, launch.stream, null, basicTermcap)
 
     try
-      unsafely(supervise(Building.unattended(launch.asking.root, width, launch.asking)))
+      unsafely:
+        supervise(Building.unattended(launch.asking.root, width, launch.asking, launch.id))
+
       launch.stream.flush()
     catch case error: Throwable =>
-      launch.stream.println(s"fury: the build could not be carried out: $error")
+      launch.stream.println(t"fury: the build could not be carried out: ${error.toString.tt}".s)
       launch.asking.close(Builds.failed, t"the build could not be carried out")

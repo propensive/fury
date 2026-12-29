@@ -2664,7 +2664,13 @@ project plays
 
       . assert:
           _ == ( pyrocosm.Ports.furyWork, pyrocosm.Ports.furyWork, t"workPort",
-                 List(t"workPort", t"capability"), List(t"workPort", t"capability") )
+                 List(t"workPort", t"capability"),
+                 List(t"workPort", t"capability", t"mcpPort") )
+
+      test(m"the port the MCP server is served on is a setting its service declares"):
+        (McpServer.service.portKeyword, McpServer.service.declared.map(_.name))
+
+      . assert(_ == (t"mcpPort", List(t"mcpPort")))
 
       test(m"a daemon takes the work of other machines only where `listen` asks it to"):
         (Farm.service.always, Farm.service.keyword)
