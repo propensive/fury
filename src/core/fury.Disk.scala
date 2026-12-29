@@ -91,3 +91,24 @@ object Disk:
   // not moved: onto a directory which has anything in it, it is not.
   def move(from: Text, to: Text): Boolean = path(from).lay(false): from =>
     path(to).lay(false) { to => safely(from.moveTo(to)).present }
+
+  // Where a link says it points, or nothing for what is not a link, or is not there.
+  def aim(link: Text): Optional[Text] = path(link).let: path =>
+    safely:
+      val backend: FilesystemBackend on Linux = summon[FilesystemBackend on Linux]
+
+      if path.entry()(using filesystemOptions.preserveSymlinks) != Symlink then Unset
+      else backend.linkTarget(path)
+
+  // A link is made, at `link`, which says `target`; nothing may be there already.
+  def link(link: Text, target: Text): Boolean = path(link).lay(false): link =>
+    path(target).lay(false) { target => safely(target.symlinkTo(link)).present }
+
+  // What is at a path is deleted, and nothing else: of a link, the link, and not what it
+  // points to, which `wipe` would empty first.
+  def unlink(file: Text): Unit = path(file).let: path =>
+    safely(summon[FilesystemBackend on Linux].deleteIfExists(path))
+
+  // A path's directory and its name.
+  def parent(file: Text): Text = file.keep(file.s.lastIndexOf('/').max(0))
+  def name(file: Text): Text = file.skip(file.s.lastIndexOf('/') + 1)
