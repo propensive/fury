@@ -132,8 +132,10 @@ path ~/.config/fury/config.tel
 ##
 tel 1.0
 
-listen                  # accept other machines whenever the daemon runs
-listen-port 8092        # where; 8092 is the default
+swarm                   # accept other machines onto the swarm whenever the daemon runs
+swarm-port 8093         # where; 8093 is the default
+listen                  # take the work of other machines' builds
+work-port 8094          # where; 8094 is the default
 connect linux-box       # keep a connection to a machine open
 serve                   # serve the page which shows builds
 mcp-port 8095           # where an agent's tools are served; a free port is the default

@@ -97,14 +97,17 @@ log` on the inviter shows `advertising this machine on the local network`, and o
 `found linux-box nearby`.
 
 Machines can still be declared by hand. `fury swarm listen` makes the daemon listen, and a
-`listen` line in `~/.config/fury/config.tel` has it listen whenever it runs:
+`swarm` line in `~/.config/fury/config.tel` has it listen whenever it runs:
 
 ```
 tel 1.0
 
-listen
-listen-port 8092        # optional; 8092 is the default
+swarm
+swarm-port 8093         # optional; 8093 is the default
 ```
+
+A `listen` line is another thing: it has the daemon take the work of other machines
+([A swarm](#a-swarm)).
 
 `fury swarm identity` there prints the machine's fingerprint, its addresses and where its token
 is kept. On the machine that is to connect, copy the token into a file and declare the other
