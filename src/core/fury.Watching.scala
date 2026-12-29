@@ -35,7 +35,7 @@ package fury
 import soundness.*
 
 import fontMetrics.averageFontMetric
-import pyrocosm.{Action, Activity, Block, Event, Hints, Inline, Interface, Panel, Tone, Tool, hints}
+import pyrocosm.{Actions, Activity, Block, Event, Inline, Interface, Panel, Tone, Tool}
 import pyrocosm.WebService
 
 // The web front-end, which the daemon serves at `fury serve`: the builds it has carried out,
@@ -220,8 +220,9 @@ object Watching:
 final class Watching():
   import Watching.*
 
-  private val actions: java.util.concurrent.ConcurrentHashMap[Text, Action] =
-    java.util.concurrent.ConcurrentHashMap()
+  // The action which chooses each build, by the build's id: the same for as long as the
+  // build is listed, and the build is known again by it when it is pressed.
+  private val actions: Actions.Keyed[Text] = Actions.Keyed: (build: Text) => t"build-$build"
 
   private val charts: java.util.concurrent.ConcurrentHashMap[Text, Charted] =
     java.util.concurrent.ConcurrentHashMap()
@@ -235,18 +236,6 @@ final class Watching():
   @volatile
   private var following: Boolean = true
 
-  @scala.caps.unsafe.untrackedCaptures
-  private var lastBuilds: List[Block] = Nil
-
-  @scala.caps.unsafe.untrackedCaptures
-  private var lastContent: List[Block] = Nil
-
-  @scala.caps.unsafe.untrackedCaptures
-  private var lastDetail: List[Block] = Nil
-
-  @scala.caps.unsafe.untrackedCaptures
-  private var lastActivities: List[Activity] = Nil
-
   val builds: pyrocosm.Live[Sequence[Block]] =
     pyrocosm.Live(Sequence(Block.paragraph(t"No builds yet.")))
 
@@ -255,21 +244,14 @@ final class Watching():
 
   val detail: pyrocosm.Live[Sequence[Block]] = pyrocosm.Live(Sequence())
 
-  private def action(build: Text): Action =
-    actions.computeIfAbsent(build, build => Action(t"build-${build.nn}")).nn
-
   private def charted(watch: Builds.Watch): Charted =
     charts.computeIfAbsent(watch.id, _ => new Charted(watch)).nn
-
-  // The build an action chooses, if it is one of a build's.
-  private def chosen(action: Action): Optional[Text] =
-    Builds.all.map(_.id).seek { build => actions.get(build) == action }
 
   // A press is of a build in the list, which chooses it. Choosing the newest follows the
   // builds again, so that the next to start is shown as it starts.
   def handle(event: Event): Unit = event match
     case Event.Pressed(action) =>
-      chosen(action).let: build =>
+      actions.key(action).let: build =>
         selected = build
         following = Builds.all.head.let(_.id == build).or(false)
         refresh()
@@ -290,16 +272,15 @@ final class Watching():
   private def item(watch: Builds.Watch): Block.Item =
     // A build is known by the animal its invocation is called, which comes first.
     val title: Text = if watch.name == t"" then watch.label else t"${watch.name} · ${watch.label}"
-
-    val name: Inline =
-      if selected == watch.id then Inline.Toned(Tone.Accent, List(Inline.Strong(Inline.text(title))))
-      else Inline.Textual(title)
-
     val steps: Text = if watch.count == 1 then t"1 step" else t"${watch.count} steps"
     val held: Text = if paused(watch) then t", paused" else t""
     val state: Text = if watch.running then t"${watch.ended} of $steps$held" else t"$steps in ${seconds(watch.elapsed)}"
     val note: List[Inline] = Inline.text(t"${when(watch.started)} · $state")
-    Block.Item(List(Block.Paragraph(List(standing(watch), Inline.Textual(t" "), name))), action(watch.id), note = note)
+    val content: List[Inline] = List(standing(watch), Inline.Textual(t" "), Inline.Textual(title))
+
+    Block.Item
+      ( List(Block.Paragraph(content)), actions(watch.id), note = note,
+        selected = selected == watch.id )
 
   // A build in flight is a card in the masthead, which opens it.
   private def activity(watch: Builds.Watch): Activity =
@@ -307,7 +288,7 @@ final class Watching():
       ( watch.id,
         Inline.text(watch.label),
         pyrocosm.Status.Fraction(watch.fraction),
-        Inline.Destination.Internal(action(watch.id)),
+        Inline.Destination.Internal(actions(watch.id)),
         Inline.text(t"${watch.ended} of ${watch.count} steps${if paused(watch) then t", paused" else t""}") )
 
   private def named(heading: Text, tone: Tone, steps: List[Text]): List[Block] =
@@ -343,38 +324,25 @@ final class Watching():
       named(t"Failed", Tone.Failure, watch.standing(Builds.Standing.Failed)) +
       named(t"Not attempted", Tone.Warning, watch.standing(Builds.Standing.Skipped))
 
-  // What has changed is shown again. It is called a few times a second for as long as a
-  // page is open, and whenever a build is chosen.
+  // What has changed is shown again: each panel is given what it now holds, and sends it
+  // only if that is not what it held (`settle`). It is called a few times a second for as
+  // long as a page is open, and whenever a build is chosen. An action of a build which is
+  // no longer kept is forgotten.
   def refresh(): Unit = synchronized:
     val all: List[Builds.Watch] = Builds.all
     if following || selected.absent then all.head.let { watch => selected = watch.id }
+    actions.retain: (build: Text) => all.exists(_.id == build)
 
     val listing: List[Block] =
       if all.nil then List(Block.paragraph(t"No builds yet."))
       else List(Block.Listing(false, all.map(item)))
 
-    if listing != lastBuilds then
-      lastBuilds = listing
-      builds() = listing.to[Sequence]
-
-    val activities: List[Activity] = all.filter(_.running).map(activity)
-
-    if activities != lastActivities then
-      lastActivities = activities
-      interface.activities() = activities.to[Sequence]
+    builds.settle(listing.to[Sequence])
+    interface.activities.settle(all.filter(_.running).map(activity).to[Sequence])
 
     selected.let { build => all.seek(_.id == build) }.let: watch =>
-      val blocks: List[Block] = report(watch)
-
-      if blocks != lastContent then
-        lastContent = blocks
-        content() = blocks.to[Sequence]
-
-      val said: List[Block] = account(watch)
-
-      if said != lastDetail then
-        lastDetail = said
-        detail() = said.to[Sequence]
+      content.settle(report(watch).to[Sequence])
+      detail.settle(account(watch).to[Sequence])
 
   val interface: Interface =
     Interface
