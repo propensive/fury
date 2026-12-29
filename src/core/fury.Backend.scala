@@ -120,13 +120,13 @@ object Scalanative extends Backend:
       List(t"javalib", t"auxlib", t"clib", t"posixlib", t"nativelib").map: name =>
         t"$native/$name$suffix/$version/$name$suffix-$version.jar"
 
-  // Pinned for the releases this was built with: Scala Native 0.5.13 and the compiler's own.
+  // Pinned for the releases this was built with: Scala Native 0.5.14 and the compiler's own.
   val hashes: Map[Text, Text] =
     val scala: Text = t"3.11.0-73957e0a02a6938a-pro-1.12.0"
     val proscala: Text = t"https://github.com/propensive/proscala/releases/download/1.12.0"
     val native: Text = t"https://repo1.maven.org/maven2/org/scala-native"
 
-    def central(name: Text): Text = t"$native/${name}_native0.5_3/0.5.13/${name}_native0.5_3-0.5.13.jar"
+    def central(name: Text): Text = t"$native/${name}_native0.5_3/0.5.14/${name}_native0.5_3-0.5.14.jar"
 
     Map
       ( t"$proscala/nscplugin_3-$scala.jar" ->
@@ -135,8 +135,8 @@ object Scalanative extends Backend:
           t"b13b01597f46891d4155c27173dd08a6da76e7af3ff6ed140c613d40ece51c66",
         t"$proscala/scalalib_native0.5_3-$scala.jar" ->
           t"e2f0640629ca9cdc787138cb4c79da1d006bcaee1c523d89302cae29a0159965",
-        central(t"javalib") -> t"fab39b1301be6f8f7978348c95c89ea9b9d9f1851b07cc2265271dd38a98f71b",
-        central(t"auxlib") -> t"a57fe0b446baa562f9f1a5aab5cd671acf08a7527aafbbb4ae2383248d6d6c15",
-        central(t"clib") -> t"5db6f51d3975a42058a4fb0d2c27d2e6fe8d6b943aeb2f8c97e7b7b4df7d0d07",
-        central(t"posixlib") -> t"3aee56a80b5a58ef4ff57427bad745372ec40c0d0901ce2fc35786460bc0d5bc",
-        central(t"nativelib") -> t"58a5ac17643df067c86d92eeeb352e48a70ade7f748bed3fbfc044440f579a62" )
+        central(t"javalib") -> t"2174baf46e0d0fddcccd0088fc05c6a3515259ee8e7452b18ea551cbbe420518",
+        central(t"auxlib") -> t"120d67387726c4980b286accd93513634564506097e2cff277f4bd437e28a46d",
+        central(t"clib") -> t"a79ec64aa93036637bb6adaacd4335711441b62672e7ed22928ef18c7cf732de",
+        central(t"posixlib") -> t"95504134dd970cd6526d12268d99b57b054c429b829f8e5154a74240cd3e1706",
+        central(t"nativelib") -> t"8c4d6c7f8ec32203cf17461aae6943cff92758d115ce1fe313c2900f38df5620" )

@@ -207,18 +207,6 @@ object Dotty:
     // A compiler which cannot be had, or will not take its options, has not compiled.
     def refused: Run = Run(Compiler.Result.Failure, Nil, elapsed)
 
-    // Anthology's driver names the file of a diagnostic by the last part of the name its source
-    // was given, so each is given its path again, where one source alone ends in that name.
-    def name(path: Text): Text = path.s.substring(path.s.lastIndexOf('/') + 1).nn.tt
-    val names: List[Text] = sources.keys.to[List].map(name(_))
-
-    val paths: Map[Text, Text] = Map.build: paths =>
-      sources.keys.each: path =>
-        if names.count(_ == name(path)) == 1 then paths(name(path)) = path
-
-    def located(notice: Compiler.Notice): Compiler.Notice =
-      paths.at(notice.file).let { path => notice.copy(file = path) }.or(notice)
-
     // The compiler recurses as deeply as the code it is given is nested, which for some sources
     // is deeper than an ordinary thread's stack; and a compiler whose stack is exhausted ends
     // without saying that it has, so the run would never be seen to end. Its thread, which
@@ -243,6 +231,6 @@ object Dotty:
 
         val result = process.complete()
         safely(watcher.await())
-        Run(result, process.notices.map(located(_)), elapsed, stop.stopped)
+        Run(result, process.notices, elapsed, stop.stopped)
 
     . or(refused.copy(cancelled = stop.stopped))

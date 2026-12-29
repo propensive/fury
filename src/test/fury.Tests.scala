@@ -1159,6 +1159,19 @@ project plays
 
       . assert(_ == (List(t"https://example.com/library/1.0/library-1.0.jar"), List(t"none"), true))
 
+      test(m"a hash written beneath the last line of a module keeps the blank line after it"):
+        val address = t"https://example.com/library/1.0/library-1.0.jar"
+        val hash = t"95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888"
+        val last = t"    source src/hamlet/*.scala\n"
+        val source = platforms.sub(last, t"$last    include $address\n")
+        val named = Hashes.named(decoded(source.read[Tel]))
+
+        ( source.contains(t"$address\n\n"),
+          Hashes.rewritten(source, named.map((_, hash))).or(t"") ==
+            source.sub(t"$address\n", t"$address\n      hash $hash\n") )
+
+      . assert(_ == (true, true))
+
       test(m"a module may not need, in a universe, a module which is not for that universe"):
         val source = platforms.sub(t"    include hamlet\n", t"    include hamlet\n    include othello\n")
         (found(platforms), found(source))
