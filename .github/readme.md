@@ -355,11 +355,15 @@ step is printed as it ends. `fury build --background` starts a build and returns
 showing nothing: it goes on in the daemon until it ends or is cancelled.
 
 What a command was asked for is on standard output: the line which says what was built and
-where, with a line for each artifact made; what `fury check` finds; and what `fury engine`,
-`fury schedule`, `fury cache`, `fury telemetry` and `fury edit` report. Everything else is on
-standard error: the plan, each step as it ends, what a compiler says, and every failure, each
+where, with a line for each artifact made; what `fury check` says a build file declares, and
+how many problems it has; and what `fury engine`, `fury schedule`, `fury cache`, `fury
+telemetry` and `fury edit` report. Everything else is on standard error: the plan, each step
+as it ends, what a compiler says, what is wrong with a build file, and every failure, each
 after `fury:` and its code. Nothing is printed with escape sequences where the output is not a
-terminal, or where `NO_COLOR` is set.
+terminal, or where `NO_COLOR` is set. Where the output is not a terminal, where an agent ran
+the command, or with `--terse`, each thing a compiler or `fury check` has to say is one line,
+`src/Foo.scala:12:5: error: ↯/p.1.7 what is wrong`; and in a GitHub Actions workflow each has
+an annotation beside it.
 
 A step which fails is shown with its errors, each with the lines of its source highlighted; the
 steps which need it are not attempted, and the status is 1. The options a step is compiled with

@@ -37,7 +37,7 @@ import soundness.*
 // `pyrocosm.Tool` is imported explicitly, so that it outranks the `Tool` the `soundness.*`
 // wildcard exports (anthology's); `standard` is a package-level extension on it.
 import interpreters.posixInterpreter
-import pyrocosm.{ambient, operands, strays, Tool}
+import pyrocosm.{ambient, operands, strays, Manner, Tool}
 import systems.javaBaseSystem
 import threads.platformThreads
 
@@ -157,13 +157,16 @@ private def dispatch()
   val done: Exit = Exit.Ok
 
   arguments match
+    // A report is terse where `--terse` asks, as it is to a pipe, an agent or a workflow
+    // without being asked (`Manner.detect`); the option is read here, outside the command.
     case ui.Check() :: rest =>
-      val refused: List[Text] = unknown(rest)
+      val terse: Boolean = Tool.terse
+      val refused: List[Text] = unknown(rest, List(Tool.ui.Terse))
       val surplus: Boolean = !said(rest).nil
 
       ambient:
-        if !refused.nil || surplus then Fury.misuse(t"fury check", refused)
-        else Check.run(summon[WorkingDirectory].directory(), width)
+        if !refused.nil || surplus then Fury.misuse(t"fury check [--terse]", refused)
+        else Check.run(summon[WorkingDirectory].directory(), Manner.detect(terse))
 
     // The suggestions are made here, and not in the command: they are asked for as a command
     // line is completed, when no command runs.
@@ -182,7 +185,7 @@ private def dispatch()
         ambient:
           Building.background
             ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
-              asked.artifacts, asked.fresh )
+              Manner.detect(asked.terse), asked.artifacts, asked.fresh )
       else
         val halt: Halting.Halt = halting(Building.label(targets), directory)
 
@@ -192,7 +195,7 @@ private def dispatch()
 
             Building.run
               ( summon[WorkingDirectory].directory(), targets, asked.universe, width,
-                asked.artifacts, asked.fresh, halt )
+                Manner.detect(asked.terse), asked.artifacts, asked.fresh, halt )
 
           finally halt.close()
 
@@ -320,15 +323,20 @@ private def dispatch()
 
     case Editing.ui.Editor() :: rest =>
       val once: Boolean = Editing.once
-      val refused: List[Text] = unknown(rest, List(Editing.ui.Once))
+      val terse: Boolean = Tool.terse
+      val refused: List[Text] = unknown(rest, List(Editing.ui.Once, Tool.ui.Terse))
       val surplus: Boolean = !said(rest).nil
       val halt: Halting.Halt = halting(Editing.label, summon[Cli].workingDirectory.directory())
 
       ambient:
-        if !refused.nil || surplus then Fury.misuse(t"fury editor [--once]", refused) else
+        if !refused.nil || surplus then Fury.misuse(t"fury editor [--once] [--terse]", refused)
+        else
           try
             halt.open()
-            Editing.run(summon[WorkingDirectory].directory(), width, !once, halt)
+
+            Editing.run
+              ( summon[WorkingDirectory].directory(), width, Manner.detect(terse), !once, halt )
+
           finally halt.close()
 
     case ui.Cache() :: ui.Clear() :: rest =>
@@ -403,7 +411,13 @@ private def dispatch()
           ambient:
             try
               halt.open()
-              Commanding.run(summon[WorkingDirectory].directory(), command, words, width, halt)
+
+              // The words after a command of the build file are its own, so `--terse` is
+              // not read of them: its report is terse where it would be without being asked.
+              Commanding.run
+                ( summon[WorkingDirectory].directory(), command, words, width, Manner.detect(),
+                  halt )
+
             finally halt.close()
 
         case _ =>

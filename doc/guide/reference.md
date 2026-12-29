@@ -221,11 +221,17 @@ also has 8 to 14 and 16 to 18 for its standard subcommands, a configuration whic
 valid, and a command which failed unexpectedly.
 
 What a command was asked for is on standard output: the line which says what was built, and
-one for each artifact made; the findings of `fury check`; and what `fury engine`, `fury
-schedule`, `fury cache`, `fury telemetry` and `fury edit` report. The plan, each step as it
-ends, what a compiler says, and every failure, after `fury:` and its code, are on standard
-error. Nothing is printed with escape sequences where the output is not a terminal, or
-where `NO_COLOR` is set.
+one for each artifact made; what `fury check` says a build file declares, and how many
+problems it has; and what `fury engine`, `fury schedule`, `fury cache`, `fury telemetry` and
+`fury edit` report. The plan, each step as it ends, what a compiler says, what is wrong with
+a build file, and every failure, after `fury:` and its code, are on standard error. Nothing is
+printed with escape sequences where the output is not a terminal, or where `NO_COLOR` is set.
+
+A report is terse where the output is not a terminal, where an agent ran the command, or
+where `--terse` asks: each thing a compiler or `fury check` has to say is one line,
+`src/Foo.scala:12:5: error: ↯/p.1.7 what is wrong`, with no lines of the source, and a build
+has no board and no diagram of its plan. In a GitHub Actions workflow each such line has an
+annotation before it, on standard output, which GitHub shows against the line of the file.
 
 ## The build manifest
 

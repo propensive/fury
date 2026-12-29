@@ -19,7 +19,13 @@ row  `--universe <name>`  builds for that universe, where the JVM is otherwise b
 row  `--artifact <path>`  makes only the artifact at that path; may be repeated
 row  `--force`, `-f`      compiles every step, using nothing which is kept, and keeps what it makes in its place
 row  `--background`       starts the build and returns at once, showing nothing of it
+row  `--terse`, `-t`      reports each thing a compiler says as one plain line, with no board and no diagram of the plan
 ```
+
+A report is terse without `--terse` where the output is not a terminal, or where an agent
+ran the command; and in a GitHub Actions workflow each line has an annotation beside it,
+which GitHub shows against its line of the source. `fury check` and `fury editor` take
+`--terse` too.
 
 An option's value may follow it after a space or an `=`, so `--universe sjsir` and
 `--universe=sjsir` are the same. An option which is none of these is refused, as it is by
