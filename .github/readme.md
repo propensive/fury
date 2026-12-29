@@ -26,19 +26,19 @@ fury edit reduce              # delete each dependency of the build file which a
 fury edit hash                # fetch each file the build names by its address, and write its hash
 fury test --only Foo          # run a `command` of build.tel by its name, with its arguments
 fury editor                   # build what the `editor` block shows an editor, and again as files change
-fury swarm log                # what this instance has been doing; --follow keeps showing it until
+fury log                      # what this instance has been doing; --follow keeps showing it until
                               # Ctrl+C, and --log-level fine or warn shows more or less
-fury swarm                    # the connections this daemon keeps, and the callers keeping one to it
-fury swarm invite             # invite another machine to connect to this one, in one word
-fury swarm join <invitation>  # accept an invitation, and stay connected to the machine it is from
-fury swarm ping linux-box hi  # say `ping` to a machine and wait for its `pong`
-fury swarm connect linux-box  # keep a connection to a declared machine open
-fury swarm disconnect linux-box   # stop keeping it
-fury swarm listen             # accept other instances, in the background; --port, or -p, says where
-fury swarm disconnect         # stop accepting them, and hang up on those connected
-fury swarm peers              # the machines this one has admitted by invitation
-fury swarm revoke linux-box   # refuse one of them from now on
-fury swarm identity           # this machine's fingerprint and addresses, to declare it by hand
+fury hub                      # the connections this daemon keeps, and the callers keeping one to it
+fury hub invite               # invite another machine to connect to this one, in one word
+fury hub join <invitation>    # accept an invitation, and stay connected to the machine it is from
+fury hub ping linux-box hi    # say `ping` to a machine and wait for its `pong`
+fury hub connect linux-box    # keep a connection to a declared machine open
+fury hub disconnect linux-box # stop keeping it
+fury hub listen               # accept other instances, in the background; --port, or -p, says where
+fury hub disconnect           # stop accepting them, and hang up on those connected
+fury hub peers                # the machines this one has admitted by invitation
+fury hub revoke linux-box     # refuse one of them from now on
+fury hub identity             # this machine's fingerprint and addresses, to declare it by hand
 fury install                  # install tab-completions and the manpage
 fury about                    # fury's version, and the daemon serving it
 fury --version                # the version alone
@@ -54,13 +54,13 @@ curl -fsSL https://propensive.dev/fury | sh
 ## Connecting two machines
 
 One instance of Fury can talk to another. For now all they say is `ping` and `pong`, which is
-enough to show the link working: `fury swarm log` on each machine shows the message arrive and
+enough to show the link working: `fury log` on each machine shows the message arrive and
 its answer return.
 
 On the machine that is to accept connections, make an invitation:
 
 ```
-linux-box$ fury swarm invite
+linux-box$ fury hub invite
 ЊḀȕlinux-boxḁḍ192Į168Į1Į20…
 ```
 
@@ -72,16 +72,16 @@ present, and a token which admits one machine, once, within the hour (`--expires
 On the other machine, accept it:
 
 ```
-laptop$ fury swarm join ЊḀȕlinux-boxḁḍ192Į168Į1Į20…
+laptop$ fury hub join ЊḀȕlinux-boxḁḍ192Į168Į1Į20…
 found linux-box nearby, at linux-box.local, 192.168.1.20
 joined linux-box, at linux-box.local, 192.168.1.20
-connected to linux-box; `fury swarm disconnect linux-box` closes the connection
+connected to linux-box; `fury hub disconnect linux-box` closes the connection
 ```
 
 `join` connects, exchanges the invitation's token for one of the laptop's own, declares
 `linux-box` in `~/.config/pyrocosm/machines.tel` (so fume knows it too), and keeps a connection
-to it. A second `join` with the same invitation is refused. `fury swarm peers` on `linux-box`
-lists the machines it has admitted, and `fury swarm revoke` refuses one from then on.
+to it. A second `join` with the same invitation is refused. `fury hub peers` on `linux-box`
+lists the machines it has admitted, and `fury hub revoke` refuses one from then on.
 
 A machine may have several addresses — on a local network and beyond it — and a connection is
 made to the nearest which answers: private addresses and `.local` names first, then other
@@ -96,7 +96,7 @@ answers from, ahead of those the invitation lists. Nothing changes if it is not 
 log` on the inviter shows `advertising this machine on the local network`, and on the joiner
 `found linux-box nearby`.
 
-Machines can still be declared by hand. `fury swarm listen` makes the daemon listen, and a
+Machines can still be declared by hand. `fury hub listen` makes the daemon listen, and a
 `swarm` line in `~/.config/fury/config.tel` has it listen whenever it runs:
 
 ```
@@ -109,7 +109,7 @@ swarm-port 8093         # optional; 8093 is the default
 A `listen` line is another thing: it has the daemon take the work of other machines
 ([A swarm](#a-swarm)).
 
-`fury swarm identity` there prints the machine's fingerprint, its addresses and where its token
+`fury hub identity` there prints the machine's fingerprint, its addresses and where its token
 is kept. On the machine that is to connect, copy the token into a file and declare the other
 machine, with a `host` line for each address:
 
@@ -121,10 +121,10 @@ machine linux-box
   token     ~/.config/pyrocosm/tokens/linux-box
 ```
 
-Then, with `fury swarm log --follow` running on both:
+Then, with `fury log --follow` running on both:
 
 ```
-$ fury swarm ping linux-box hello
+$ fury hub ping linux-box hello
 pong from linux-box (fury 0.3.0) in 8ms
 ```
 
@@ -137,14 +137,14 @@ the listener's shows `← ping … from <caller>` and `→ pong … to <caller>`
 ```
 
 Each line has the time of day on that machine, the level the event was logged at (`FINE`,
-`INFO`, `WARN` or `FAIL`) and what happened. `fury swarm log` shows `INFO` and above;
+`INFO`, `WARN` or `FAIL`) and what happened. `fury log` shows `INFO` and above;
 `--log-level` (or `log-level` in `config.tel`) chooses another level, and `fine` shows
 everything. The log is the daemon's, kept in memory (its newest thousand events), and is lost
 when it stops.
 
 ### Staying connected
 
-`fury swarm ping` on its own makes a connection, uses it once and closes it. `fury swarm
+`fury hub ping` on its own makes a connection, uses it once and closes it. `fury hub
 connect linux-box` asks the daemon to keep one open instead, in the background, as `join`
 does; a `connect linux-box` line in `~/.config/fury/config.tel` has it do so whenever it runs.
 Pings to that machine then go over the open connection.
@@ -162,7 +162,7 @@ of a second which doubles with each failure in a row, to half a minute at most.
 
 When a connection becomes a lasting one, each end tells the other what it is — its name,
 operating system, architecture and cores — and each beat carries the sender's load. `fury
-swarm` lists the connections the daemon is keeping, the callers keeping one to it, and what is
+hub` lists the connections the daemon is keeping, the callers keeping one to it, and what is
 known of each:
 
 ```
@@ -172,7 +172,7 @@ connected to this daemon:
   laptop  Mac OS X aarch64, 12 cores; load 2.95; last heard from at 15:31:10.545
 ```
 
-`fury swarm disconnect linux-box` lets a connection go. The beats themselves are logged at
+`fury hub disconnect linux-box` lets a connection go. The beats themselves are logged at
 `FINE`. A machine named by a `connect` line must be declared in the user's own configuration
 (or the shared `machines.tel`), since the daemon has no project of its own.
 
@@ -641,8 +641,8 @@ This is a first build, and a plain one:
 
 ### A swarm
 
-A Fury daemon is a node of the Pyrocosm swarm, and one machine joins another's with `fury swarm
-invite` on the one and `fury swarm join` on the other. Machines which are linked compile for
+A Fury daemon is a node of the Pyrocosm swarm, and one machine joins another's with `fury hub
+invite` on the one and `fury hub join` on the other. Machines which are linked compile for
 each other: a build gives some of its steps to the Fury of another machine, and nothing it
 shows says which. There is nothing to configure, and no way yet to say that a build is to be
 compiled here alone.

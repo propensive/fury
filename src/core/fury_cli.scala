@@ -46,7 +46,7 @@ import threads.platformThreads
 // prefixed environment variable, the project's `.pyrocosm/fury/config.tel` and the user's
 // `~/.config/fury/config.tel`. That file has one role — how the Fury program runs on this
 // machine (daemon, web front-end, swarm membership) — and never affects what a build produces
-// (fury.md §11). The daemon is a node of the Pyrocosm swarm, as every tool's is: `fury swarm`
+// (fury.md §11). The daemon is a node of the Pyrocosm swarm, as every tool's is: `fury hub`
 // and its subcommands come from `Tool`. It serves an MCP server too (`McpServer`), which every
 // Fury daemon runs, and which the machine's hub serves with every other tool's. It takes the
 // work of other machines' Furies (`Farm.service`) only where it is asked to, as every tool's
@@ -241,7 +241,7 @@ private def dispatch()
     // `fury listen [--work-port <port>]`: this machine compiles steps for the Fury of other
     // machines, and has them compile for it, until Ctrl+C; as the daemon does for as long as
     // it lives where a configuration says `listen`. The listener is advertised on the swarm,
-    // so a machine which has joined this one finds it; `fury swarm invite` is how it joins.
+    // so a machine which has joined this one finds it; `fury hub invite` is how it joins.
     // Its settings are read here, while the command line is there to read.
     case ui.Listen() :: rest =>
       val port: Tool.Ported = Fury.port(ui.WorkPort)

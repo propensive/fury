@@ -169,8 +169,11 @@ row  `fury edit reduce`             deletes each dependency a module has anyway
 row  `fury cache`                   says what is kept, and how large it is
 row  `fury cache clear`             deletes everything which is kept
 row  `fury serve`                   serves a page which shows builds as they run
-row  `fury swarm …`                 links machines: see [several machines](swarm.md)
-row  `fury swarm log`               what the daemon has been doing
+row  `fury hub …`                   links machines: see [several machines](swarm.md)
+row  `fury hub stop`                stops the machine's hub, which every Pyrocosm tool shares; the next command of any starts one
+row  `fury hub restart`             replaces the hub with one of this Fury's build
+row  `fury hub log`                 what the hub has been doing
+row  `fury log`                     what the daemon has been doing
 row  `fury about`                   Fury's version, and the daemon serving it
 row  `fury install`                 installs tab-completions and the manual page
 row  `fury upgrade`                 upgrades Fury to its newest release
