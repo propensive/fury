@@ -8,6 +8,6 @@
 # Fury is a Pyrocosm tool, built on the store and the manifest types of the `lira` jar and on the
 # `lira.tool` contract of the `lira-tool` jar, both of a propensive/lira release.
 propensive/soundness	0.86.0
-propensive/pyrocosm	0.29.1-5949a7cbe953	53291ea5d3a69539e15f7e23e192c9baef747c14
+propensive/pyrocosm	0.29.1-0cf369036ba4	99fc1e69d6f55c544363cbc7550d10cda701a69d
 propensive/lira	0.8.0
 propensive/xek	1.12.0	5d8e24d7c86fa1f7cb1f203a454420aeb1dbdd0a
