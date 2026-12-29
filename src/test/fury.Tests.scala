@@ -1974,6 +1974,30 @@ project plays
       def crate(module: Text, universe: Text): Optional[Recipe] =
         Recipe(decoded(rusty.read[Tel]), universe).at(Plan.Step(t"plays", module))
 
+      test(m"a compiler and a linker are found by the environment of whoever asked for the build"):
+        pyrocosm.Filing.temporary: scratch =>
+          val root: Text = scratch.encode
+          val toolchain: Text = t"$root/rustup/toolchains/1.80.0-${Rust.host}/bin"
+
+          List(t"$toolchain/rustc", t"$root/bin/zig").each: file =>
+            val path: java.nio.file.Path = java.nio.file.Path.of(file.s).nn
+            java.nio.file.Files.createDirectories(path.getParent)
+            java.nio.file.Files.writeString(path, "#!/bin/sh\n")
+            path.toFile.nn.setExecutable(true)
+
+          val theirs: Environment = name =>
+            if name == t"PATH" then t"$root/bin"
+            else if name == t"RUSTUP_HOME" then t"$root/rustup"
+            else Unset
+
+          val nobodys: Environment = name => if name == t"RUSTUP_HOME" then t"$root/none" else Unset
+
+          ( Rust.compiler(t"1.80.0")(using theirs).let(_.sub(root, t"")),
+            Rust.zig(using theirs).let(_.sub(root, t"")),
+            Rust.compiler(t"1.80.0")(using nobodys).present )
+
+      . assert(_ == (t"/rustup/toolchains/1.80.0-${Rust.host}/bin/rustc", t"/bin/zig", false))
+
       test(m"a module with Rust for a source, or the archive of a crate, is a crate"):
         decoded(rusty.read[Tel]).project.bind(_.module).map { module => (module.name, Rust.made(module)) }
 
