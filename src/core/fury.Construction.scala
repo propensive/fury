@@ -32,8 +32,6 @@
                                                                                                   */
 package fury
 
-import java.util.concurrent as juc
-
 import soundness.*
 
 import filesystemBackends.javaBaseFilesystem
@@ -115,17 +113,14 @@ object Construction:
   // thread's stack holds of a long one, so the work is given a thread with a deep stack; and
   // should that not be enough, the notices are shown without their sources.
   private def rendered(notices: List[Compiler.Notice], root: Text): List[Block] =
-    val result = Atomic.Ref[List[Block]](Nil)
+    given Threading = threads.stackThreads(512.mib)
+    def plain: List[Block] = Notices.diagnostics(notices, _ => Unset, root)
 
-    val work: Runnable = () =>
-      try result() = Notices.diagnostics(notices, path(_).let(Filing.text(_)), root)
-      catch case _: (StackOverflowError | Exception) =>
-        result() = Notices.diagnostics(notices, _ => Unset, root)
+    val work: () -> List[Block] = () =>
+      try Notices.diagnostics(notices, path(_).let(Filing.text(_)), root)
+      catch case _: (StackOverflowError | Exception) => plain
 
-    val thread = Thread(null, work, "fury-diagnostics", 1L << 29)
-    thread.start()
-    thread.join()
-    result()
+    safely(supervise(async(work()).await())).or(plain)
 
   private def distinct(entries: List[Text]): List[Text] =
     List.build: distinct =>
@@ -163,7 +158,7 @@ object Construction:
       case _ =>
         if path(whole).let(Filing.exists(_)).or(false) then List(whole) else Nil
 
-  private def now(): Long = java.lang.System.currentTimeMillis
+  private def now(): Long = aviation.now().long
 
   // What the build has to say, in order: a line, what a compiler found, or the trace of one
   // which crashed. With no board each is printed as it comes; with one, each is shown on it,
@@ -184,8 +179,7 @@ object Construction:
   private final class Journal(board: Optional[Board], columns: Int, manner: Manner)
     ( using Stdio, Environment ):
 
-    private val kept: java.util.concurrent.ConcurrentLinkedQueue[Entry] =
-      java.util.concurrent.ConcurrentLinkedQueue()
+    private val kept: Atomic.Ref[List[Entry]] = Atomic.Ref(Nil)
 
     private def print(entry: Entry): Unit = entry match
       case Entry.Line(text) =>
@@ -199,19 +193,19 @@ object Construction:
         else TerminalRenderer().print(blocks, columns)
 
     def line(text: Text): Unit = board.lay(print(Entry.Line(text))): board =>
-      kept.add(Entry.Line(text))
+      kept.since(Entry.Line(text) :: _)
       if text != t"" then board.append(Block.paragraph(text))
 
     def found(diagnostics: List[Block]): Unit =
       board.lay(print(Entry.Found(diagnostics))): board =>
-        kept.add(Entry.Found(diagnostics))
+        kept.since(Entry.Found(diagnostics) :: _)
         diagnostics.each(board.append(_))
 
     def trace(blocks: List[Block]): Unit = board.lay(print(Entry.Trace(blocks))): board =>
-      kept.add(Entry.Trace(blocks))
+      kept.since(Entry.Trace(blocks) :: _)
       blocks.each(board.append(_))
 
-    def replay(): Unit = kept.to[List].each(print(_))
+    def replay(): Unit = kept().reverse.each(print(_))
 
   // A step being compiled: where its compiler writes, which nothing reads until it is done.
   // One which another build is compiling (`Underway`) has nowhere of its own, and is followed.
@@ -222,7 +216,7 @@ object Construction:
       task:    Task[Dotty.Run],
       sources: Int,
       pending: Optional[Text],
-      over:    juc.CountDownLatch,
+      over:    Latch,
       leave:   () -> Boolean,
       follow:  Optional[Underway.Follow] = Unset )
 
@@ -250,19 +244,17 @@ object Construction:
   // compiled against, each file or directory with a digest of what it holds, for a step of
   // another universe which crosses to this one (`cross`).
   class Ledger:
-    val parts: java.util.concurrent.ConcurrentHashMap[Text, Liras.Part] =
-      java.util.concurrent.ConcurrentHashMap()
+    val parts: TrieMap[Text, Liras.Part] = TrieMap()
 
-    val paths: java.util.concurrent.ConcurrentHashMap[Text, List[(Text, Text)]] =
-      java.util.concurrent.ConcurrentHashMap()
+    val paths: TrieMap[Text, List[(Text, Text)]] = TrieMap()
 
     def part(module: Text, universe: Text): Optional[Liras.Part] =
-      parts.get(t"$module $universe") match
+      parts.getOrElse[Optional[Liras.Part]](t"$module $universe", Unset) match
         case part: Liras.Part => part
         case _                => Unset
 
     def path(module: Text, universe: Text): Optional[List[(Text, Text)]] =
-      paths.get(t"$module $universe") match
+      paths.getOrElse[Optional[List[(Text, Text)]]](t"$module $universe", Unset) match
         case path: List[(Text, Text)] @unchecked => path
         case _                                   => Unset
 
@@ -279,7 +271,7 @@ object Construction:
     ( using Stdio, Console, Environment, Monitor, Resident )
   :   Boolean =
 
-    val seen: java.util.HashSet[Advance] = java.util.HashSet()
+    val seen: TrieMap[Advance, Boolean] = TrieMap()
     val board: Optional[Board] = Boards.board(t"fury: pausing builds")
     watch.let(_.attend(board))
 
@@ -292,16 +284,15 @@ object Construction:
         if advance != null && only.lay(true)(_ == owner) then active.add(advance)
 
     def gauge(): Unit =
-      active.each(seen.add(_))
+      active.each { advance => seen(advance) = true }
       var done: Double = 0.0
       var over: Int = 0
 
-      seen.forEach: advance =>
-        if advance != null then
-          if advance.over then
-            done += 1.0
-            over += 1
-          else done += advance.state().complete.max(0.0).min(1.0)
+      seen.keys.foreach: advance =>
+        if advance.over then
+          done += 1.0
+          over += 1
+        else done += advance.state().complete.max(0.0).min(1.0)
 
       val count: Int = seen.size
       val steps: Text = if count == 1 then t"1 step" else t"$count steps"
@@ -321,7 +312,7 @@ object Construction:
     def waited(): Boolean =
       while !idle && !left do
         gauge()
-        try Thread.sleep(100) catch case _: Exception => ()
+        snooze(0.1*Second)
 
       gauge()
       idle
@@ -454,10 +445,9 @@ object Construction:
     // made from; where that is, is known once the step is done. A step is given a name in
     // the meantime, which stands for its output wherever a classpath is worked out before
     // the build has begun.
-    val placed: java.util.concurrent.ConcurrentHashMap[Plan.Step, Caching.Entry] =
-      java.util.concurrent.ConcurrentHashMap()
+    val placed: TrieMap[Plan.Step, Caching.Entry] = TrieMap()
 
-    def entry(step: Plan.Step): Optional[Caching.Entry] = placed.get(step) match
+    def entry(step: Plan.Step): Optional[Caching.Entry] = placed.getOrElse[Optional[Caching.Entry]](step, Unset) match
       case entry: Caching.Entry => entry
       case _                    => Unset
 
@@ -474,7 +464,7 @@ object Construction:
       entries.bind { entry => made.at(entry).lay(List[Plan.Step]())(List(_)) }
 
     def place(step: Plan.Step, entry: Caching.Entry): Unit =
-      placed.put(step, entry)
+      placed(step) = entry
       Caching.point(t"${kept(step)}/classes", entry.classes)
     val fetched: Text = Fetching.store
 
@@ -563,16 +553,16 @@ object Construction:
     // needs to run: a plugin is known, to the compiler and to itself, by the one file it is.
     // It is made once, when the first step to use the plugin starts, which is after the
     // plugin was built.
-    val jars: java.util.concurrent.ConcurrentHashMap[Text, Text] =
-      java.util.concurrent.ConcurrentHashMap()
+    val jars: TrieMap[Text, Text] = TrieMap()
+    val packing: Mutex = Mutex()
 
     def packaged(plugin: Plan.Step): Text =
       val entries: List[Text] = resolved(exports.at(plugin).or(Nil))
 
-      jars.computeIfAbsent
-        ( plugin.reference,
-          _ => Jars.assemble(entries, t"${kept(plugin)}/plugin.jar").or(entries.join(t":")) )
-      . nn
+      packing:
+        jars.getOrElseUpdate
+          ( plugin.reference,
+            Jars.assemble(entries, t"${kept(plugin)}/plugin.jar").or(entries.join(t":")) )
 
     // The artifact another is made of: that of the module its module assembles, at the path
     // it is assembled from.
@@ -717,11 +707,11 @@ object Construction:
 
     // The steps this build is waiting on, each by its name; and when the build was first
     // seen to be cancelled, which is 0 until it is.
-    val current: juc.ConcurrentHashMap[Text, Running] = juc.ConcurrentHashMap()
+    val current: TrieMap[Text, Running] = TrieMap()
     val halted: Atomic[Long] = Atomic(0L)
 
     def enrolled(running: Running): Running =
-      current.put(running.step.reference, running)
+      current(running.step.reference) = running
       running
 
     // A build which is cancelled leaves every step it is waiting on, and is overdue once it
@@ -734,8 +724,8 @@ object Construction:
         halted.replace(0L, now())
         val stopping: Atomic[Boolean] = Atomic(false)
 
-        current.values.nn.forEach: running =>
-          if running != null && running.leave() then stopping() = true
+        current.values.foreach: running =>
+          if running.leave() then stopping() = true
 
         !stopping() || now() - halted() >= grace
 
@@ -783,7 +773,7 @@ object Construction:
     // itself for the scheduler to learn from (`Telemetry`), and what is released whenever a
     // step it waits on has ended, so that the build need not ask each in turn.
     val policy: Scheduling.Policy = Scheduling.policy
-    val pulse: juc.Semaphore = juc.Semaphore(0)
+    val pulse: Pulse = Pulse()
 
     val telemetry: Telemetry.Recording =
       Telemetry.open(plan.label, plan.universe, policy.name, fresh, Scheduling.active)
@@ -793,7 +783,7 @@ object Construction:
       var bytes: Long = 0L
 
       files.each: file =>
-        bytes += (try java.nio.file.Files.size(java.nio.file.Paths.get(file.s)) catch case _: Exception => 0L)
+        bytes += Disk.size(file)
 
       bytes
 
@@ -871,7 +861,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
     // Each file a step needs by its address is fetched before anything is compiled, unless
     // it is kept already; `fetching` has those which this build had to fetch.
-    val fetching: java.util.HashSet[Text] = java.util.HashSet()
+    val fetching: TrieMap[Text, Boolean] = TrieMap()
 
     distinct:
       order.bind: step =>
@@ -881,7 +871,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     . each: address =>
         if Fetching.kept(fetched, address).absent then
           journal.line(t"fury: fetching $address")
-          fetching.add(address)
+          fetching(address) = true
           Fetching.fetch(fetched, address)
 
     // And so are the libraries of the universe, where the build is not for the JVM.
@@ -1021,18 +1011,16 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         weights.at(step.reference).or(0.0) <= 0.0 && !addresses.nil &&
           addresses.all(!fetching.contains(_))
 
-      val found: java.util.HashMap[Plan.Step, Set[Text]] = java.util.HashMap()
+      val found: TrieMap[Plan.Step, Set[Text]] = TrieMap()
 
       // What a step needs of the steps which are shown, through those which are not.
       def needs(step: Plan.Step): Set[Text] =
-        val known: Set[Text] | Null = found.get(step)
-
-        if known != null then known else
+        found.getOrElse[Optional[Set[Text]]](step, Unset).or:
           val direct: List[Text] = plan.steps.successors(step).to[List].bind: need =>
             if held(need) then needs(need).to[List] else List(need.reference)
 
           val all: Set[Text] = direct.to[Set]
-          found.put(step, all)
+          found(step) = all
           all
 
       val shown: List[Plan.Step] = order.filter(!held(_))
@@ -1065,7 +1053,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           gauge()
 
       follow.heed(progress)
-      val over: juc.CountDownLatch = juc.CountDownLatch(1)
+      val over: Latch = Latch()
 
       val task: Task[Dotty.Run] =
         scala.caps.unsafe.unsafeAssumePure:
@@ -1078,7 +1066,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             finally
               band.end(advance, now())
               gauge()
-              over.countDown()
+              over.release()
               pulse.release()
 
       enrolled(Running(step, task, count, Unset, over, () => follow.leave(), follow))
@@ -1199,7 +1187,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             telemetry.start(step.reference)
             val how: Atomic.Ref[Text] = Atomic.Ref(t"unknown")
             val took: Atomic[Long] = Atomic(-1L)
-            val over: juc.CountDownLatch = juc.CountDownLatch(1)
+            val over: Latch = Latch()
             val stop: Halting.Stop = lead.lay(Halting.Stop())(_.stop)
             val leave: () -> Boolean =
               lead.lay[() -> Boolean] { () => stop.stop(); true } { lead => () => lead.leave() }
@@ -1231,7 +1219,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                     telemetry.end(step.reference, t"here", how(), took())
                     band.end(advance, now())
                     gauge()
-                    over.countDown()
+                    over.release()
                     pulse.release()
 
             enrolled(Running(step, task, count, pending, over, leave))
@@ -1352,7 +1340,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
               lead.let(_.advance(progress))
               gauge()
 
-          val over: juc.CountDownLatch = juc.CountDownLatch(1)
+          val over: Latch = Latch()
           val stop: Halting.Stop = lead.lay(Halting.Stop())(_.stop)
           val leave: () -> Boolean =
             lead.lay[() -> Boolean] { () => stop.stop(); true } { lead => () => lead.leave() }
@@ -1428,7 +1416,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                   telemetry.end(recipe.step.reference, place(), how(), took())
                   band.end(advance, now())
                   gauge()
-                  over.countDown()
+                  over.release()
                   pulse.release()
 
           enrolled(Running(recipe.step, task, (files + javas).count { _ => true }, pending, over, leave))
@@ -1467,7 +1455,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       var left: Boolean = false
 
       while !ended && !left do
-        ended = running.over.await(50L, juc.TimeUnit.MILLISECONDS)
+        ended = running.over.await(50L)
         if !ended then left = overdue()
 
       current.remove(running.step.reference)
@@ -1546,15 +1534,14 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     // it, and how much of the build waits on it. A step's chain is its own weight and that of
     // the heaviest chain of the steps which need it, and its weight is the size of its
     // sources, until how long it takes is known.
-    val tasks: juc.ConcurrentHashMap[Text, Scheduling.Task] = juc.ConcurrentHashMap()
+    val tasks: TrieMap[Text, Scheduling.Task] = TrieMap()
 
     def survey(): Unit =
-      val dependents: juc.ConcurrentHashMap[Text, List[Text]] = juc.ConcurrentHashMap()
-      val chains: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
-      val sizes: juc.ConcurrentHashMap[Text, (Int, Long)] = juc.ConcurrentHashMap()
+      val dependents: TrieMap[Text, List[Text]] = TrieMap()
+      val chains: TrieMap[Text, Double] = TrieMap()
+      val sizes: TrieMap[Text, (Int, Long)] = TrieMap()
 
-      def size(file: Text): Long =
-        try java.nio.file.Files.size(java.nio.file.Paths.get(file.s)) catch case _: Exception => 0L
+      def size(file: Text): Long = Disk.size(file)
 
       order.each: step =>
         val files: List[Text] = recipes.at(step).lay(List[Text]()): recipe =>
@@ -1562,18 +1549,16 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
         var bytes: Long = 0L
         files.each { file => bytes += size(file) }
-        sizes.put(step.reference, (files.count { _ => true }, bytes))
+        sizes(step.reference) = (files.count { _ => true }, bytes)
 
         plan.steps.successors(step).to[List].each: need =>
-          dependents.put(need.reference, step.reference :: Optional(dependents.get(need.reference)).or(Nil))
+          dependents(need.reference) = step.reference :: dependents.getOrElse(need.reference, Nil)
 
       def chain(step: Text): Double =
-        val known: java.lang.Double | Null = chains.get(step)
-
-        if known != null then known.doubleValue else
+        chains.getOrElse[Optional[Double]](step, Unset).or:
           var most: Double = 0.0
-          Optional(dependents.get(step)).or(Nil).each { dependent => most = most.max(chain(dependent)) }
-          val bytes: Long = Optional(sizes.get(step)).lay(0L)(_(1))
+          dependents.getOrElse(step, Nil).each { dependent => most = most.max(chain(dependent)) }
+          val bytes: Long = sizes.getOrElse(step, (0, 0L))(1)
 
           // A chain is weighed in the seconds its steps take, where the policy has learned
           // them, and otherwise in the bytes of their sources.
@@ -1581,7 +1566,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             case Scheduling.Policy.Learned => labour(step, bytes)
             case _                         => bytes.toDouble + 1.0
 
-          chains.put(step, java.lang.Double.valueOf(own + most))
+          chains(step) = own + most
           own + most
 
       def labour(step: Text, bytes: Long): Double =
@@ -1589,11 +1574,11 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
       order.each: step =>
         val name: Text = step.reference
-        val (files, bytes) = Optional(sizes.get(name)).or((0, 0L))
-        val needed: Int = Optional(dependents.get(name)).or(Nil).count { _ => true }
+        val (files, bytes) = sizes.getOrElse(name, (0, 0L))
+        val needed: Int = dependents.getOrElse(name, Nil).count { _ => true }
         val work: Double = if policy == Scheduling.Policy.Learned then labour(name, bytes) else 0.0
         val task: Scheduling.Task = Scheduling.Task(name, files, bytes, needed, chain(name), work)
-        tasks.put(name, task)
+        tasks(name) = task
         telemetry.task(task, plan.steps.successors(step).to[List].map(_.reference))
 
     // The build, a step at a time. A step is ready once every step it needs has its verdict.
@@ -1614,7 +1599,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       var aimed: Int = 0
       var aimedAt: Int = -1
       var aimedWhen: Long = 0L
-      val begun0: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
+      val begun0: TrieMap[Text, Long] = TrieMap()
 
       def settled(step: Plan.Step): Boolean =
         plan.steps.successors(step).to[List].exists { need => !verdicts.defines(need) } == false
@@ -1634,14 +1619,14 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             else fresh || Caching.lookup(keyed(recipe, files, javas)).absent
 
       def tasked(step: Plan.Step): Scheduling.Task =
-        Optional(tasks.get(step.reference)).or(Scheduling.Task(step.reference, 0, 0L, 0, 0.0))
+        tasks.getOrElse(step.reference, Scheduling.Task(step.reference, 0, 0L, 0, 0.0))
 
       // How many steps at once the rest of the build is forecast to end soonest with. It is
       // worked out again when a step has ended or a second has passed, and not for every
       // step which is offered. A step being compiled is taken to have left what it has not
       // had time to do; one compiled before is counted as if it were not, until it is ready.
       def aim(): Int =
-        val now: Long = java.lang.System.currentTimeMillis
+        val now: Long = aviation.now().long
         val ended: Int = verdicts.size
 
         if aimed > 0 && ended == aimedAt && now - aimedWhen < 1000L then aimed else
@@ -1655,7 +1640,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
             val work: Double =
               if !begun then task.work else
-                val since: Long = Optional(begun0.get(step.reference)).lay(now)(_.longValue)
+                val since: Long = begun0.getOrElse(step.reference, now)
                 (task.work - (now - since)/1000.0*rate).max(task.work*0.1)
 
             val needs: List[Text] =
@@ -1709,7 +1694,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             verdicts = verdicts + Map(step -> verdict)
 
           case started: Running =>
-            begun0.put(step.reference, java.lang.Long.valueOf(java.lang.System.currentTimeMillis))
+            begun0(step.reference) = now()
             running = running + List(started)
 
       def conclude(ended: Running): Unit =
@@ -1737,7 +1722,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         halt.compiling() = locals()
 
         if next.present then next.let(begin(_)) else
-          val ended: Optional[Running] = running.seek(_.over.getCount == 0L)
+          val ended: Optional[Running] = running.seek(_.over.released)
 
           if ended.present then ended.let(conclude(_))
           else if running.nil then
@@ -1746,10 +1731,10 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             // none the build is over. A build which is paused, or which waits for one that
             // began before it, waits on.
             if ready.nil then over = true
-            else if held || Halting.elder(halt) > 0 then pulse.tryAcquire(50L, juc.TimeUnit.MILLISECONDS)
+            else if held || Halting.elder(halt) > 0 then pulse.await(50L)
             else ready.seek { _ => true }.let(begin(_))
           else if overdue() then running.seek { _ => true }.let(conclude(_))
-          else pulse.tryAcquire(50L, juc.TimeUnit.MILLISECONDS)
+          else pulse.await(50L)
 
       verdicts
 
@@ -1758,8 +1743,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     val unlinked: Atomic[Int] = Atomic(0)
 
     // The key of each artifact, by its name, for one which is made of another.
-    val keys: java.util.concurrent.ConcurrentHashMap[Text, Text] =
-      java.util.concurrent.ConcurrentHashMap()
+    val keys: TrieMap[Text, Text] = TrieMap()
 
     def link(verdicts: Map[Plan.Step, Verdict]): Unit = products.each: (step, product) =>
       val name: Text = t"${step.reference} ${product.path}"
@@ -1785,7 +1769,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         // Nothing is linked while the daemon is paused.
         while halt.held && !cancelled do
           gauge()
-          pulse.tryAcquire(200L, juc.TimeUnit.MILLISECONDS)
+          pulse.await(200L)
 
         linking() = name
         gauge()
@@ -1820,9 +1804,9 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                 native(0).map { directory => t"at $directory" } +
                 wit(origin).lay(List[Text]()) { wit => List(t"wit ${Caching.digest(wit)}") } +
                 android(step).lay(List[Text]()) { jar => List(t"platform ${Caching.digest(jar)}") } +
-                source.lay(List[Text]()) { (from, part) => List(t"of ${keys.getOrDefault(t"${from.reference} ${part.path}", t"").nn}") } )
+                source.lay(List[Text]()) { (from, part) => List(t"of ${keys.getOrElse(t"${from.reference} ${part.path}", t"")}") } )
 
-        keys.put(name, key)
+        keys(name) = key
         val file: Text = place(step, product)
         val had: Optional[Text] = if fresh || !native(1).nil then Unset else Caching.artifact(key)
         val began: Long = now()
@@ -1923,16 +1907,13 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         // while there is a board its gauges are painted several times a second.
         val ticking: Atomic[Boolean] = Atomic(true)
 
-        val tick: Runnable = () =>
-          while ticking() do
-            try
-              Thread.sleep(100)
-              gauge()
-            catch case _: Exception => ()
+        val ticker: Task[Unit] =
+          scala.caps.unsafe.unsafeAssumePure:
+            async:
+              while ticking() do
+                snooze(0.1*Second)
+                if ticking() then try gauge() catch case _: Exception => ()
 
-        val thread = Thread(tick, "fury-gauges")
-        thread.setDaemon(true)
-        thread.start()
         try carried() finally ticking() = false
 
     // The work holds the monitor the board's painter is also given, which the two do not
@@ -1997,15 +1978,15 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
                     Liras.Atoms.Sought(classpath(recipe)) )
                 ( Liras.Atoms.Filed(_) )
 
-            ledger.parts.put(t"${step.reference} ${plan.universe}", Liras.Part(plan.universe, entry.classes, atoms))
+            ledger.parts(t"${step.reference} ${plan.universe}") = Liras.Part(plan.universe, entry.classes, atoms)
 
             val entries: List[Text] = exports.at(step).or(Nil)
 
             val before: List[(Text, Text)] =
-              among(entries).bind { part => placed.get(part) match { case kept: Caching.Entry => List((kept.classes, kept.content)); case _ => List[(Text, Text)]() } } +
+              among(entries).bind { part => placed.getOrElse[Optional[Caching.Entry]](part, Unset) match { case kept: Caching.Entry => List((kept.classes, kept.content)); case _ => List[(Text, Text)]() } } +
                 (entries.filter(!made.defines(_)) + standard).map { file => (file, Caching.digest(file)) }
 
-            ledger.paths.put(t"${step.reference} ${plan.universe}", before)
+            ledger.paths(t"${step.reference} ${plan.universe}") = before
 
       val count: Text = if steps == 1 then t"1 step" else t"$steps steps"
       Out.println(t"fury: built ${plan.label}: $count$again$artifacts in $time, into $home")

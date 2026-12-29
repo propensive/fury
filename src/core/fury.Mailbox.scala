@@ -62,3 +62,45 @@ final class Mailbox[item]:
         ()
 
     next
+
+// Something which happens once, and is waited for: by as many as wait, each for as long as
+// it says, or until it happens.
+final class Latch:
+  private val mutex: Mutex = Mutex()
+  private val changed: Mutex.Condition = mutex.condition()
+  private val done: Atomic[Boolean] = Atomic(false)
+
+  def release(): Unit = mutex:
+    done() = true
+    changed.broadcast()
+
+  def released: Boolean = done()
+
+  // Whether it had happened when `millis` had passed, or before.
+  def await(millis: Long): Boolean = mutex:
+    val limit: Long = now().long + millis
+    while !done() && now().long < limit do changed.await((limit - now().long).max(1L))
+    done()
+
+  def await(): Unit = mutex(changed.until(done()))
+
+// Something which happens again and again, and is waited for by one: each time it happens
+// is waited for once, and one which happened while nobody waited is found by whoever waits
+// next.
+final class Pulse:
+  private val mutex: Mutex = Mutex()
+  private val changed: Mutex.Condition = mutex.condition()
+  private val beats: Atomic[Int] = Atomic(0)
+
+  def release(): Unit = mutex:
+    beats.since(_ + 1)
+    changed.signal()
+
+  // Whether it happened within `millis`.
+  def await(millis: Long): Boolean = mutex:
+    val limit: Long = now().long + millis
+    while beats() <= 0 && now().long < limit do changed.await((limit - now().long).max(1L))
+
+    if beats() <= 0 then false else
+      beats.since(_ - 1)
+      true
