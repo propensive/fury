@@ -59,13 +59,19 @@ import soundness.*
 // has allocated, this process's CPU time in nanoseconds and the JIT compiler's time, each
 // since the daemon started; and the machine's free memory.
 object Telemetry:
-  private def home: String = java.lang.System.getProperty("user.home").nn
+  // A file which Fury keeps for this machine and cannot make again, by its names beneath
+  // Fury's state directory, which is Pyrocosm's to place (`Fury.statePath`):
+  // `$XDG_STATE_HOME/fury`, which is `~/.local/state/fury` where that is not set. The
+  // daemon's own environment is asked, and no invocation's: what is kept there is the
+  // daemon's, whichever command started it, and is read before any command is run.
+  def kept(names: Text*): java.nio.file.Path =
+    import environments.javaBaseEnvironment
+    java.nio.file.Paths.get(unsafely(Fury.statePath(names*).assume).encode.s).nn
 
   val machine: Text =
     try java.net.InetAddress.getLocalHost.nn.getHostName.nn.tt catch case _: Exception => t"localhost"
 
-  def file: java.nio.file.Path =
-    java.nio.file.Paths.get(home, ".local", "state", "fury", "telemetry", machine.s+".log").nn
+  def file: java.nio.file.Path = kept(t"telemetry", t"$machine.log")
 
   private val system: com.sun.management.OperatingSystemMXBean =
     jlm.ManagementFactory.getOperatingSystemMXBean.asInstanceOf[com.sun.management.OperatingSystemMXBean]

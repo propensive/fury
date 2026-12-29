@@ -135,7 +135,8 @@ A number of steps it has hardly seen it tries, which is how it finds where more 
 helping. Another program's load counts as so many steps, but only what is beyond the load other
 programs usually have while this machine builds, since some of that the build itself
 causes. Nothing more is started while the daemon's heap is nearly full. What it has learned is kept in
-`~/.local/state/fury/model`, one file for each machine, and may be deleted.
+`~/.local/state/fury/model`, one file for each machine, and may be deleted. It is beneath
+`XDG_STATE_HOME` where that is set, as everything Fury keeps of this machine is.
 
 A step with nothing to compile, or which was compiled before, takes no room and is never
 kept waiting. Steps given to another machine of a [swarm](swarm.md) are counted against

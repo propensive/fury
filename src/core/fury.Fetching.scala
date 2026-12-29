@@ -38,7 +38,6 @@ import charsets.utf8Charset
 import errorDiagnostics.emptyDiagnostics
 import filesystemBackends.javaBaseFilesystem
 import parsing.trackPositions
-import systems.javaBaseSystem
 import textSanitizers.skipSanitizer
 import pyrocosm.{Filing, Tool}
 
@@ -58,8 +57,7 @@ object Fetching:
   private def sha256(bytes: scala.Array[Byte]): Text =
     hex(java.security.MessageDigest.getInstance("SHA-256").nn.digest(bytes).nn)
 
-  def store(using Environment): Text =
-    unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"fetch").encode
+  def store(using Environment): Text = unsafely(Fury.cachePath(t"fetch").assume).encode
 
   private def name(address: Text): Text = address.s.substring(address.s.lastIndexOf('/') + 1).nn.tt
 

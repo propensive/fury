@@ -39,7 +39,6 @@ import soundness.*
 
 import filesystemBackends.javaBaseFilesystem
 import probates.cancelProbate
-import systems.javaBaseSystem
 import threads.platformThreads
 import pyrocosm.{Block, Board, Boards, Digests, Filing, Notices, TerminalRenderer, Tool}
 import pyrocosm.Boards.{show as showBoard}
@@ -241,7 +240,7 @@ object Construction:
         case _                                   => Unset
 
   // Where the scripts a macro links of a step's quotes are kept, between builds.
-  def scripts(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"scripts").encode
+  def scripts(using Environment): Text = unsafely(Fury.cachePath(t"scripts").assume).encode
 
   // Waits for every step which is being compiled to end, once the daemon is paused and no
   // more are started: behind a board with one gauge, of how far those steps have got
@@ -305,7 +304,7 @@ object Construction:
 
           . protect(board.showBoard()(work()))
 
-  def store(using Environment): Text = unsafely(Xdg.cacheHome[Path on Linux] / t"fury" / t"build").encode
+  def store(using Environment): Text = unsafely(Fury.cachePath(t"build").assume).encode
 
   // Where what is built of the build file in a directory is kept.
   def home(root: Text)(using Environment): Text = t"$store/${Digests.of(root)}"

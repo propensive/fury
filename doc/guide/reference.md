@@ -258,6 +258,11 @@ row  `~/.cache/fury/build`           what each project's steps made, and its art
 row  `~/.cache/fury/store`           the cache, as LIRA files
 row  `~/.cache/fury/classes`         the cache, unpacked for the compiler
 row  `~/.cache/fury/fetch`           files from beyond the build
+row  `~/.local/state/fury/schedule`  how builds are scheduled, as `fury schedule` last said
+row  `~/.local/state/fury/model`     what the `learned` schedule has learned, a file for each machine
+row  `~/.local/state/fury/telemetry` what builds measure of themselves, a file for each machine
 ```
 
-The cache directory is `~/.cache` unless `XDG_CACHE_HOME` says another.
+The cache directory is `~/.cache` unless `XDG_CACHE_HOME` says another, and the state
+directory `~/.local/state` unless `XDG_STATE_HOME` does, as the daemon's environment has
+them when it starts.

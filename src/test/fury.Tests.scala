@@ -2566,3 +2566,27 @@ project plays
         List(NoPlan, EditFailed).map(_.code)
 
       . assert(_ == List(32, 33))
+
+    suite(m"Where Fury keeps what it makes"):
+      test(m"what can be made again is beneath the cache directory the environment names"):
+        given Environment = name => if name == t"XDG_CACHE_HOME" then t"/elsinore/cache" else Unset
+
+        val cached: List[Text] = List(Caching.store, Caching.worked, Fetching.store)
+        cached + List(Construction.store, Construction.scripts)
+
+      . assert:
+          _ == List
+                ( t"/elsinore/cache/fury/store", t"/elsinore/cache/fury/classes",
+                  t"/elsinore/cache/fury/fetch", t"/elsinore/cache/fury/build",
+                  t"/elsinore/cache/fury/scripts" )
+
+      test(m"what cannot be made again is beneath Fury's state directory, by its names"):
+        import environments.javaBaseEnvironment
+        import systems.javaBaseSystem
+
+        val state: Text = Xdg.stateHome[Path on Linux].encode
+
+        List(Telemetry.kept(t"schedule"), Telemetry.kept(t"model", t"yorick.tsv")).map: file =>
+          file.toString.tt.sub(state, t"<state>")
+
+      . assert(_ == List(t"<state>/fury/schedule", t"<state>/fury/model/yorick.tsv"))
