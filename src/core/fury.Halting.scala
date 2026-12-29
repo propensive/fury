@@ -77,7 +77,7 @@ object Halting:
 
     private[Halting] val id: Long = serial.since(_ + 1L)
     private val asked: Atomic[Boolean] = Atomic(false)
-    val began: Long = java.lang.System.currentTimeMillis
+    val began: Long = aviation.now().long
 
     def stopped: Boolean = asked()
     def stop(): Unit = asked() = true

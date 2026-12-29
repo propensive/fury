@@ -280,8 +280,8 @@ object Construction:
     // How far the steps which were being compiled have got: each counts alike, one which
     // has ended as done.
     def active: List[Advance] = List.build[Advance]: active =>
-      Band.active.forEach: (advance, owner) =>
-        if advance != null && only.lay(true)(_ == owner) then active.add(advance)
+      Band.active.foreach: (advance, owner) =>
+        if only.lay(true)(_ == owner) then active.add(advance)
 
     def gauge(): Unit =
       active.each { advance => seen(advance) = true }

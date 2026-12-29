@@ -117,8 +117,8 @@ object Dotty:
     ( using Monitor )
   :   Run =
 
-    val started: Long = java.lang.System.currentTimeMillis
-    def elapsed: Long = java.lang.System.currentTimeMillis - started
+    val started: Long = aviation.now().long
+    def elapsed: Long = aviation.now().long - started
     def refused: Run = Run(Compiler.Result.Failure, Nil, elapsed)
 
     val only: Optional[Text] = sources.keys.to[List] match
@@ -141,7 +141,7 @@ object Dotty:
 
   // A launcher's jar need not be named as one, so an entry is what it is on disk.
   private def entry(path: Text): Classpath.Entry.Directory | Classpath.Entry.Jar =
-    if java.nio.file.Files.isDirectory(java.nio.file.Path.of(path.s)) || path.ends(t"/")
+    if Disk.directory(path) || path.ends(t"/")
     then Classpath.Entry.Directory(path)
     else Classpath.Entry.Jar(path)
 
@@ -200,8 +200,8 @@ object Dotty:
     ( using Monitor )
   :   Run =
 
-    val started: Long = java.lang.System.currentTimeMillis
-    def elapsed: Long = java.lang.System.currentTimeMillis - started
+    val started: Long = aviation.now().long
+    def elapsed: Long = aviation.now().long - started
     val scalac = Scalac[3.9](List(Scalac.Option[3.9](options*)))
 
     // A compiler which cannot be had, or will not take its options, has not compiled.

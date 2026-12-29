@@ -36,8 +36,6 @@ import soundness.*
 
 import sortingAlgorithms.timsort
 
-import java.util.concurrent as juc
-
 // The builds this daemon has carried out and is carrying out, for whatever watches them: the
 // web front-end shows each as a chart of its steps. A build tells its `Watch` how far each
 // step's compiler has got and how each step ended, and nothing of what is watching; what
@@ -66,8 +64,8 @@ object Builds:
       val weights: Map[Text, Double],
       val name:    Text = t"" ):
 
-    private val standings: juc.ConcurrentHashMap[Text, Standing] = juc.ConcurrentHashMap()
-    private val fractions: juc.ConcurrentHashMap[Text, java.lang.Double] = juc.ConcurrentHashMap()
+    private val standings: TrieMap[Text, Standing] = TrieMap()
+    private val fractions: TrieMap[Text, Double] = TrieMap()
     private val revisions: Atomic[Long] = Atomic(0L)
     private val outcomes: Atomic.Ref[Text] = Atomic.Ref(t"")
     private val endings: Atomic[Long] = Atomic(0L)
@@ -77,28 +75,27 @@ object Builds:
 
     // The steps which are watched: a build may have others, which it left out as no work of
     // its own, and what it says of those is not kept.
-    private val watched: java.util.HashSet[Text] = java.util.HashSet()
-    steps.nodes.each(watched.add(_))
+    private val watched: Set[Text] = steps.nodes
 
     // A step's compiler has got as far as `complete`, of one.
     def advance(step: Text, complete: Double): Unit =
-      if watched.contains(step) then
-        standings.put(step, Standing.Compiling)
-        fractions.put(step, java.lang.Double.valueOf(complete.max(0.0).min(1.0)))
+      if watched.has(step) then
+        standings(step) = Standing.Compiling
+        fractions(step) = complete.max(0.0).min(1.0)
         revisions.since(_ + 1L)
 
     // A step has ended, as `standing`.
     def end(step: Text, standing: Standing): Unit =
-      if watched.contains(step) then
-        standings.put(step, standing)
-        if standing == Standing.Done then fractions.put(step, java.lang.Double.valueOf(1.0))
+      if watched.has(step) then
+        standings(step) = standing
+        if standing == Standing.Done then fractions(step) = 1.0
         finished.since(_ + 1)
         revisions.since(_ + 1L)
 
     // The build is over, as `outcome`. It is over only once.
     def close(outcome: Text): Unit =
       if outcomes.replace(t"", outcome) then
-        endings() = java.lang.System.currentTimeMillis
+        endings() = aviation.now().long
         revisions.since(_ + 1L)
 
     def revision: Long = revisions()
@@ -109,13 +106,10 @@ object Builds:
     // How long the build has taken, or took, in milliseconds.
     def elapsed: Long =
       val end: Long = endings()
-      (if end == 0L then java.lang.System.currentTimeMillis else end) - started
+      (if end == 0L then aviation.now().long else end) - started
 
-    def standing(step: Text): Standing = standings.getOrDefault(step, Standing.Waiting).nn
-
-    def completion(step: Text): Double =
-      val fraction: java.lang.Double | Null = fractions.get(step)
-      if fraction == null then 0.0 else fraction.doubleValue
+    def standing(step: Text): Standing = standings.getOrElse[Standing](step, Standing.Waiting)
+    def completion(step: Text): Double = fractions.getOrElse[Double](step, 0.0)
 
     // The steps which stand as `standing`, in the order of their names.
     def standing(standing: Standing): List[Text] =
@@ -128,7 +122,16 @@ object Builds:
       val done: Double = all.fold(0.0) { (sum, step) => sum + weights.at(step).or(0.0)*completion(step) }
       if total <= 0.0 then (if count == 0 then 1.0 else ended.toDouble/count) else done/total
 
-  private val watches: juc.ConcurrentLinkedDeque[Watch] = juc.ConcurrentLinkedDeque()
+  private val watches: Atomic.Ref[List[Watch]] = Atomic.Ref(Nil)
+  private val mutex: Mutex = Mutex()
+
+  // The first `count` of a list.
+  private def first[item](list: List[item], count: Int): List[item] =
+    var seen: Int = 0
+
+    list.filter: _ =>
+      seen += 1
+      seen <= count
   private val serial: Atomic[Long] = Atomic(0L)
 
   // A build which is starting, of the build file in `root`: its steps, each named by its
@@ -140,10 +143,9 @@ object Builds:
     val number: Long = serial.since(_ + 1L)
 
     val watch =
-      new Watch(t"$number", label, root, java.lang.System.currentTimeMillis, steps, weights, name)
+      new Watch(t"$number", label, root, aviation.now().long, steps, weights, name)
 
-    watches.addFirst(watch)
-    while watches.size > kept do watches.pollLast()
+    mutex(watches() = first(watch :: watches(), kept))
     watch
 
   // One asking for a build, at a terminal or from elsewhere, for as long as it is carried
@@ -162,18 +164,18 @@ object Builds:
       val artifacts: List[Text],
       val fresh:     Boolean ):
 
-    val started: Long = java.lang.System.currentTimeMillis
+    val started: Long = aviation.now().long
     val halt: Atomic[Boolean] = Atomic(false)
 
-    private val opened: juc.ConcurrentLinkedQueue[Watch] = juc.ConcurrentLinkedQueue()
+    private val opened: Atomic.Ref[List[Watch]] = Atomic.Ref(Nil)
     private val outcomes: Atomic.Ref[Text] = Atomic.Ref(t"")
     private val reasons: Atomic.Ref[Text] = Atomic.Ref(t"")
     private val endings: Atomic[Long] = Atomic(0L)
 
-    def note(watch: Watch): Unit = opened.add(watch)
+    def note(watch: Watch): Unit = opened.since(watch :: _)
 
     // The watches opened so far, the first first.
-    def watches: List[Watch] = List.build: all => opened.forEach { watch => all.add(watch.nn) }
+    def watches: List[Watch] = opened().reverse
 
     def outcome: Text = outcomes()
     def reason: Text = reasons()
@@ -182,7 +184,7 @@ object Builds:
     // How long it has taken, or took, in milliseconds.
     def elapsed: Long =
       val end: Long = endings()
-      (if end == 0L then java.lang.System.currentTimeMillis else end) - started
+      (if end == 0L then aviation.now().long else end) - started
 
     // Whether this is an asking for the same as another would be.
     def same
@@ -200,10 +202,11 @@ object Builds:
     def close(outcome: Text, reason: Text): Unit =
       if outcomes.replace(t"", outcome) then
         reasons() = reason
-        endings() = java.lang.System.currentTimeMillis
-        askings.remove(this)
+        endings() = aviation.now().long
+        val over: Asking = this
+        askings.since(_.filter(_ != over))
 
-  private val askings: juc.ConcurrentLinkedDeque[Asking] = juc.ConcurrentLinkedDeque()
+  private val askings: Atomic.Ref[List[Asking]] = Atomic.Ref(Nil)
 
   // An asking which is starting, known from now until it is over to any other for the same.
   def ask
@@ -215,7 +218,7 @@ object Builds:
   :   Asking =
 
     val asking: Asking = Asking(root, targets, universe, artifacts, fresh)
-    askings.addFirst(asking)
+    askings.since(asking :: _)
     asking
 
   // The asking for the same which is being carried out, where there is one: the first of
@@ -228,13 +231,8 @@ object Builds:
       fresh:     Boolean )
   :   Optional[Asking] =
 
-    val running: List[Asking] =
-      List.build: all => askings.forEach { asking => all.add(asking.nn) }
-
-    running.reverse.seek: asking =>
+    askings().reverse.seek: asking =>
       asking.running && asking.same(root, targets, universe, artifacts, fresh)
 
   // Every build which is kept, the newest first.
-  def all: List[Watch] =
-    List.build: all =>
-      watches.forEach { watch => all.add(watch.nn) }
+  def all: List[Watch] = watches()

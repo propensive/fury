@@ -32,8 +32,6 @@
                                                                                                   */
 package fury
 
-import java.util.concurrent as juc
-
 import soundness.*
 
 // How far the compiler of a step has got, and at what, while it runs: written by its task, and
@@ -58,6 +56,7 @@ final class Advance(val step: Plan.Step):
 // without waiting.
 final class Band(linger: Long = 500L, owner: Text = t""):
   private val rows: Atomic.Ref[List[Advance]] = Atomic.Ref(Nil)
+  private val mutex: Mutex = Mutex()
   private val shrunk: Atomic[Long] = Atomic(0L)
 
   // Of some rows, that whose step ended first.
@@ -69,9 +68,9 @@ final class Band(linger: Long = 500L, owner: Text = t""):
 
     first
 
-  def begin(step: Plan.Step): Advance = synchronized:
+  def begin(step: Plan.Step): Advance = mutex:
     val advance: Advance = Advance(step)
-    Band.active.put(advance, owner)
+    Band.active(advance) = owner
     val known: List[Advance] = rows()
 
     rows() =
@@ -85,7 +84,7 @@ final class Band(linger: Long = 500L, owner: Text = t""):
     Band.active.remove(advance)
 
   // The rows at a moment, once any which is due to go by then has gone.
-  def shown(now: Long): List[Advance] = synchronized:
+  def shown(now: Long): List[Advance] = mutex:
     val known: List[Advance] = rows()
 
     if now - shrunk() >= linger then
@@ -98,4 +97,4 @@ final class Band(linger: Long = 500L, owner: Text = t""):
 object Band:
   // Every step which is being compiled, and the name of the build it is compiled for: what
   // a pause waits for.
-  val active: juc.ConcurrentHashMap[Advance, Text] = juc.ConcurrentHashMap()
+  val active: TrieMap[Advance, Text] = TrieMap()

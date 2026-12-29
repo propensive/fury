@@ -260,7 +260,7 @@ object Building:
   // it was come to: by this two askings are known to be of the same build file.
   def root(directory: Text): Text =
     val found: Text = Buildfile.locate(directory).let(_.parent).let(_.encode).or(directory)
-    safely(java.io.File(found.s).getCanonicalPath.nn.tt).or(found)
+    pyrocosm.Filing.canonical(found)
 
   // The build, for whoever asked for it at a terminal. It is known for as long as it is
   // carried out (`Builds.ask`), so that another asking for the same can be referred to it.
@@ -525,22 +525,16 @@ object Building:
   // whose atoms cannot be made, or whose sections do not have one interface, is not made:
   // a file which says nothing of its module's interface is not one to release.
   private def filed(target: Text, path: Text, parts: List[Liras.Part], file: Text)(using Stdio): Boolean =
-    val began: Long = java.lang.System.nanoTime
+    val began: Long = monotonic().long
     val name: Text = t"$target $path"
-    def took: Text = t"${(java.lang.System.nanoTime - began)/1000000L}ms"
+    def took: Text = t"${(monotonic().long - began)/1000000L}ms"
 
     if parts.nil then
       Err.println(t"  ✗ $name: not made, since nothing was built for it")
       false
     else Liras.assemble(target, parts, Dotty.version, false) match
       case Liras.Made.File(data, _) =>
-        val written: Boolean =
-          try
-            val place = java.nio.file.Paths.get(file.s).nn
-            java.nio.file.Files.createDirectories(place.getParent.nn)
-            java.nio.file.Files.write(place, Array.unsafeJvm(data))
-            true
-          catch case _: Exception => false
+        val written: Boolean = Disk.replace(file, data)
 
         val sections: Text = parts.map(_.universe).join(t", ")
 

@@ -177,13 +177,13 @@ object Watching:
 
     def refresh(): Unit = synchronized:
       val latest: Long = watch.revision
-      val began: Long = java.lang.System.currentTimeMillis
+      val began: Long = aviation.now().long
       val due: Boolean = !watch.running || began - drawn >= fastest.max(cost*share)
 
       if latest != revision && due then
         revision = latest
         plot.show(chart.drawing)
-        drawn = java.lang.System.currentTimeMillis
+        drawn = aviation.now().long
         cost = drawn - began
 
   // Beyond its own pages the front-end answers `/mcp`, as the MCP server: a hub older than
