@@ -176,21 +176,8 @@ object Hashes:
 
       . protect(source.load[Tel].root)
 
-    // The document puts an empty line after a line it has given its first child, which is
-    // one more than was there: the line after each hash is taken away again.
-    def tidied(text: Text): Text =
-      val written: Set[Text] = hashes.map { (_, hash) => t"hash $hash" }.to[Set]
-      var after: Boolean = false
-
-      val lines: List[Text] = text.cut(t"\n").filter: line =>
-        val spare: Boolean = after && line.trim == t""
-        after = written.has(line.trim)
-        !spare
-
-      lines.join(t"\n")
-
     parsed.let: document =>
-      safely(Tel.Mutation(document, insertions)).let(_.show).let(tidied(_))
+      safely(Tel.Mutation(document, insertions)).let(_.show)
 
   def run(directory: Text)(using Stdio, Environment): Outcome =
     Buildfile.in(directory).lay[Outcome](Check.missing(directory)): reading =>
