@@ -74,6 +74,15 @@ object ui:
   val Cache = Subcommand("cache", "say what is kept of earlier builds, or clear it")
   val Clear = Subcommand("clear", "delete everything which is kept of earlier builds")
 
+  // The port the daemon takes the work of other machines' Furies on (`Farm.service`, which
+  // declares it): `--work-port`, or `work-port` in a configuration, and Pyrocosm's port for
+  // it where neither says. What is written for it must be a port (`Ports.parse`), or the
+  // service is not started, and every command says so.
+  val WorkPort: Tool.PortSetting =
+    Tool.port
+      ( t"workPort", pyrocosm.Ports.furyWork,
+        t"the port on which the daemon takes the work of other machines" )
+
   // The subcommands which are Fury's own, as its usage lists them: each is matched in
   // `dispatch`, which is what offers it as a command line is completed, and none may be the
   // name of a command of a build file (`Commanding.reserved`).

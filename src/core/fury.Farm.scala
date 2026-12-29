@@ -766,9 +766,14 @@ object Farm:
   // its machines take each other's work.
   val service: Tool.Service = new Tool.Service:
     def keyword: Text = t"work"
-    def portKeyword: Text = t"workPort"
-    def port: Int = Handoff.port
+    def portKeyword: Text = fury.ui.WorkPort.setting.name
+    def port: Int = fury.ui.WorkPort.default
     override def always: Boolean = true
+
+    // The port is a setting like any other, with a flag, `--work-port`, which the daemon is
+    // started with by the command that starts it; `work-port` in a configuration is for
+    // every daemon.
+    override def declared: List[Setting of Text] = List(fury.ui.WorkPort.setting)
 
     @scala.caps.unsafe.untrackedCaptures
     @volatile

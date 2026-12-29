@@ -179,9 +179,9 @@ object CompletionTests extends Suite(m"Fury completion tests"):
       . assert(_ == (List(t"plays/hamlet"), false, List(t"--no-cache", t"-x")))
 
       test(m"an option of a service of the daemon's is taken, with its value"):
-        val port: Setting of Text = Setting[Text](t"workPort", t"a port")
         given Completion = completion(List(t"--work-port", t"8094", t"plays/hamlet"))
-        val asked: Building.Asked = Building.asked(summon[Completion].arguments, Unset, List(port))
+        val arguments: List[Argument] = summon[Completion].arguments
+        val asked: Building.Asked = Building.asked(arguments, Unset, Fury.serviceSettings)
         (asked.operands, asked.strays)
 
       . assert(_ == (List(t"plays/hamlet"), Nil))

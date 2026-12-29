@@ -2590,3 +2590,12 @@ project plays
           file.toString.tt.sub(state, t"<state>")
 
       . assert(_ == List(t"<state>/fury/schedule", t"<state>/fury/model/yorick.tsv"))
+
+    suite(m"Ports"):
+      test(m"the port work is taken on is Pyrocosm's for it, and a setting its service declares"):
+        ( Farm.service.port, Handoff.port, Farm.service.portKeyword,
+          Farm.service.declared.map(_.name), Fury.serviceSettings.map(_.name) )
+
+      . assert:
+          _ == ( pyrocosm.Ports.furyWork, pyrocosm.Ports.furyWork, t"workPort", List(t"workPort"),
+                 List(t"workPort") )
