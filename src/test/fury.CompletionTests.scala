@@ -395,6 +395,90 @@ object CompletionTests extends Suite(m"Fury completion tests"):
 
       . assert(_ == List(t"--only"))
 
+    suite(m"`fury init`"):
+      def resource(template: Text, path: Text): Optional[Text] =
+        pyrocosm.Resources.text(t"templates/$template/$path")
+
+      // What is in a directory once a template has been asked for there, beside what the
+      // command said of itself.
+      def initialized(template: Text, force: Boolean, before: List[Text] = Nil)
+      :   (Boolean, List[Text]) =
+
+        Filing.temporary: scratch =>
+          val root: Text = scratch.encode
+          before.each { path => Disk.replace(t"$root/$path", t"kept") }
+          val outcome = Initializing.run(root, template, force)
+          (outcome == Exit.Ok, Disk.beneath(root).map(_.skip(root.length + 1)).order(_.s))
+
+      test(m"every template has a build file, and a source, and each file is in the jar"):
+        Initializing.templates.map: template =>
+          val files = Initializing.files(template.name)
+
+          ( files.has(t"build.tel"), files.exists(_.ends(t".scala")),
+            files.all(resource(template.name, _).present) )
+
+      . assert(_ == Initializing.templates.map { _ => (true, true, true) })
+
+      test(m"the templates are those the repository has"):
+        Initializing.templates.map(_.name)
+
+      . assert(_ == List(t"jar", t"js", t"native", t"android"))
+
+      test(m"the build file of every template is one with nothing wrong with it"):
+        Initializing.templates.bind: template =>
+          resource(template.name, t"build.tel").lay(List(t"absent")): source =>
+            Buildfile.examine(source, t"build.tel").findings.map(_.message)
+
+      . assert(_ == Nil)
+
+      test(m"a template is written into an empty directory as it is in the repository"):
+        Filing.temporary: scratch =>
+          val root: Text = scratch.encode
+          val outcome = Initializing.run(root, t"jar", false)
+
+          ( outcome == Exit.Ok, Disk.beneath(root).map(_.skip(root.length + 1)).order(_.s),
+            Disk.text(t"$root/build.tel") == resource(t"jar", t"build.tel"),
+            Disk.text(t"$root/src/app/hello.Main.scala")
+              == resource(t"jar", t"src/app/hello.Main.scala") )
+
+      . assert(_ == (true, List(t"build.tel", t"src/app/hello.Main.scala"), true, true))
+
+      test(m"what begins with a dot does not make a directory one which is not empty"):
+        initialized(t"js", false, List(t".git/config", t".gitignore"))
+
+      . assert:
+          _ == ( true,
+                 List(t".git/config", t".gitignore", t"build.tel", t"src/app/hello.Main.scala") )
+
+      test(m"nothing is written beside another file, unless it is forced"):
+        ( initialized(t"jar", false, List(t"notes.txt")),
+          initialized(t"jar", true, List(t"notes.txt")) )
+
+      . assert:
+          _ == ( (false, List(t"notes.txt")),
+                 (true, List(t"build.tel", t"notes.txt", t"src/app/hello.Main.scala")) )
+
+      test(m"no file is written over, though it is forced, and then none is written"):
+        Filing.temporary: scratch =>
+          val root: Text = scratch.encode
+          Disk.replace(t"$root/src/app/hello.Main.scala", t"kept")
+          val outcome = Initializing.run(root, t"jar", true)
+
+          ( outcome == Exit.Ok, Disk.exists(t"$root/build.tel"),
+            Disk.text(t"$root/src/app/hello.Main.scala") )
+
+      . assert(_ == (false, false, t"kept"))
+
+      test(m"a template which there is none of is refused, and nothing is written"):
+        initialized(t"cobol", true)
+
+      . assert(_ == (false, Nil))
+
+      test(m"`init` is a subcommand of Fury's own, which no build file's command may be"):
+        (fury.ui.own.map(_.name).has(t"init"), Commanding.reserved.has(t"init"))
+
+      . assert(_ == (true, true))
+
     suite(m"What the suite leaves behind"):
       test(m"no thread the suite started is still running when it ends"):
         Leftovers.threads()

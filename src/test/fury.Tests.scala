@@ -1377,7 +1377,7 @@ project plays
         ( Scalanative.addresses.count { _ => true },
           Scalanative.addresses.filter(!Scalanative.hashes.defines(_)) )
 
-      . assert(_ == (8, Nil))
+      . assert(_ == (9, Nil))
 
       test(m"a module which names one universe, and not the JVM, is built for it"):
         val source: Text =
@@ -1436,6 +1436,76 @@ project plays
                  List
                   ( t"-experimental", t"-Yexplicit-nulls", t"-Ycc-new", t"-Xmax-inlines", t"64",
                     t"-language:experimental.captureChecking" ) )
+
+      // A build whose compiler is `proscala`, with what is said of it written beneath.
+      def soundly(said: List[Text], module: List[Text] = Nil): Text =
+        ( List(t"tel 1.0", t"", t"toolchain tools", t"  tool proscala") + said +
+            List(t"", t"project plays", t"  use tools", t"", t"  module hamlet",
+                 t"    source src/hamlet/*.scala") + module )
+        . join(t"\n") + t"\n"
+
+      def sound(said: List[Text], module: List[Text] = Nil): List[Text] =
+        Recipe(decoded(soundly(said, module).read[Tel])).at(Plan.Step(t"plays", t"hamlet"))
+        . lay(List[Text]())(_.options)
+
+      test(m"proscala has what Soundness is written for, with nothing said of it"):
+        val options = sound(Nil)
+
+        ( options.filter(_.starts(t"-Zb")), options.count(_.starts(t"-Z")),
+          options.count(_.starts(t"-language:")),
+          List(t"-Zdeterministic", t"-Yno-predef", t"-Ycc-new", t"-Yexplicit-nulls",
+               t"-language:experimental.separationChecking").filter(!options.has(_)),
+          List(t"-Zliterate-literals", t"-Zbare-patterns", t"-Yimports:").filter: option =>
+            options.exists(_.starts(option)) )
+
+      . assert:
+          _ == ( List(t"-Zbare-any", t"-Zbare-equality"), 20, 11, Nil, Nil )
+
+      test(m"scalac with nothing said of it has no options, as before"):
+        Recipe(decoded(soundly(Nil).sub(t"tool proscala", t"tool scalac").read[Tel]))
+        . at(Plan.Step(t"plays", t"hamlet")).lay(List[Text]())(_.options)
+
+      . assert(_ == Nil)
+
+      test(m"an unset takes a default of proscala away, and a set stands over one"):
+        val fewer =
+          sound
+            ( List
+                ( t"    set max-inlines 64", t"    unset gatherable-varargs",
+                  t"    unset language experimental.separationChecking" ) )
+
+        val whole = sound(Nil)
+
+        ( whole.filter(!fewer.has(_)), fewer.filter(!whole.has(_)),
+          sound(Nil, List(t"    tool proscala", t"      unset no-predef")).has(t"-Yno-predef") )
+
+      . assert:
+          _ == ( List
+                  ( t"-Zgatherable-varargs", t"32",
+                    t"-language:experimental.separationChecking" ),
+                 List(t"64"),
+                 false )
+
+      test(m"an unset of a default of proscala is no warning, where none is extended too"):
+        ( found(soundly(List(t"    unset no-predef", t"    unset max-inlines"))),
+          found(soundly(List(t"    unset literate-literals"))).map(_(0)),
+          found(soundly(List(t"    unset no-predef"), List(t"    tool proscala",
+              t"      unset no-predef"))).map(_(0)) )
+
+      . assert(_ == (Nil, List(t"↯/f.35.6.9"), List(t"↯/f.35.6.10")))
+
+      test(m"the Scala compiler declared by both its names is an error"):
+        val one = soundly(List(t"  tool scalac", t"    set experimental"))
+        val module = soundly(Nil, List(t"    tool scalac", t"      set experimental"))
+
+        val used =
+          soundly(Nil).sub(t"\nproject plays\n  use tools", t"toolchain old\n  tool scalac\n" +
+            t"    set experimental\n\nproject plays\n  use tools old")
+
+        (found(one).map(_(0)), found(module).map(_(0)), found(used).map(_(0)))
+
+      . assert:
+          _ == (List(t"↯/f.35.6.15"), List(t"↯/f.35.6.15"), List(t"↯/f.35.6.15"))
 
       test(m"a key is of its parts, in their order, and of nothing else"):
         val parts: List[Text] = List(t"compiler 3.9", t"source a.scala 01", t"step x/core interface 02")

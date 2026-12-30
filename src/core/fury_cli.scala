@@ -79,6 +79,7 @@ object ui:
   val Hash = Subcommand("hash", "fetch each file named by its address, and write its hash")
   val Cache = Subcommand("cache", "say what is kept of earlier builds, or clear it")
   val Clear = Subcommand("clear", "delete everything which is kept of earlier builds")
+  val Init = Subcommand("init", "make a new project in this directory, from a template")
 
   // The port a daemon which takes the work of other machines' Furies takes it on
   // (`Farm.service`, which declares it): `--work-port`, or `work-port` in a configuration, and
@@ -101,7 +102,7 @@ object ui:
   // name of a command of a build file (`Commanding.reserved`).
   val own: List[Subcommand] =
     List
-      ( Check, Build, Cancel, Schedule, Engine, Telemetry, Editing.ui.Editor, Edit, Cache,
+      ( Init, Check, Build, Cancel, Schedule, Engine, Telemetry, Editing.ui.Editor, Edit, Cache,
         Listen )
 
 object Client uses parasite.threads, surveillance.Watcher:
@@ -189,6 +190,23 @@ private def dispatch()
       ambient:
         if !refused.nil || surplus then Fury.misuse(t"fury check [--terse]", refused)
         else Check.run(summon[WorkingDirectory].directory(), Manner.detect(terse))
+
+    // A new project, from the template which is named, in the directory the command is run
+    // in, and not in one above it which has a build file: or, with none named, the templates.
+    // They are offered for each word, as a command line is completed.
+    case ui.Init() :: rest =>
+      rest.each(Initializing.suggest(_))
+      val force: Boolean = Initializing.force
+      val refused: List[Text] = unknown(rest, List(Initializing.ui.Force))
+      val named: List[Text] = said(rest)
+
+      ambient:
+        named match
+          case _ if !refused.nil    => Fury.misuse(Initializing.synopsis, refused)
+          case Nil                  => Initializing.list()
+          case template :: Nil      =>
+            Initializing.run(summon[WorkingDirectory].directory(), template, force)
+          case _                    => Fury.misuse(Initializing.synopsis, Nil)
 
     // The suggestions are made here, and not in the command: they are asked for as a command
     // line is completed, when no command runs.

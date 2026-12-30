@@ -23,7 +23,7 @@ column  Keyword
 column  Values
 column  What it says
 row  `extend`  toolchain names   the toolchains it is a delta over
-row  `tool`    a name            a tool it configures: `scalac` or `javac`
+row  `tool`    a name            a tool it configures: `scalac`, `proscala` or `javac`
 ```
 
 In a `tool`:
@@ -145,6 +145,10 @@ row  `skip`         a compiler phase to leave out
 row  `stack`        the stack of the thread the compiler runs on, as `256M`
 ```
 
+`proscala` is the same compiler, with the same flags and settings, and with [those Soundness
+is written for](toolchains.md#proscala-the-compiler-as-soundness-is-written-for) set before
+anything is said.
+
 `javac` has the flag `verbose`, the setting `encoding`, and `release` in its `edge jvm`.
 `rustc` has settings of its own, which [Rust](rust.md#settings-of-rustc) lists.
 
@@ -153,6 +157,7 @@ row  `stack`        the stack of the thread the compiler runs on, as `256M`
 ```tabular
 column  Subcommand
 column  What it does
+row  `fury init [<template>]`       writes a new project into the directory, from a template; alone, lists the templates; `--force` writes beside other files
 row  `fury check`                   reads the build file, and reports what is wrong with it
 row  `fury build <module>…`         builds modules, and all they need; `--background` leaves it running and returns
 row  `fury cancel`                  stops every build which is under way
@@ -189,6 +194,7 @@ each thing it offers is:
 column  After
 column  What is offered
 row  `fury`                               every subcommand, and each command the build file declares
+row  `fury init`                          the templates
 row  `fury build`                         the modules of the build file, but for those named already
 row  `fury build --universe`              the universes Fury knows of, and those the build file names
 row  `fury build --artifact`              the artifacts of the modules named, or of every module if none is
@@ -216,6 +222,7 @@ row  3  there is no `build.tel` at or above the directory
 row  15  a command names a `run` or an `extract`, or a universe, which nothing carries out yet
 row  32  no plan could be made
 row  33  the build file could not be rewritten, by `fury edit`
+row  34  the directory was not made a project, by `fury init`
 row  130  the build was stopped, by Ctrl+C or `fury cancel`
 ```
 

@@ -32,8 +32,9 @@ letter: `explicit-nulls` is `-Yexplicit-nulls`, and `max-inlines` is `-Xmax-inli
 [reference](reference.md#flags-and-settings-of-scalac) lists them all, and `fury check`
 reports one Fury does not know.
 
-Fury has two tools built in: `scalac`, the Scala compiler, and `javac`, the Java compiler
-of the JDK Fury runs on.
+Fury has these tools built in: `scalac`, the Scala compiler; `proscala`, the same compiler
+[as Soundness is written for](#proscala-the-compiler-as-soundness-is-written-for); and
+`javac`, the Java compiler of the JDK Fury runs on.
 
 ## Extending a toolchain
 
@@ -104,6 +105,64 @@ toolchain both
 
 A toolchain's own word always stands over that of one it extends, so `bare` above is no
 conflict with `checked`: `explicit-nulls` comes to `checked` from `base` alone.
+
+## `proscala`: the compiler as Soundness is written for
+
+The compiler Fury runs is [Proscala](https://github.com/propensive/proscala), whichever name
+it is declared by. As `scalac` it has no option until one is set. As `proscala` it begins
+with every option [Soundness](https://soundness.dev/) code is written for, so a toolchain
+for such code is two lines:
+
+```tel fuel
+path build.tel
+highlight  tool proscala  the compiler, with everything below already set
+##
+tel 1.0
+
+toolchain tools
+  tool proscala
+
+project plays
+  use tools
+
+  module hamlet
+    source src/hamlet/*.scala
+```
+
+These are set, and each is taken away with `unset`, as one a toolchain had set would be:
+
+```tabular
+column  What
+column  Which
+row  Proscala's behaviours, each `-Z` and the name  `alias-captures`, `bare-any`, `bare-equality`, `deterministic`, `diagnostic-givens`, `distinct-unions`, `explanation-givens`, `frozen-pure`, `gatherable-patterns`, `gatherable-varargs`, `given-prefixes`, `inline-source-maps`, `opaque-mutability`, `pure-iarrays`, `retains-bounds`, `retains-skolems`, `scrutinee-binders`, `spreadable-varargs`, `unboxed-pure-types`, `union-captures`
+row  Flags of Scala's own  `experimental`, `new-syntax`, `preview`, `no-flexible-types`, `explicit-nulls`, `check-all-patmat`, `feature`, `deprecation`, `implausible-patterns`, `no-predef`
+row  Capture checking, with separation checking  `cc-new`, and the `language` features `experimental.captureChecking` and `experimental.separationChecking`
+row  Other `language` features  `experimental.modularity`, `experimental.dependent`, `experimental.genericNumberLiterals`, `experimental.erasedDefinitions`, `implicitConversions`, `experimental.saferExceptions`, `experimental.subCases`, `experimental.multiSpreads`, `experimental.inlineTraits`
+row  Settings  `max-inlines 32`, `unused imports`
+```
+
+```tel
+toolchain unchecked
+  tool proscala
+    unset cc-new
+    unset language experimental.captureChecking
+    unset language experimental.separationChecking
+    set max-inlines 64
+```
+
+- `no-predef` takes Scala's `Predef` away, so `println` and the like are not there. A source
+  which says `import soundness.*` has Soundness's in their place. What the `scala` package
+  has is still in scope; `set imports java.lang,proscenium` takes that away too, for a module
+  which includes Proscenium.
+- Six of Proscala's behaviours are left off: `literate-literals`, and five which Soundness
+  itself is not yet built with, `bare-patterns`, `check-inlined-closures`,
+  `check-sam-closures`, `isolated-macros` and `refined-type-tests`. Each is turned on with
+  `set`.
+- The defaults are those of the Fury which is run, and a later Fury may set more: a
+  behaviour Proscala gains, or one of the five above. `fury check` is unchanged by that,
+  and a module may then need an `unset` to compile as it did.
+- A module has the compiler by one name. `fury check` refuses a toolchain, a project or a
+  module which comes to have both `tool scalac` and `tool proscala`.
 
 ## A module's own options
 

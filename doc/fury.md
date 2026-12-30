@@ -63,7 +63,7 @@ knows a language belongs in a tool.
 
 | Part | Responsibility |
 | --- | --- |
-| `cli` | `Tool.standard` dispatch: `build`, `check`, `resolve`, `lock`, `extract`, `workspace`, `watch`, `hub …`, `log`; completions |
+| `cli` | `Tool.standard` dispatch: `init`, `build`, `check`, `resolve`, `lock`, `extract`, `workspace`, `watch`, `hub …`, `log`; completions |
 | `model` | typed decoding of `build.tel`, the local settings of `config.tel` (§11), `build.lock`, `registry.tel`; the milestone's refuse/ignore lint (§9); the precedence layering (§11) |
 | `plan` | invocation → static DAG of steps; hyperpath resolution and the covering-edge rule (builds.md §14.6); step identities; placement (§3) |
 | `engine` | executes a DAG: memo lookup, workspace materialization and teardown, dispatch to workers, the shared scheduler, the run log (§5) |
@@ -570,6 +570,65 @@ same. Arguments after the file go to the run, as declared arguments do for comma
 Scripts run through the daemon like everything else, so the second run of a script is a
 cache lookup and an exec.
 
+## 12b. A tool's defaults, and `proscala`
+
+A built-in tool may have **defaults**: flags which are set, and settings which have values,
+before any declaration of it is heard. They are heard as a declaration which sets them
+would be, before every toolchain's and every module's, so `unset` takes one away by the rule
+it already has, and what a step is compiled with is the same whether a default set an
+option or the build file did. The two therefore have one identity, and one cache entry.
+
+`proscala` is the one tool which has any. It is the Scala compiler by another name: the same
+edges, flags and settings as `scalac`, which is Proscala whichever name it is declared by.
+Its defaults are what Soundness code is written for, so that a module compiled by `proscala`
+needs nothing more said: the `-Z` behaviours Soundness is built with, and `deterministic`;
+the flags of Scala's own which Soundness sets; `no-predef`; capture checking with separation
+checking; the `language` features, `max-inlines 32` and `unused imports`. Soundness and
+safety are the aim, so what is strictest is on, and a module which cannot yet meet it says
+so with an `unset`.
+
+- **Not set:** `literate-literals`, by decision; and `bare-patterns`,
+  `check-inlined-closures`, `check-sam-closures`, `isolated-macros` and
+  `refined-type-tests`, which Soundness is not yet built with. Each of the five is to be
+  added when it is. A default which is added may break a module, and one which is taken
+  away may too, so neither is done lightly; adding is the direction the aim points.
+- **Not set:** `imports`. `no-predef` alone leaves the `scala` package in scope, and
+  `import soundness.*` in a source brings Soundness's names in over it. Naming Proscenium
+  as the root import is right only for a module which includes it.
+- **One name to a module.** The compiler's defaults are those of the name a module first has
+  it by, and a toolchain, project or module which comes to have it by both is refused
+  (↯/f.35.6.15), since nothing would say which it began with.
+- **The defaults are the running Fury's.** A tool's selector is not yet acted on, so they
+  cannot be those of the Proscala release a build file names. They are written in
+  `fury.Builtins`, beside the flags.
+
+## 12c. `fury init`: a project from a template
+
+`fury init <template>` writes a new project into the directory it is run in. It does not
+look above that directory for a build file, as every other command does: a project is
+being made here.
+
+**A template is a few files which are a project as they stand**, a build file and a source
+which says hello, kept in the repository under `templates/<name>` exactly as they are to be
+written. The build copies them into Fury's jar with an index of their paths. Nothing in a
+file is changed for whoever asks: what is written is what the suite checked, and the suite
+holds every template's build file to `fury check`.
+
+**The directory must be empty**, but for what begins with a `.`, as `.git` does. `--force`
+writes the files beside whatever else is there. Whatever is said, **no file is written
+over**: where one of the template's files is there already, the command names it and writes
+nothing. Everything is looked at before anything is written. What refuses is ↯/f.33.25,
+with status 34.
+
+The first templates are `jar`, `js`, `native` and `android`, each plain Scala compiled by
+`scalac`. Those which need Soundness (an xek command-line application, a web application)
+wait for a build file to be able to name Soundness in a line, which it cannot until a
+coordinate is resolved (§7): today that is a block of a module for every one of its jars.
+
+**To come:** a template whose files are made by a program, from options its user is asked
+for. Such a template names the program, which may be a script (§12a), beside or in place of
+files; one with files alone stays the simplest case of it, and nothing here need change.
+
 ## 13. Decisions recorded
 
 Kept here so they are not relitigated; the section that explains each is in brackets.
@@ -624,6 +683,11 @@ Kept here so they are not relitigated; the section that explains each is in brac
 21. One MCP endpoint for the machine, at Pyrocosm's hub: Fury serves its own tools on an
     always-on `mcp` service which the hub aggregates under `fury_`; a build an agent
     starts is the daemon's own, followed by polling and not held open (§10).
+22. A built-in tool may have defaults, which `unset` takes away; `proscala` is the Scala
+    compiler with those Soundness is written for, capture and separation checking among
+    them (§12b).
+23. `fury init` writes a template's files as they are, into an empty directory, and never
+    over a file (§12c).
 
 ## 14. Layout
 

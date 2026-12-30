@@ -117,7 +117,10 @@ object Scalanative extends Backend:
     List
       ( t"${Backend.proscala}/proscala-library$suffix-${Backend.scala}.jar",
         t"${Backend.proscala}/scalalib$suffix-${Backend.scala}.jar" ) +
-      List(t"javalib", t"auxlib", t"clib", t"posixlib", t"nativelib").map: name =>
+      // `windowslib` is linked with on every platform: the Java library names what is in it
+      // wherever it runs, in the half of each branch which is for Windows.
+      List(t"javalib", t"auxlib", t"clib", t"posixlib", t"windowslib", t"nativelib")
+      . map: name =>
         t"$native/$name$suffix/$version/$name$suffix-$version.jar"
 
   // Pinned for the releases this was built with: Scala Native 0.5.14 and the compiler's own.
@@ -139,4 +142,5 @@ object Scalanative extends Backend:
         central(t"auxlib") -> t"120d67387726c4980b286accd93513634564506097e2cff277f4bd437e28a46d",
         central(t"clib") -> t"a79ec64aa93036637bb6adaacd4335711441b62672e7ed22928ef18c7cf732de",
         central(t"posixlib") -> t"95504134dd970cd6526d12268d99b57b054c429b829f8e5154a74240cd3e1706",
+        central(t"windowslib") -> t"cd7271959feb0cb07d5499a5784c838eb4ef37070221d84529ed0121b8406a59",
         central(t"nativelib") -> t"8c4d6c7f8ec32203cf17461aae6943cff92758d115ce1fe313c2900f38df5620" )
