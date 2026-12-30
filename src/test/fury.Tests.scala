@@ -1377,7 +1377,7 @@ project plays
         ( Scalanative.addresses.count { _ => true },
           Scalanative.addresses.filter(!Scalanative.hashes.defines(_)) )
 
-      . assert(_ == (8, Nil))
+      . assert(_ == (9, Nil))
 
       test(m"a module which names one universe, and not the JVM, is built for it"):
         val source: Text =
