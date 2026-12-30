@@ -82,7 +82,7 @@ object Halting:
     def stopped: Boolean = asked()
     def stop(): Unit = asked() = true
 
-    // What the invocation is called: an animal, which Pyrocosm issues (`pyrocosm.Names`), so
+    // What the invocation is called, as `brave-otter`, which Pyrocosm issues (`pyrocosm.Names`), so
     // that nothing else on the machine is called the same, whichever tool's it is: no other
     // build, and no session of Flame or run of fume or Flare. One which was never opened has
     // no name.
