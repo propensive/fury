@@ -211,8 +211,10 @@ A pause lasts until it is resumed, or the daemon stops: a daemon which starts is
 
 ### Which build comes first
 
-Every build is called an animal for as long as it runs, as a session of Flame is, which it says as it starts, and the
-page `fury serve` serves has it before each build in its list:
+Every build is called an animal, which it says as it starts, and the page `fury serve` serves
+has it before each build in its list. Pyrocosm issues the name, so nothing else on the machine
+is called the same while the build is listed: no other build, and no session of Flame or run
+of Fume or Flare:
 
 ```
 fury: building plays/hamlet with Scala 3.11.0, as zebra

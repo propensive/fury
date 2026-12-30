@@ -79,8 +79,8 @@ object McpServer extends pyrocosm.McpServer(t"fury"):
 
   @tool
   @about
-    ( "One build in detail, by its id: each step with how it stands, how far its compiler has " +
-      "got, and the steps it needs" )
+    ( "One build in detail, by its id or by the animal it is called (its `name`): each step " +
+      "with how it stands, how far its compiler has got, and the steps it needs" )
   def build(id: Text): Api.BuildDetail = Answering.build(id)
 
   @tool

@@ -172,7 +172,6 @@ object settings:
     mvn"dev.propensive:hieroglyph-core:$soundness",          // charEncoders/charDecoders
     mvn"dev.propensive:iridescence-core:$soundness",         // the palette
     mvn"dev.propensive:monotonous-core:$soundness",          // alphabets.hexLowerCase
-    mvn"dev.propensive:nomenclature-lexicon:$soundness",     // the animals builds are named after
     mvn"dev.propensive:parasite-core:$soundness",            // threading.platformThreading
     mvn"dev.propensive:revolution-semver:$soundness",        // the versions instances declare
     mvn"dev.propensive:stratiform-core:$soundness",          // TEL rendering and BinTEL

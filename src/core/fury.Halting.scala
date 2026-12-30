@@ -82,8 +82,10 @@ object Halting:
     def stopped: Boolean = asked()
     def stop(): Unit = asked() = true
 
-    // What the invocation is called, for as long as it is under way: an animal no other
-    // has. One which was never opened has no name.
+    // What the invocation is called: an animal, which Pyrocosm issues (`pyrocosm.Names`), so
+    // that nothing else on the machine is called the same, whichever tool's it is: no other
+    // build, and no session of Flame or run of fume or Flare. One which was never opened has
+    // no name.
     private val named: Atomic.Ref[Text] = Atomic.Ref(t"")
     def name: Text = named()
 
@@ -109,8 +111,11 @@ object Halting:
     val compiling: Atomic[Int] = Atomic(0)
 
     // The invocation is beginning, and `fury cancel` may stop it until it is closed.
+    // One opened again keeps its name, unless something else was issued it meanwhile.
     def open(): Unit = live.synchronized:
-      if name == t"" then named() = fresh()
+      if name == t"" || !pyrocosm.Names.shared.claim(name, tool)
+      then named() = pyrocosm.Names.shared.issue(tool)
+
       live.put(java.lang.Long.valueOf(id), this)
 
     // The invocation is over, and there is no longer anything of it to stop.
@@ -119,6 +124,7 @@ object Halting:
       compiling() = 0
       pending() = Nil
       live.remove(java.lang.Long.valueOf(id))
+      settle(name)
 
   private val serial: Atomic[Long] = Atomic(0L)
 
@@ -135,56 +141,17 @@ object Halting:
   def under: List[Halt] = List.build[Halt]: halts =>
     live.values.nn.forEach { halt => if halt != null && !halt.stopped then halts.add(halt) }
 
-  // The animals invocations are named after, as Flame names its sessions: those of
-  // Nomenclature's lexicon, which has them as a resource, and these few should that not be
-  // readable.
-  private val few: List[Text] =
-    List
-      ( t"aardvark", t"badger", t"cheetah", t"dolphin", t"eagle", t"ferret", t"gazelle",
-        t"heron", t"ibis", t"jaguar", t"koala", t"lemur", t"marmot", t"newt", t"otter",
-        t"penguin", t"quokka", t"raccoon", t"salmon", t"tapir", t"urchin", t"vulture",
-        t"walrus", t"yak", t"zebra" )
+  // Whose the names are, as Pyrocosm records them.
+  private val tool: Text = t"fury"
 
-  lazy val animals: List[Text] =
-    val read: List[Text] =
-      try
-        val stream: java.io.InputStream | Null =
-          getClass.getClassLoader.nn.getResourceAsStream("nomenclature/animals.txt")
-
-        if stream == null then Nil else
-          try String(stream.readAllBytes(), "UTF-8").tt.cut(t"\n").map(_.trim).filter(_ != t"")
-          finally stream.close()
-      catch case _: Exception => Nil
-
-    if read.nil then few else read
-
-  private val chooser: java.util.Random = java.util.Random()
-
-  private def taken(name: Text): Boolean =
-    var found: Boolean = false
-    live.values.nn.forEach { halt => if halt != null && halt.name == name then found = true }
-    found
-
-  // An animal which no invocation under way is called: any of those free, or, should every
-  // one be taken, one of them with a number after it.
-  private def fresh(): Text =
-    val free: List[Text] = animals.filter(!taken(_))
-
-    def pick(names: List[Text]): Text =
-      var index: Int = chooser.nextInt(names.count { _ => true }.max(1))
-      var chosen: Text = t"build"
-
-      names.each: name =>
-        if index == 0 then chosen = name
-        index -= 1
-
-      chosen
-
-    if !free.nil then pick(free) else
-      val base: Text = pick(animals)
-      var number: Int = 2
-      while taken(t"$base$number") do number += 1
-      t"$base$number"
+  // A name is given back once nothing which is listed is called it: when its invocation is
+  // over, however it ended, and no build of that invocation is among those which are kept
+  // (`Builds.all`), which the web front-end lists and the MCP server answers with. So a
+  // build which is over and still listed keeps its name, and nothing else is issued it;
+  // this is asked as an invocation closes and as a build leaves those which are kept.
+  def settle(name: Text): Unit = live.synchronized:
+    if name != t"" && named(name).absent && Builds.all.seek(_.name == name).absent
+    then pyrocosm.Names.shared.release(name)
 
   // The invocation under way which is called `name`.
   def named(name: Text): Optional[Halt] =
