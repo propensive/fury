@@ -1,0 +1,13 @@
+tel 1.0
+
+# An Android application. `fury build hello/app` compiles it against the Android SDK which
+# `ANDROID_HOME` names, and makes `hello.apk`, signed with a debug key, which `adb install`
+# puts on a device.
+project hello
+  module app
+    source src/app/*.scala
+    host android.com/platform 34
+    artifact hello.apk android-app
+      set main-class hello.MainActivity
+      set package org.example.hello
+      set label Hello

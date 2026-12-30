@@ -23,6 +23,42 @@ a manual page.
 Fury runs as a daemon: the first command starts it, and each later command reaches it in a
 few milliseconds. `fury quit` stops it.
 
+## A project from a template
+
+`fury init` writes a small project which builds as it stands: a build file, and a source
+which says hello. Run it in a new directory, with the name of a template:
+
+```sh
+mkdir hello && cd hello
+fury init jar
+```
+
+```
+fury: a new project, a program which runs on the JVM, as a jar, in ~/hello:
+  build.tel
+  src/app/hello.Main.scala
+fury: build it with `fury build hello/app`
+```
+
+```tabular
+column  Template
+column  What it makes
+column  What the machine needs
+row  `jar`      a program which runs on the JVM, as a jar
+row  `js`       a JavaScript module, compiled by Scala.js
+row  `native`   a native executable, compiled by Scala Native   `clang`
+row  `android`  an Android application, as a package            the Android SDK, at `ANDROID_HOME`
+```
+
+`fury init` alone lists them. The files are written into the directory the command is run
+in, which must have nothing in it but files and directories whose names begin with a `.`, as
+`.git` does. `--force` writes them beside whatever else is there. A file which is there
+already is never written over: the command then says which, writes nothing, and ends with
+status 34.
+
+The rest of this page builds a project up by hand, which is the way to learn what a
+template's two files say.
+
 ## A first build file
 
 A build file is a [TEL] document called `build.tel`, at the root of the project. Each line

@@ -1,0 +1,10 @@
+tel 1.0
+
+# A JavaScript module, compiled by Scala.js. `fury build hello/app` compiles it and makes
+# `hello.js`, one script which runs with `node`, or in a page.
+project hello
+  module app
+    source src/app/*.scala
+    universe sjsir
+    artifact hello.js js-app
+      set main-class hello.Main
