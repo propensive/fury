@@ -248,7 +248,16 @@ object Recipe:
             Inheritance.deltas(toolchains, module.used(project)) + module.tool +
               own.lay(List[Model.Tool]())(_.tool) + cases.bind(_.tool)
 
-          val deltas: List[Model.Tool] = told.filter(_.name == compiler)
+          // The compiler is declared as `scalac` or as `proscala`, and by whichever name the
+          // module has it first: what that name has by default is heard before anything
+          // which is said of it. A module which has it by both is the lint's to refuse.
+          val named: List[Model.Tool] = told.filter { tool => Builtins.compilers.has(tool.name) }
+
+          val preset: List[Model.Tool] =
+            named.seek { _ => true }.lay(List[Model.Tool]()): first =>
+              Builtins.preset(first.name)
+
+          val deltas: List[Model.Tool] = preset + named
 
           val constituents: List[Model.Component] = components(deltas, form)
 

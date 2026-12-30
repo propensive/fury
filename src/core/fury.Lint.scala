@@ -153,13 +153,32 @@ object Lint:
       case _ =>
         Nil
 
+  // The flags a tool has set before anything is said of it.
+  private def standing(tool: Text): Set[Text] =
+    Builtins.tools.at(tool).lay(Set[Text]())(_.standing)
+
+  // The Scala compiler is one tool with two names, and a module has it by one: where what is
+  // usable has it by both, nothing says which defaults it began with.
+  private def twice(tools: Tools, place: Place, at: Text): List[Finding] =
+    if !Builtins.compilers.to[List].all(tools.defines(_)) then Nil else List:
+      val message = t"$at: the Scala compiler is declared as both scalac and proscala"
+      refuse(code(6, 15), place, message)
+
+  // As `twice`, of what some toolchains come to with declarations over them, where no one of
+  // the toolchains has the compiler by both names itself, which is found where it is declared.
+  private def mixed(scope: Scope, names: List[Text], usable: Tools, place: Place, at: Text)
+  :   List[Finding] =
+
+    if names.exists { name => !twice(scope.tools(List(name)), place, at).nil } then Nil
+    else twice(usable, place, at)
+
   // The tools of a toolchain after declarations which are deltas over it.
   private def varied(tools: Tools, deltas: List[Model.Tool]): Tools =
     if deltas.nil then tools else
       val varied = Map.thaw(tools)
 
       deltas.each: delta =>
-        val prior: Usable = varied.fetch(delta.name, Usable(Set(), false))
+        val prior: Usable = varied.fetch(delta.name, Usable(standing(delta.name), false))
         val unset: Set[Text] = delta.unset.filter(_.value.absent).map(_.key).to[Set]
 
         val flags: Set[Text] = Set.build: flags =>
@@ -371,7 +390,8 @@ object Lint:
       before = varied(before, List(tool))
       found
 
-    undeclared(scope, extended, at, line, t"extend", code(5, 2)) + circular + conflicts + declared
+    undeclared(scope, extended, at, line, t"extend", code(5, 2)) + circular + conflicts +
+      declared + twice(before, place, at)
 
   // One declaration of a tool, in a toolchain or as a delta over one: `inherited` is what was
   // usable before it, and `root` says that nothing was.
@@ -385,8 +405,12 @@ object Lint:
   :   List[Finding] =
 
     val here = t"$at: tool ${tool.name}"
-    val prior: Optional[Usable] = inherited.at(tool.name)
     val descriptor: Optional[Builtins.Tool] = Builtins.tools.at(tool.name)
+    val defaulted: Text => Boolean = key => descriptor.lay(false)(_.defaulted(key))
+
+    // A tool which nothing has declared yet has what it has by default.
+    val prior: Optional[Usable] = inherited.at(tool.name)
+    val set: Set[Text] = prior.lay(standing(tool.name))(_.flags)
     val distributed: Boolean = tool.module.present || prior.lay(false)(_.distributed)
 
     val unknown =
@@ -397,14 +421,17 @@ object Lint:
     // An `unset` which takes nothing away. Only a flag is followed from the toolchains one
     // extends, so only a flag is known not to be set; a setting is held to this in a
     // toolchain which extends none alone.
+    val flagged: Text => Boolean = key => descriptor.lay(false)(_.flags.defines(key))
+
     val unsets = tool.unset.indexed.bind: (unset, index) =>
       val line = place / (t"unset", index)
       val key = unset.key
 
-      if root then List:
+      if defaulted(key) && (unset.value.present || set.has(key) || !flagged(key)) then Nil
+      else if root then List:
         val message = t"$here: unset $key: the toolchain extends none to take it from"
         caution(code(6, 9), line, message)
-      else if unset.value.present || prior.lay(false)(_.flags.has(key)) then Nil
+      else if unset.value.present || set.has(key) then Nil
       else if descriptor.lay(false)(_.settings.defines(key)) then Nil
       else List(caution(code(6, 10), line, t"$here: unset $key: the flag is not set"))
 
@@ -480,6 +507,7 @@ object Lint:
     val shared: List[Text] = project.used
     val known: List[Inheritance.Subject] = inherent(scope, shared)
     val unsettled = undecided(scope, shared, Nil, known, at, place / t"use", code(7, 3))
+    val doubled = mixed(scope, shared, scope.tools(shared), place / t"use", at)
 
     val modules = project.module.indexed.bind: (module, index) =>
       val here = t"$at: module ${module.name}"
@@ -493,6 +521,11 @@ object Lint:
       val conflicts =
         undecided(scope, own, deltas, inherent(scope, own), here, line / t"use", code(8, 23))
       val usable: Tools = varied(inherited, deltas)
+
+      // The project's toolchains are held to this once, for the project.
+      val doubled =
+        if module.use.absent && deltas.nil then Nil
+        else mixed(scope, names, usable, line, here)
 
       var before: Tools = inherited
 
@@ -651,6 +684,7 @@ object Lint:
 
       undeclared(scope, own, here, line / t"use", t"use", code(8, 14)) +
         conflicts +
+        doubled +
         tools +
         kinds(here, line, t"presume", module.presume) +
         kinds(here, line, t"guarantee", module.guarantee) +
@@ -667,6 +701,7 @@ object Lint:
 
     undeclared(scope, shared, at, place / t"use", t"use", code(7, 2)) +
       unsettled +
+      doubled +
       hosted(project.host, place, at) +
       duplicates(project.module.map(_.name), place, t"module", code(8, 13), t"$at: ") +
       modules

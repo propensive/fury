@@ -23,7 +23,7 @@ column  Keyword
 column  Values
 column  What it says
 row  `extend`  toolchain names   the toolchains it is a delta over
-row  `tool`    a name            a tool it configures: `scalac` or `javac`
+row  `tool`    a name            a tool it configures: `scalac`, `proscala` or `javac`
 ```
 
 In a `tool`:
@@ -144,6 +144,10 @@ row  `unused`       which unused things are warned of
 row  `skip`         a compiler phase to leave out
 row  `stack`        the stack of the thread the compiler runs on, as `256M`
 ```
+
+`proscala` is the same compiler, with the same flags and settings, and with [those Soundness
+is written for](toolchains.md#proscala-the-compiler-as-soundness-is-written-for) set before
+anything is said.
 
 `javac` has the flag `verbose`, the setting `encoding`, and `release` in its `edge jvm`.
 `rustc` has settings of its own, which [Rust](rust.md#settings-of-rustc) lists.

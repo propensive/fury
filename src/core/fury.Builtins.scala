@@ -67,10 +67,19 @@ object Builtins:
     ( components: Set[Text]          = Set(),
       settings:   Map[Text, Setting] = Map() )
 
+  // What a tool has before anything is said of it is its `defaults`: flags which are set and
+  // settings which have values, each of which an `unset` takes away as it would one a toolchain
+  // had set.
   case class Tool
     ( edges:    Map[Text, Edge],
-      flags:    Map[Text, Flag]    = Map(),
-      settings: Map[Text, Setting] = Map() )
+      flags:    Map[Text, Flag]        = Map(),
+      settings: Map[Text, Setting]     = Map(),
+      defaults: List[Model.Assignment] = Nil ):
+
+    def defaulted(key: Text): Boolean = defaults.exists(_.key == key)
+
+    // The flags which are set where nothing has been said.
+    def standing: Set[Text] = defaults.filter(_.value.absent).map(_.key).to[Set]
 
   // The universes of the base schema. Those `catalog.md` reserves for a schema layer (`js`,
   // `klib`, `wasmc`, `wasm-object`, `native/<triple>`) are not here until a layer brings them.
@@ -218,6 +227,49 @@ object Builtins:
               t"unused"      -> Setting(t"-Wunused:", Effect.Nothing, repeats = true),
               stack          -> running ) )
 
+  // Proscala by its own name: the same compiler, with the same edges, flags and settings, on
+  // which everything Soundness is written for is already set. So a module compiled by `proscala`
+  // needs nothing said of its compiler to be Soundness code as it is meant to be written: the
+  // `-Z` behaviours Soundness is built with, the strictness it holds itself to, no `Predef`,
+  // and capture checking with separation checking. Each is taken away with `unset`.
+  //
+  // Seven `-Z` flags are not here. `literate-literals` is not to be. `bare-patterns`,
+  // `check-inlined-closures`, `check-sam-closures`, `isolated-macros` and `refined-type-tests`
+  // are not yet what Soundness itself is built with, and each is to be added when it is, since
+  // a default which is taken away breaks more than one which is added.
+  private val proscala: Tool =
+    def flag(name: Text): Model.Assignment = Model.Assignment(name)
+    def setting(key: Text, value: Text): Model.Assignment = Model.Assignment(key, value)
+
+    val behaviours: List[Text] =
+      List
+        ( t"alias-captures", t"bare-any", t"bare-equality", t"deterministic",
+          t"diagnostic-givens", t"distinct-unions", t"explanation-givens", t"frozen-pure",
+          t"gatherable-patterns", t"gatherable-varargs", t"given-prefixes",
+          t"inline-source-maps", t"opaque-mutability", t"pure-iarrays", t"retains-bounds",
+          t"retains-skolems", t"scrutinee-binders", t"spreadable-varargs",
+          t"unboxed-pure-types", t"union-captures" )
+
+    val strictness: List[Text] =
+      List
+        ( t"experimental", t"new-syntax", t"preview", t"no-flexible-types", t"explicit-nulls",
+          t"check-all-patmat", t"feature", t"deprecation", t"implausible-patterns",
+          t"no-predef", t"cc-new" )
+
+    val features: List[Text] =
+      List
+        ( t"experimental.modularity", t"experimental.dependent",
+          t"experimental.genericNumberLiterals", t"experimental.erasedDefinitions",
+          t"implicitConversions", t"experimental.saferExceptions", t"experimental.subCases",
+          t"experimental.multiSpreads", t"experimental.inlineTraits",
+          t"experimental.captureChecking", t"experimental.separationChecking" )
+
+    scalac.copy
+      ( defaults =
+          (behaviours + strictness).map(flag(_)) +
+            List(setting(t"max-inlines", t"32"), setting(t"unused", t"imports")) +
+            features.map(setting(t"language", _)) )
+
   private val javac: Tool =
     Tool
       ( edges    = Map(t"jvm" -> Edge(settings = Map(t"release" -> Setting(t"--release")))),
@@ -251,7 +303,18 @@ object Builtins:
 
   // The built-in tools whose descriptors Fury has: what a build file says of one of them is
   // held to its descriptor.
-  val tools: Map[Text, Tool] = Map(t"scalac" -> scalac, t"javac" -> javac, t"rustc" -> rustc)
+  val tools: Map[Text, Tool] =
+    Map(t"scalac" -> scalac, t"proscala" -> proscala, t"javac" -> javac, t"rustc" -> rustc)
+
+  // The names the Scala compiler is declared by. They are one tool, with the same edges, so a
+  // module has it by one of them, and what it has before anything is said depends on which.
+  val compilers: Set[Text] = Set(t"scalac", t"proscala")
+
+  // What a tool has been told before any declaration of it is heard: its defaults, as a
+  // declaration which sets them.
+  def preset(name: Text): List[Model.Tool] =
+    tools.at(name).lay(List[Model.Tool]()): tool =>
+      if tool.defaults.nil then Nil else List(Model.Tool(name, set = tool.defaults))
 
   // Every built-in tool, by name. One which has no descriptor here is usable, and what is said
   // of it is not checked, as it is not for a tool which is a LIRA release, whose descriptor is
