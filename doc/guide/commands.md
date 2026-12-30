@@ -196,14 +196,14 @@ One build is paused by its [name](#which-build-comes-first), and the others go o
 command waits for that build's steps alone:
 
 ```sh
-fury engine pause otter
+fury engine pause brave-otter
 ```
 
 ```
-fury: otter, the build of plays/lear, is paused, and nothing is being compiled for it
+fury: brave-otter, the build of plays/lear, is paused, and nothing is being compiled for it
 ```
 
-`fury engine resume otter` resumes that build, and `fury engine resume` with no name every
+`fury engine resume brave-otter` resumes that build, and `fury engine resume` with no name every
 build, however it was paused. Where every build was paused and one is resumed, the others
 stay paused, each for itself, and a build which starts afterwards is not.
 
@@ -211,13 +211,13 @@ A pause lasts until it is resumed, or the daemon stops: a daemon which starts is
 
 ### Which build comes first
 
-Every build is called an animal, which it says as it starts, and the page `fury serve` serves
-has it before each build in its list. Pyrocosm issues the name, so nothing else on the machine
-is called the same while the build is listed: no other build, and no session of Flame or run
-of Fume or Flare:
+Every build has a name, an adjective and an animal, which it says as it starts, and the page
+`fury serve` serves has it before each build in its list. Pyrocosm issues the name, so
+nothing else on the machine is called the same while the build is listed: no other build,
+and no session of Flame or run of Fume or Flare:
 
 ```
-fury: building plays/hamlet with Scala 3.11.0, as zebra
+fury: building plays/hamlet with Scala 3.11.0, as calm-zebra
 ```
 
 `fury engine` alone says whether builds are paused, and lists those under way in the order
@@ -229,8 +229,8 @@ fury engine
 
 ```
 fury: builds are not paused; 6 steps are being compiled
-  zebra: the build of plays/hamlet; 4 compiling, 3 waiting
-  otter: the build of plays/lear; 2 compiling
+  calm-zebra: the build of plays/hamlet; 4 compiling, 3 waiting
+  brave-otter: the build of plays/lear; 2 compiling
 ```
 
 The builds of a daemon have the machine between them: together they compile as many steps
@@ -247,11 +247,11 @@ behind another's says so on its board:
 `fury engine boost` puts a build before every other, by its name:
 
 ```sh
-fury engine boost otter
+fury engine boost brave-otter
 ```
 
 ```
-fury: otter, the build of plays/lear, now comes before every other build
+fury: brave-otter, the build of plays/lear, now comes before every other build
 ```
 
 ### A build in the background

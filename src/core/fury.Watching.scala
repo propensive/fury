@@ -262,7 +262,7 @@ final class Watching(locale: Locale[Tongue.Chrome] = Tongue.english):
     case _                => Inline.glyph(Tone.Accent, pyrocosm.Glyph.Running)
 
   private def item(watch: Builds.Watch): Block.Item =
-    // A build is known by the animal its invocation is called, which comes first.
+    // A build is known by what its invocation is called, which comes first.
     val title: Text = if watch.name == t"" then watch.label else t"${watch.name} · ${watch.label}"
 
     val state: Text =

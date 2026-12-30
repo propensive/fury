@@ -89,9 +89,10 @@ object Api:
       t"diagnostic"
 
   private[fury] val nameMemo: Text =
-    t"the animal the build is called, which the terminal and the web front-end show: nothing " +
-      t"else on the machine, of any Pyrocosm tool, is called it while the build is listed, " +
-      t"and `build` takes it in place of the id; the builds of one invocation share it"
+    t"what the build is called, as `brave-otter`, which the terminal and the web front-end " +
+      t"show: nothing else on the machine, of any Pyrocosm tool, is called it while " +
+      t"the build is listed, and `build` takes it in place of the id; " +
+      t"the builds of one invocation share it"
 
   case class Build
     ( @memo(t"the build's id, by which `build` names it; ids start again with the daemon")

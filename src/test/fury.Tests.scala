@@ -863,14 +863,14 @@ project plays
 
       . assert(_ == ((0, 3, 5), (5, 1, 0), 2))
 
-      test(m"builds under way are each called a different animal, and one never opened is not called"):
+      test(m"builds under way each have a name of their own, and one never opened has none"):
         val builds = List.range(0, 30).map { index => Halting.open(t"sonnet $index", t"/stratford") }
         val names = builds.map(_.name)
         val distinct = names.to[Set].size
-        val animal = names.count { name => pyrocosm.Names.animals.has(name) }
+        val animals = names.map { name => name.cut(t"-").stdlib.last }.to[Set].size
         val found = Halting.named(builds.head.or(Halting.Halt()).name).let(_.label)
         builds.each(_.close())
-        (distinct, animal, found, Halting.Halt(t"lear", t"/dover").name)
+        (distinct, animals, found, Halting.Halt(t"lear", t"/dover").name)
 
       . assert(_ == (30, 30, t"sonnet 0", t""))
 
