@@ -59,7 +59,8 @@ object Answering:
 
   private def build(watch: Builds.Watch): Api.Build =
     Api.Build
-      ( watch.id, watch.label, watch.root, instant(watch.started), watch.elapsed, watch.running,
+      ( watch.id, if watch.name == t"" then Unset else watch.name, watch.label, watch.root,
+        instant(watch.started), watch.elapsed, watch.running,
         if watch.running then Unset else watch.outcome, watch.count, watch.ended, watch.fraction )
 
   private def standing(standing: Builds.Standing): Text = standing match
@@ -80,8 +81,13 @@ object Answering:
 
     ordered.indexed.filter { (_, ordinal) => ordinal.n0 < most }.map: (watch, _) => build(watch)
 
+  // A build is asked for by its id, or by what it is called: the newest so called, where an
+  // invocation has built more than once.
   def build(id: Text): Api.BuildDetail =
-    Builds.all.seek(_.id == id).lay(unanswerable(Api.Error.Reason.UnknownBuild(id))): watch =>
+    val all: List[Builds.Watch] = Builds.all
+    val found: Optional[Builds.Watch] = all.seek(_.id == id).or(all.seek(_.name == id))
+
+    found.lay(unanswerable(Api.Error.Reason.UnknownBuild(id))): watch =>
       val steps: List[Api.Step] =
         watch.steps.nodes.to[List].order(_.s).map: step =>
           Api.Step

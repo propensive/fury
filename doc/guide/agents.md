@@ -79,7 +79,8 @@ There is one resource, `fury://docs`, which is this page.
 
 A build an agent starts is a build like any other to those beside it: it is called an animal,
 `fury engine` lists it, and it may be [paused](commands.md#pausing-builds) or put
-[before the others](commands.md#which-build-comes-first) by that name.
+[before the others](commands.md#which-build-comes-first) by that name. The name is the
+build's `name` in what `builds` and `build` answer with, and `build` takes it in place of the id.
 
 ```json
 { "workspace": "/home/will/plays", "targets": ["plays/hamlet"] }

@@ -145,7 +145,17 @@ object Builds:
     val watch =
       new Watch(t"$number", label, root, aviation.now().long, steps, weights, name)
 
-    mutex(watches() = first(watch :: watches(), kept))
+    var before: List[Watch] = Nil
+    var after: List[Watch] = Nil
+
+    mutex:
+      before = watches()
+      after = first(watch :: before, kept)
+      watches() = after
+
+    // A build which is no longer kept is no longer listed, and its name is given back if
+    // nothing else of its invocation is.
+    before.filter { old => after.seek(_ eq old).absent }.each { old => Halting.settle(old.name) }
     watch
 
   // One asking for a build, at a terminal or from elsewhere, for as long as it is carried

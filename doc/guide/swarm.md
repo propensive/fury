@@ -8,7 +8,7 @@ each other. A build can also be watched in a browser as it runs.
 On the machine which is to be joined, make an invitation:
 
 ```sh
-fury swarm invite
+fury hub invite
 ```
 
 ```
@@ -23,13 +23,13 @@ token which admits one machine, once, within the hour. `--expires` chooses anoth
 On the other machine, accept it:
 
 ```sh
-fury swarm join ЊḀȕlinux-boxḁḍ192Į168Į1Į20…
+fury hub join ЊḀȕlinux-boxḁḍ192Į168Į1Į20…
 ```
 
 ```
 found linux-box nearby, at linux-box.local, 192.168.1.20
 joined linux-box, at linux-box.local, 192.168.1.20
-connected to linux-box; `fury swarm disconnect linux-box` closes the connection
+connected to linux-box; `fury hub disconnect linux-box` closes the connection
 ```
 
 The two are now linked, and stay linked: the connection is made again whenever either
@@ -38,15 +38,20 @@ daemon starts or the network returns. A second `join` with the same invitation i
 ```tabular
 column  Command
 column  What it does
-row  `fury swarm`                    the connections this machine keeps, and those kept to it
-row  `fury swarm peers`              the machines this one has admitted by invitation
-row  `fury swarm revoke <name>`      refuses one of them from now on
-row  `fury swarm disconnect <name>`  lets a connection go
-row  `fury swarm ping <name> <text>` says `ping` to a machine, and waits for its `pong`
-row  `fury swarm identity`           this machine's fingerprint and addresses
+row  `fury hub`                    the connections this machine keeps, and those kept to it
+row  `fury hub peers`              the machines this one has admitted by invitation
+row  `fury hub revoke <name>`      refuses one of them from now on
+row  `fury hub disconnect <name>`  lets a connection go
+row  `fury hub ping <name> <text>` says `ping` to a machine, and waits for its `pong`
+row  `fury hub identity`           this machine's fingerprint and addresses
 ```
 
-`fury swarm` shows what is known of each machine:
+These are commands of the machine's hub, which every Pyrocosm tool on the machine shares, and
+so they are the same whichever tool is asked. `fury hub stop` stops the hub, `fury hub restart`
+replaces it with one of this Fury's build, and `fury hub log` shows what it has been doing;
+what Fury's own daemon has been doing is `fury log`.
+
+`fury hub` shows what is known of each machine:
 
 ```
 linux-box  connected; Linux amd64, 16 cores; load 0.42; last heard from at 15:31:10.545
@@ -139,5 +144,5 @@ work-port 8094          # where; 8094 is the default
 connect linux-box       # keep a connection to a machine open
 serve                   # serve the page which shows builds
 mcp-port 8095           # where an agent's tools are served; a free port is the default
-log-level fine          # what `fury swarm log` shows
+log-level fine          # what `fury log` shows
 ```

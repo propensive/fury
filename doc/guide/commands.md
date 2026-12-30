@@ -211,8 +211,10 @@ A pause lasts until it is resumed, or the daemon stops: a daemon which starts is
 
 ### Which build comes first
 
-Every build is called an animal for as long as it runs, as a session of Flame is, which it says as it starts, and the
-page `fury serve` serves has it before each build in its list:
+Every build is called an animal, which it says as it starts, and the page `fury serve` serves
+has it before each build in its list. Pyrocosm issues the name, so nothing else on the machine
+is called the same while the build is listed: no other build, and no session of Flame or run
+of Fume or Flare:
 
 ```
 fury: building plays/hamlet with Scala 3.11.0, as zebra
@@ -516,11 +518,11 @@ between a comment and the line after it is lost.
 column  Command
 column  What it does
 row  `fury about`      Fury's version, and the daemon serving it
-row  `fury swarm log`  what the daemon has been doing; `--follow` keeps showing it
+row  `fury log`        what the daemon has been doing; `--follow` keeps showing it
 row  `fury quit`       stops the daemon
 row  `fury install`    installs tab-completions and the manual page
 ```
 
-`fury swarm log` shows events at `INFO` and above. `--log-level fine` shows everything, and
+`fury log` shows events at `INFO` and above. `--log-level fine` shows everything, and
 `--log-level warn` only what went wrong. The log is kept in memory, its newest thousand
 events, and is lost when the daemon stops.

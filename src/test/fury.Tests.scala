@@ -867,17 +867,35 @@ project plays
         val builds = List.range(0, 30).map { index => Halting.open(t"sonnet $index", t"/stratford") }
         val names = builds.map(_.name)
         val distinct = names.to[Set].size
-        val animal = names.count { name => Halting.animals.has(name) }
+        val animal = names.count { name => pyrocosm.Names.animals.has(name) }
         val found = Halting.named(builds.head.or(Halting.Halt()).name).let(_.label)
         builds.each(_.close())
         (distinct, animal, found, Halting.Halt(t"lear", t"/dover").name)
 
       . assert(_ == (30, 30, t"sonnet 0", t""))
 
-      test(m"the animals are those of Nomenclature's lexicon, which has them as a resource"):
-        (Halting.animals.count { _ => true } > 100, Halting.animals.has(t"zebra"))
+      // Whether Fury holds a name, of those Pyrocosm has issued.
+      def holds(name: Text): Boolean =
+        pyrocosm.Names.shared.held.exists { entry => entry.name == name && entry.tool == t"fury" }
 
-      . assert(_ == (true, true))
+      test(m"a build's name is Pyrocosm's to issue, and is given back when the build is over"):
+        val build = Halting.open(t"hamlet", t"/elsinore")
+        val during = holds(build.name)
+        build.close()
+        (during, holds(build.name))
+
+      . assert(_ == (true, false))
+
+      test(m"a build which is over keeps its name while it is listed, and then gives it back"):
+        val build = Halting.open(t"hamlet", t"/elsinore")
+        def watch(name: Text) = Builds.open(t"hamlet", t"/elsinore", Dag[Text](), Map(), name)
+        watch(build.name).close(t"built")
+        build.close()
+        val listed = holds(build.name)
+        List.range(0, 50).each { index => watch(t"").close(t"built") }
+        (listed, holds(build.name))
+
+      . assert(_ == (true, false))
 
       test(m"one build is paused and resumed, or all of them, and resuming one leaves the rest"):
         val first = Halting.open(t"hamlet", t"/elsinore")

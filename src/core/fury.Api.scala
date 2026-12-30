@@ -88,9 +88,16 @@ object Api:
     t"what `fury build` would have printed so far: each step as it ends, and every compiler " +
       t"diagnostic"
 
+  private[fury] val nameMemo: Text =
+    t"the animal the build is called, which the terminal and the web front-end show: nothing " +
+      t"else on the machine, of any Pyrocosm tool, is called it while the build is listed, " +
+      t"and `build` takes it in place of the id; the builds of one invocation share it"
+
   case class Build
     ( @memo(t"the build's id, by which `build` names it; ids start again with the daemon")
       id: Text,
+      @memo(nameMemo)
+      name: Optional[Text],
       @memo(t"what was built: the modules asked for, and the universe they were built for")
       label: Text,
       @memo(t"the directory of the build file the build was of")

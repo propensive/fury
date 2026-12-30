@@ -63,7 +63,7 @@ knows a language belongs in a tool.
 
 | Part | Responsibility |
 | --- | --- |
-| `cli` | `Tool.standard` dispatch: `build`, `check`, `resolve`, `lock`, `extract`, `workspace`, `watch`, `swarm …`, `log`; completions |
+| `cli` | `Tool.standard` dispatch: `build`, `check`, `resolve`, `lock`, `extract`, `workspace`, `watch`, `hub …`, `log`; completions |
 | `model` | typed decoding of `build.tel`, the local settings of `config.tel` (§11), `build.lock`, `registry.tel`; the milestone's refuse/ignore lint (§9); the precedence layering (§11) |
 | `plan` | invocation → static DAG of steps; hyperpath resolution and the covering-edge rule (builds.md §14.6); step identities; placement (§3) |
 | `engine` | executes a DAG: memo lookup, workspace materialization and teardown, dispatch to workers, the shared scheduler, the run log (§5) |
@@ -268,9 +268,9 @@ replaces that as a later step.
 
 - **Identity and membership.** Each daemon has a dedicated **ML-DSA swarm keypair**
   (`enigmatic`), generated on first use, separate from any publishing key; a member is
-  identified by its fingerprint. `fury swarm connect <host>[:port]` presents the
-  initiator's public key; the receiving daemon matches a pending `fury swarm invite` token
-  or its user runs `fury swarm accept <fingerprint>`; thereafter both sides reconnect by
+  identified by its fingerprint. `fury hub connect <host>[:port]` presents the
+  initiator's public key; the receiving daemon matches a pending `fury hub invite` token
+  or its user runs `fury hub accept <fingerprint>`; thereafter both sides reconnect by
   key. Membership is **per user** and lives in Fury's own configuration (§11); nothing
   about a swarm appears in project files. Discovery is by explicit host, with a fixed
   default port, and on the local network by mDNS while an invitation is open (below).
@@ -310,15 +310,15 @@ uses) rather than on the identity above. As built:
 - A machine has one self-signed EC certificate, shared by every Pyrocosm tool on it. The
   caller pins it by the SHA-256 fingerprint its `machine` block declares, and proves itself
   with a token. It is not mutual TLS, and there is no ML-DSA key.
-- Machines join by invitation, in Pyrocosm so that fume shares it. `fury swarm invite` prints
+- Machines join by invitation, in Pyrocosm so that fume shares it. `fury hub invite` prints
   one word holding the machine's addresses, port, fingerprint, and a token which admits one
-  machine once before it expires (an hour by default); `fury swarm join` presents it, and the
+  machine once before it expires (an hour by default); `fury hub join` presents it, and the
   listener exchanges it, in a `granted` step of Pyrocosm's handshake, for a token of the
-  joiner's own, revocable with `fury swarm revoke`. Joining is one-way: the joiner can reach
+  joiner's own, revocable with `fury hub revoke`. Joining is one-way: the joiner can reach
   the inviter. This is the `invite` of the identity paragraph above, without its keypair.
 - Machines are declared in `config.tel` (§11) or the shared
   `~/.config/pyrocosm/machines.tel`, where `join` writes them; a machine listens when its
-  configuration says `listen`, or from `fury swarm listen` or `invite`, on port 8092 unless
+  configuration says `listen`, or from `fury hub listen` or `invite`, on port 8092 unless
   `listen-port` says otherwise.
 - A machine may have several addresses (`host`, repeated). A connection is made to the
   nearest which answers — private addresses and `.local` names, then other names, then public
@@ -332,7 +332,7 @@ uses) rather than on the identity above. As built:
   invitation lists. Nothing changes if it is not found: discovery supplements the invitation
   and never fails a join. The advertisement ends when the invitation is used, expires, or the
   listener stops. One mDNS responder per daemon, opened only when it invites or joins.
-- A connection is kept only where it is asked for — `fury swarm connect <machine>`, `join`,
+- A connection is kept only where it is asked for — `fury hub connect <machine>`, `join`,
   or a `connect` line of the configuration — and otherwise an exchange is one short
   connection. A kept connection carries a `beat` from each end every second; an end which
   hears nothing for three seconds takes it for lost, and the end which made it makes it
@@ -353,7 +353,7 @@ uses) rather than on the identity above. As built:
   one — changes the base, so a build which changes them must go on accepting the earlier
   form as a further alternative to talk to builds which have not. Retracting cases by layer
   (soundness#2164) narrows what an end accepts; it does not let a base be widened.
-- The messages are `ping`, carrying a note, the `pong` that answers it (`fury swarm ping`),
+- The messages are `ping`, carrying a note, the `pong` that answers it (`fury hub ping`),
   `beat`, and `advert`. An `advert` is the first of the capacity paragraph's advertisement:
   each end of a kept connection says once what it is — hostname, operating system,
   architecture and cores — and every `beat` carries its load. Universes, tool releases, store
@@ -728,7 +728,7 @@ workspace`; `fury watch` with cancellation; `--force`.
 **Track B — swarm** (after A's scheduler). Keys, invite and accept; capability
 advertisement and heartbeat; the Fury protocol over TLS with BinTEL framing; the remote
 worker with blob fetch; then watcher-driven sync to capable members; placement policies
-beyond greedy. Its first rungs were taken early, before step 2: a listener, `fury swarm ping`,
+beyond greedy. Its first rungs were taken early, before step 2: a listener, `fury hub ping`,
 kept connections with a heartbeat, joining by invitation, and `fury log`, on the interim
 transport of §8. The rest
 still waits for the scheduler.

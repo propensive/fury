@@ -386,8 +386,12 @@ object Construction:
     ( work: Text => Exit | Tool.Failed.type | Tool.Aborted.type )
   :   Exit | Tool.Failed.type | Tool.Aborted.type =
 
+    // The job says what the build is called, as the terminal and the front-end's list do.
+    val called: Text = if halt.name == t"" then t"" else t", as ${halt.name}"
+    val title: List[pyrocosm.Inline] = pyrocosm.Inline.text(t"build $label$called")
+
     val job: pyrocosm.Job =
-      pyrocosm.Jobs.shared.begin(pyrocosm.Inline.text(t"build $label"), invoker, id = id): () =>
+      pyrocosm.Jobs.shared.begin(title, invoker, id = id): () =>
         halt.stop()
         asking.let(_.halt() = true)
 
