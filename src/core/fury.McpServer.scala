@@ -37,8 +37,8 @@ import soundness.*
 import pyrocosm.McpService
 
 // Fury as an MCP server: the tools an agent calls to ask what the daemon has built and is
-// building, what a project's build file declares and what is wrong with it, and to have a
-// build carried out; and the resources describing them. Every answer is a JSON value of an
+// building, what a project's build file declares, what each module of it comes to and what
+// is wrong with it, and to have a build carried out; and the resources describing them. Every answer is a JSON value of an
 // `Api` type, made by `Answering`.
 //
 // The server is a service of the daemon (`McpService`), which every Fury daemon runs from its
@@ -95,6 +95,52 @@ object McpServer extends pyrocosm.McpServer(t"fury"):
     ( "The modules and the commands the build file at or above the directory `workspace` " +
       "declares. A module's `reference` is what `launch` is given to build it" )
   def modules(workspace: Text): Api.Declared = Answering.modules(workspace)
+
+  @tool
+  @about
+    ( "The whole build file at or above the directory `workspace`, as it is written: every " +
+      "project, module, toolchain, tool, command and whatever else it declares, each keyword " +
+      "a field of its own name, and a keyword which repeats a list in the file's order. " +
+      "`modules` keeps the modules it names alone, each as `project/module`, with their " +
+      "projects and everything which is no module, which is how a build file of many " +
+      "modules is read. Nothing is resolved: `resolved` says what a module comes to" )
+  def model(workspace: Text, modules: Optional[List[Text]]): Api.Contents =
+    Answering.model(workspace, modules)
+
+  @tool
+  @about
+    ( "One module, `module` as `project/module`, as it is built: its sources, what it is " +
+      "compiled against, the options its compiler is given, and everything said of its tools " +
+      "with who says it, once its toolchains, a tool's defaults, its universe and its options " +
+      "have each had their say. `universe` is the universe it is built for, the JVM where it " +
+      "is not given; `choices` chooses cases of options, each as `option=case`, the first " +
+      "case standing of any other. Nothing is read but the build file, and nothing is built" )
+  def resolved
+    ( workspace: Text, module: Text, universe: Optional[Text], choices: Optional[List[Text]] )
+  :   Api.Resolved =
+
+    Answering.resolved(workspace, module, universe, choices)
+
+  @tool
+  @about
+    ( "The plan of a build of the modules `targets`, each as `project/module`, which is not " +
+      "carried out: every step it would take, each after the steps it needs, for `universe` " +
+      "or the JVM; or why there is no plan" )
+  def plan(workspace: Text, targets: List[Text], universe: Optional[Text]): Api.Planned =
+    Answering.plan(workspace, targets, universe)
+
+  @tool
+  @about
+    ( "The names a build file may use which its schema does not give: the universes, the " +
+      "platforms, the artifact types, and each tool with its flags and settings, the option " +
+      "each stands for, and which are set by default; and the templates of `fury init`" )
+  def vocabulary(): Api.Vocabulary = Answering.vocabulary()
+
+  @tool
+  @about
+    ( "The schema of a build file, in TEL: every keyword, where it may be written, what " +
+      "follows it, and how often it may be written" )
+  def schema(): Api.Schema = Answering.schema()
 
   @tool
   @about

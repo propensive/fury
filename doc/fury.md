@@ -423,6 +423,17 @@ already being built is referred to that build and starts none: to the earlier la
 where somebody at a terminal asked for it, to a launch which joins theirs. Every tool which
 reads a project names its `workspace`, since the endpoint is the machine's and not a project's.
 
+**An agent reads the build as Fury does.** Five tools answer from the build file alone, so
+that an agent can know what a change to it must be before making one: `model` is the decoded
+`Model.Build`, whole, each keyword a field; `resolved` is one module's `Recipe` for a
+universe, by the names a build file has for what is in it, with every `tool` block which had
+a say and where it was said (`Recipe.Said`: a tool's default, a toolchain, the module, its
+universe, the case of an option); `plan` is the `Plan` of a build which is not carried out;
+`vocabulary` is `Builtins`; and `schema` is `build.schema.tel`. None of them changes
+anything. The JSON schema published for `model` says only that a build is an object: the
+whole of it is forty kilobytes which every client would be sent on connecting, and the build
+schema already says it.
+
 ## 11. Configuration: two files, and a role for each setting
 
 Fury has no configuration home of its own. What it is told beside the build file is in the

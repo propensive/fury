@@ -65,6 +65,49 @@ object McpTests extends Suite(m"Fury MCP tests"):
     t"    source src/core/*.scala",
     t"").join(t"\n")
 
+  // A build file which says something of everything `resolved` answers with: a toolchain which
+  // extends another, a compiler with defaults, an option with two cases, a universe's block,
+  // and an inclusion from beyond the build.
+  private val plays: Text = List(
+    t"tel 1.0",
+    t"",
+    t"toolchain base",
+    t"  tool proscala",
+    t"    version 3.9",
+    t"    set verbose",
+    t"",
+    t"toolchain strict",
+    t"  extend base",
+    t"  tool proscala",
+    t"    unset no-predef",
+    t"    set max-inlines 64",
+    t"",
+    t"project plays",
+    t"  use strict",
+    t"",
+    t"  module yorick",
+    t"    source src/yorick/*.scala",
+    t"",
+    t"  module hamlet",
+    t"    source src/hamlet/*.scala",
+    t"    source src/hamlet/*.txt resource",
+    t"    include yorick",
+    t"    include https://example.com/skull.jar",
+    t"      hash 0000000000000000000000000000000000000000000000000000000000000000",
+    t"    artifact hamlet.jar jvm-app",
+    t"    option ending",
+    t"      case tragic",
+    t"      case happy",
+    t"        source src/happy/*.scala",
+    t"        tool proscala",
+    t"          unset verbose",
+    t"    universe jvm",
+    t"    universe sjsir",
+    t"      source src/js/*.scala",
+    t"    tool proscala",
+    t"      set language experimental.macros",
+    t"").join(t"\n")
+
   // A project in a scratch directory, whose build file is `source`: `block` is given its root.
   private def project[result](source: Text)(block: Text => result): result =
     Filing.temporary: scratch =>
@@ -203,6 +246,134 @@ object McpTests extends Suite(m"Fury MCP tests"):
 
       . assert(_ == t"↯/f.33.24.4")
 
+      test(m"the whole build file is answered, each keyword where it is written"):
+        project(plays): root =>
+          val build: Model.Build = Answering.model(root, Unset).build
+
+          ( build.toolchain.map(_.name), build.toolchain.bind(_.extended),
+            build.project.bind(_.module.map(_.name)),
+            build.project.bind(_.module.bind(_.option.bind(_.`case`.map(_.name)))),
+            build.project.bind(_.module.bind(_.include.bind { include =>
+              include.hash.lay(List[Text]())(_ => List(include.module)) })) )
+
+      . assert:
+          _ == ( List(t"base", t"strict"), List(t"base"), List(t"yorick", t"hamlet"),
+                 List(t"tragic", t"happy"), List(t"https://example.com/skull.jar") )
+
+      test(m"the build file is answered with the modules which are named, and no others"):
+        project(plays): root =>
+          val build: Model.Build = Answering.model(root, List(t"plays/yorick")).build
+
+          ( build.toolchain.map(_.name), build.project.map(_.id),
+            build.project.bind(_.module.map(_.name)),
+            refused(Answering.model(root, List(t"plays/ophelia"))) )
+
+      . assert(_ == (List(t"base", t"strict"), List(t"plays"), List(t"yorick"), t"↯/f.33.24.6"))
+
+      test(m"a module is resolved: its sources, what it is compiled against, and its toolchains"):
+        project(plays): root =>
+          val resolved: Api.Resolved = Answering.resolved(root, t"plays/hamlet", Unset, Unset)
+
+          ( resolved.built, resolved.universe, resolved.toolchains, resolved.sources,
+            resolved.resources, resolved.includes, resolved.external.map(_.module),
+            resolved.artifacts.map(_.path),
+            resolved.options.map { choice => (choice.option, choice.chosen, choice.cases) } )
+
+      . assert:
+          _ == ( true, t"jvm", List(t"base", t"strict"), List(t"src/hamlet/*.scala"),
+                 List(t"src/hamlet/*.txt"), List(t"plays/yorick"),
+                 List(t"https://example.com/skull.jar"), List(t"hamlet.jar"),
+                 List((t"ending", t"tragic", List(t"tragic", t"happy"))) )
+
+      test(m"what is said of a module's compiler is answered in the order it is heard"):
+        project(plays): root =>
+          Answering.resolved(root, t"plays/hamlet", Unset, Unset).said.map(_.origin)
+
+      . assert(_ == List(t"default", t"toolchain base", t"toolchain strict", t"module"))
+
+      test(m"what stands of a module's compiler is its defaults and all said since"):
+        project(plays): root =>
+          val resolved: Api.Resolved = Answering.resolved(root, t"plays/hamlet", Unset, Unset)
+          val told: Optional[Api.Told] = resolved.tools.seek { _ => true }
+          val flags: List[Text] = told.lay(List[Text]())(_.flags)
+          val settings: List[Api.Values] = told.lay(List[Api.Values]())(_.settings)
+          val options: List[Text] = told.lay(List[Text]())(_.options)
+
+          ( resolved.tools.map(_.name), flags.has(t"bare-equality"), flags.has(t"no-predef"),
+            flags.has(t"verbose"), settings.seek(_.key == t"max-inlines").let(_.values),
+            settings.seek(_.key == t"language").let(_.values.has(t"experimental.macros")),
+            options.has(t"-Zbare-equality"), options.has(t"-Yno-predef"),
+            options.has(t"-language:experimental.macros") )
+
+      . assert(_ == (List(t"proscala"), true, false, true, List(t"64"), true, true, false, true))
+
+      test(m"a case which is chosen has its say, and a universe its sources"):
+        project(plays): root =>
+          val happy: Api.Resolved =
+            Answering.resolved(root, t"plays/hamlet", Unset, List(t"ending=happy"))
+
+          val script: Api.Resolved = Answering.resolved(root, t"plays/hamlet", t"sjsir", Unset)
+
+          ( happy.options.map(_.chosen), happy.sources, happy.said.map(_.origin).reverse.head,
+            happy.tools.bind(_.flags).has(t"verbose"), script.sources, script.universe )
+
+      . assert:
+          _ == ( List(t"happy"), List(t"src/hamlet/*.scala", t"src/happy/*.scala"),
+                 t"option ending happy", false, List(t"src/hamlet/*.scala", t"src/js/*.scala"),
+                 t"sjsir" )
+
+      test(m"a module the build file does not have is refused, to be resolved"):
+        project(plays): root =>
+          ( refused(Answering.resolved(root, t"plays/ophelia", Unset, Unset)),
+            refused(Answering.resolved(root, t"example.com/ophelia", Unset, Unset)) )
+
+      . assert(_ == (t"↯/f.33.24.6", t"↯/f.33.24.6"))
+
+      test(m"a build is planned and not carried out, each step after those it needs"):
+        project(plays): root =>
+          val planned: Api.Planned = Answering.plan(root, List(t"plays/hamlet"), Unset)
+
+          ( planned.planned, planned.universe, planned.steps.map(_.name),
+            planned.steps.map(_.needs), Builds.all.exists(_.root == root) )
+
+      . assert:
+          _ == ( true, t"jvm", List(t"plays/yorick", t"plays/hamlet"),
+                 List(Nil, List(t"plays/yorick")), false )
+
+      test(m"a build which has no plan says why, with the code of it"):
+        project(plays): root =>
+          val planned: Api.Planned = Answering.plan(root, List(t"plays/ophelia"), Unset)
+
+          ( planned.planned, planned.code, planned.fault.let(_.contains(t"plays/ophelia")),
+            planned.steps, refused(Answering.plan(root, Nil, Unset)) )
+
+      . assert(_ == (false, t"↯/f.33.15", true, Nil, t"↯/f.33.24.5"))
+
+      test(m"the names Fury knows are answered, each tool with its flags and their defaults"):
+        val vocabulary: Api.Vocabulary = Answering.vocabulary()
+        val proscala: Optional[Api.ToolWord] = vocabulary.tools.seek(_.name == t"proscala")
+        val scalac: Optional[Api.ToolWord] = vocabulary.tools.seek(_.name == t"scalac")
+        def flag(tool: Optional[Api.ToolWord], name: Text): Optional[Api.FlagWord] =
+          tool.let(_.flags.seek(_.name == name))
+
+        ( vocabulary.universes.has(t"sjsir"), vocabulary.artifacts.seek(_.name == t"exe").let(_.platform),
+          vocabulary.platforms.exists(_.name == t"linux/arm64"),
+          flag(proscala, t"bare-equality").let { flag => (flag.option, flag.default) },
+          flag(scalac, t"bare-equality").let(_.default),
+          proscala.let(_.settings.seek(_.name == t"max-inlines").let(_.defaults)),
+          vocabulary.tools.seek(_.name == t"kotlinc").let(_.described),
+          vocabulary.templates.map(_.name) )
+
+      . assert:
+          _ == ( true, t"required", true, (t"-Zbare-equality", true), false, List(t"32"), false,
+                 List(t"jar", t"js", t"native", t"android") )
+
+      test(m"the schema of a build file is answered, with its signature"):
+        val schema: Api.Schema = Answering.schema()
+        (schema.signature.present, schema.text.contains(t"toolchain"), schema.text.contains(t"module"))
+
+      . assert(_ == (true, true, true))
+
       test(m"a launch which names no module is refused"):
         project(source): root => refused(Answering.launch(root, List(t" "), Unset, Unset))
 
@@ -301,11 +472,17 @@ object McpTests extends Suite(m"Fury MCP tests"):
           post(session, rpc(2, t"tools/list", t"{}")).let(Loopback.text(_)).or(t"")
 
         List
-          ( t"builds", t"build", t"check", t"modules", t"launch", t"launched", t"cancel",
-            t"daemon", t"jobs", t"job" )
+          ( t"builds", t"build", t"check", t"modules", t"model", t"resolved", t"plan",
+            t"vocabulary", t"schema", t"launch", t"launched", t"cancel", t"daemon", t"jobs",
+            t"job" )
         . filter { tool => !listing.contains(t""""name": "$tool"""") }
 
       . assert(_ == Nil)
+
+      test(m"the tools are listed in few enough words to be read whenever a client connects"):
+        post(session, rpc(2, t"tools/list", t"{}")).let(Loopback.text(_)).or(t"").length < 100000
+
+      . assert(_ == true)
 
       test(m"a tool is called with its optional parameters left out"):
         val watch: Builds.Watch = elsinore(t"/denmark/called")
@@ -332,6 +509,43 @@ object McpTests extends Suite(m"Fury MCP tests"):
             followed.contains(t"the build has no plan") )
 
       . assert(_ == (true, false, true))
+
+      test(m"the whole build file is answered through the server, its options with their cases"):
+        project(plays): root =>
+          val answer: Text = call(session, 8, t"model", t"""{"workspace":"$root"}""")
+
+          val one: Text =
+            call(session, 14, t"model", t"""{"workspace":"$root","modules":["plays/yorick"]}""")
+
+          ( answer.contains(t"isError"), answer.contains(t"skull.jar"), answer.contains(t"happy"),
+            answer.contains(t"experimental.macros"), one.contains(t"isError"),
+            one.contains(t"src/yorick"), one.contains(t"skull.jar") )
+
+      . assert(_ == (false, true, true, true, false, true, false))
+
+      test(m"a module is resolved through the server, with a case chosen and with none"):
+        project(plays): root =>
+          val module: Text = t""""workspace":"$root","module":"plays/hamlet""""
+          val plain: Text = call(session, 9, t"resolved", t"{$module}")
+          val chosen: Text = call(session, 10, t"resolved", t"""{$module,"choices":["ending=happy"]}""")
+
+          ( plain.contains(t"isError"), plain.contains(t"toolchain strict"),
+            plain.contains(t"src/happy"), chosen.contains(t"isError"), chosen.contains(t"src/happy") )
+
+      . assert(_ == (false, true, false, false, true))
+
+      test(m"a build is planned, and the names Fury knows are answered, through the server"):
+        project(plays): root =>
+          val arguments: Text = t"""{"workspace":"$root","targets":["plays/hamlet"]}"""
+          val planned: Text = call(session, 11, t"plan", arguments)
+          val vocabulary: Text = call(session, 12, t"vocabulary", t"{}")
+          val schema: Text = call(session, 13, t"schema", t"{}")
+
+          ( planned.contains(t"isError"), planned.contains(t"plays/yorick"),
+            vocabulary.contains(t"isError"), vocabulary.contains(t"-Zbare-equality"),
+            schema.contains(t"isError"), schema.contains(t"toolchain") )
+
+      . assert(_ == (false, true, false, true, false, true))
 
       test(m"the documentation is a resource"):
         post(session, rpc(7, t"resources/read", t"""{"uri":"fury://docs"}"""))

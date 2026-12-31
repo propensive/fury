@@ -63,12 +63,16 @@ object Api:
         case NoTargets =>
           m"no module was named to build; `modules` lists those of a build file"
 
+        case UnknownModule(reference) =>
+          m"the build file has no module $reference; `modules` lists those it has"
+
     enum Reason(val number: Int):
       case UnknownBuild(id: Text)       extends Reason(1)
       case UnknownLaunch(id: Text)      extends Reason(2)
       case NoBuildFile(workspace: Text) extends Reason(3)
       case Invalid(file: Text)          extends Reason(4)
       case NoTargets                    extends Reason(5)
+      case UnknownModule(reference: Text) extends Reason(6)
 
   case class Error(reason: Error.Reason)(using Diagnostics)
   extends fulminate.Error(m"$reason"):
@@ -219,3 +223,210 @@ object Api:
       output: Text,
       @memo(t"the builds it has started so far, one for each universe which is built")
       builds: List[Build] )
+
+  // The build file as it is written, whole: every keyword of it is a field, named as the
+  // keyword is, and a keyword which may be written more than once is a list in the order of
+  // the file. So where something is in the answer is where it is in the file: the second
+  // module of the first project is `build.project[0].module[1]`.
+  case class Contents
+    ( @memo(t"the build file which was read")
+      file: Text,
+      @memo(t"all the build file declares, each keyword a field of its own name")
+      build: Model.Build )
+
+  private[fury] val originMemo: Text =
+    t"who says it: `default` (what the tool has before anything is said), `toolchain <name>`, " +
+      t"`module` (the module's own `tool` block), `universe` (the block of the universe it is " +
+      t"built for), or `option <name> <case>` (the case which stands of an option)"
+
+  case class Said
+    ( @memo(originMemo)
+      origin: Text,
+      @memo(t"what is said of the tool there: what it sets and unsets, and its edges")
+      tool: Model.Tool )
+
+  case class Values
+    ( @memo(t"the setting, as `set <key> <value>` names it")
+      key: Text,
+      @memo(t"the values it has: one, or each it was given where it takes several")
+      values: List[Text] )
+
+  case class Told
+    ( @memo(t"the tool, by the name the build file declares it with")
+      name: Text,
+      @memo(t"the flags which are set once everything said of the tool has been heard")
+      flags: List[Text],
+      @memo(t"the settings which have values once everything has been heard")
+      settings: List[Values],
+      @memo(t"the options the tool is given for them, as on its command line; none for a tool " +
+              t"Fury gives no options of the build file's")
+      options: List[Text] )
+
+  case class Choice
+    ( @memo(t"the option")
+      option: Text,
+      @memo(t"the case of it which stands: the one chosen, or else its first")
+      chosen: Text,
+      @memo(t"every case it has")
+      cases: List[Text] )
+
+  case class Crossing
+    ( @memo(t"the other universe the module is had for as well")
+      universe: Text,
+      @memo(t"the module, as `project/module`")
+      module: Text )
+
+  // One module as it is built for one universe, once toolchains, defaults, the universe's
+  // block and the cases of its options have each had their say.
+  case class Resolved
+    ( @memo(t"the build file which was read")
+      file: Text,
+      @memo(t"the module, as `project/module`")
+      module: Text,
+      @memo(t"the universe this is for")
+      universe: Text,
+      @memo(t"whether the module is built for that universe at all")
+      built: Boolean,
+      @memo(t"the toolchains it is built with and all they extend, each after those it extends")
+      toolchains: List[Text],
+      @memo(t"the Scala sources it compiles, each a glob as the build file writes it")
+      sources: List[Text],
+      @memo(t"its Java sources")
+      java: List[Text],
+      @memo(t"its Rust sources")
+      rust: List[Text],
+      @memo(t"its resources, which are copied and not compiled")
+      resources: List[Text],
+      @memo(t"the modules of the build it includes: it is compiled against them, and so is " +
+              t"whatever includes it")
+      includes: List[Text],
+      @memo(t"the modules of the build its compiler alone needs, as a macro's library is")
+      requires: List[Text],
+      @memo(t"what it includes from beyond the build, each an address and the hash of it")
+      external: List[Model.Dependency],
+      @memo(t"what it requires from beyond the build")
+      supplied: List[Model.Dependency],
+      @memo(t"the modules of the build which are its compiler's plugins")
+      plugins: List[Text],
+      @memo(t"the modules it includes which are had for another universe as well")
+      crossings: List[Crossing],
+      @memo(t"what its code runs on, and what it uses of each")
+      hosts: List[Model.Host],
+      @memo(t"each option it has, with the case which stands")
+      options: List[Choice],
+      @memo(t"each tool something is said of, with what stands of it")
+      tools: List[Told],
+      @memo(t"everything said of its tools, in the order it is heard: a later one has the " +
+              t"last word over an earlier")
+      said: List[Said],
+      @memo(t"the artifacts which are made of it")
+      artifacts: List[Model.Product],
+      @memo(t"why it cannot be built yet, where something it asks for is not yet done")
+      obstacles: List[Text] )
+
+  case class PlannedStep
+    ( @memo(t"the step's module, as `project/module`")
+      name: Text,
+      @memo(t"the steps it needs, which are built before it")
+      needs: List[Text] )
+
+  // The plan of a build which is not carried out. A build file which declares what cannot be
+  // planned is no failure of the question: the answer says what is wrong.
+  case class Planned
+    ( @memo(t"the build file which was read")
+      file: Text,
+      @memo(t"the modules which were asked for")
+      targets: List[Text],
+      @memo(t"the universe the build would be for")
+      universe: Text,
+      @memo(t"whether there is a plan")
+      planned: Boolean,
+      @memo(t"why there is no plan: a module which does not exist, is not for the universe, " +
+              t"or needs itself")
+      fault: Optional[Text],
+      @memo(t"the fault's bolt code")
+      code: Optional[Text],
+      @memo(t"each step the build would take, every step after those it needs")
+      steps: List[PlannedStep] )
+
+  case class Platform
+    ( @memo(t"the platform, as an artifact's type or a universe names it: `linux/arm64`")
+      name: Text,
+      @memo(t"the triple a linker is given for it")
+      triple: Text )
+
+  case class Deliverable
+    ( @memo(t"the artifact type, as `artifact <path> <type>` names it")
+      name: Text,
+      @memo(t"whether a platform follows it, as `exe/linux/arm64`: `none`, `optional` or " +
+              t"`required`")
+      platform: Text )
+
+  case class FlagWord
+    ( @memo(t"the flag, as `set <name>` names it")
+      name: Text,
+      @memo(t"the option the tool is given for it")
+      option: Text,
+      @memo(t"whether it is set before anything is said, and is taken away with `unset`")
+      default: Boolean,
+      @memo(t"whether it changes what is made, and not just what is printed")
+      output: Boolean )
+
+  case class SettingWord
+    ( @memo(t"the setting, as `set <name> <value>` names it")
+      name: Text,
+      @memo(t"the option the tool is given for it; absent for one which is of how Fury runs " +
+              t"the tool")
+      option: Optional[Text],
+      @memo(t"whether it takes every value it is given, where another takes the last")
+      repeats: Boolean,
+      @memo(t"the values it has before anything is said")
+      defaults: List[Text] )
+
+  case class EdgeWord
+    ( @memo(t"the universe the edge compiles for")
+      universe: Text,
+      @memo(t"the components which may be named in it")
+      components: List[Text],
+      @memo(t"the settings which are the edge's own")
+      settings: List[SettingWord] )
+
+  case class ToolWord
+    ( @memo(t"the tool, as `tool <name>` names it")
+      name: Text,
+      @memo(t"whether Fury knows its flags and settings; what is said of another is not checked")
+      described: Boolean,
+      @memo(t"its flags")
+      flags: List[FlagWord],
+      @memo(t"its settings")
+      settings: List[SettingWord],
+      @memo(t"its edges, one for each universe it compiles for")
+      edges: List[EdgeWord] )
+
+  case class Template
+    ( @memo(t"the template, as `fury init <name>` names it")
+      name: Text,
+      @memo(t"what it makes")
+      description: Text )
+
+  // What a build file may say which its schema cannot: the names Fury knows.
+  case class Vocabulary
+    ( @memo(t"the universes a module is built for; a platform may follow one, as `nir/linux`")
+      universes: List[Text],
+      @memo(t"the platforms")
+      platforms: List[Platform],
+      @memo(t"the artifact types")
+      artifacts: List[Deliverable],
+      @memo(t"the kinds of presumption")
+      presumptions: List[Text],
+      @memo(t"the tools")
+      tools: List[ToolWord],
+      @memo(t"the templates `fury init` makes a project from")
+      templates: List[Template] )
+
+  case class Schema
+    ( @memo(t"the schema's signature, which the first line of a build file may name")
+      signature: Optional[Text],
+      @memo(t"the schema, in TEL: every keyword of a build file, where it may be written, " +
+              t"and how often")
+      text: Text )
