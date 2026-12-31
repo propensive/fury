@@ -75,11 +75,19 @@ case class Recipe
     plugins:   List[Plan.Step],
     unapplied: List[Text],
     obstacles: List[Text],
-    crossings: List[Recipe.Crossing] )
+    crossings: List[Recipe.Crossing],
+    said:      List[Recipe.Said] )
 
 object Recipe:
   // A step which is had for another universe than the one its includer is built for.
   case class Crossing(universe: Text, step: Plan.Step)
+
+  // One thing which is said of a tool, and who says it: a tool's `default`, a toolchain
+  // (`toolchain <name>`), the `module` itself, the block of the `universe` it is built for,
+  // or the case which stands of an option (`option <name> <case>`). A recipe has them in the
+  // order they are heard, so that whoever asks why a tool is given what it is can see which
+  // of them had the last word.
+  case class Said(origin: Text, tool: Model.Tool)
 
   // The cases which are chosen of the options modules declare (`set <option> <case>`): those
   // chosen of every module which has the option, as an editor chooses, and those chosen of
@@ -113,20 +121,30 @@ object Recipe:
   // The flags which are set once every delta has had its say, as the compiler's options, in
   // the order they were first set. A delta's `unset` is heard before its `set`.
   private def flags(deltas: List[Model.Tool], descriptor: Builtins.Tool): List[Text] =
+    set(deltas).bind: flag =>
+      descriptor.flags.at(flag).lay(List[Text]()) { known => List(known.option) }
+
+  // The flags which are set once every delta has had its say, by the names a build file has
+  // for them, whether or not the tool has such a flag.
+  def set(deltas: List[Model.Tool]): List[Text] =
     val standing: Map[Text, Boolean] = Map.build: standing =>
       deltas.each: delta =>
         delta.unset.each { unset => if unset.value.absent then standing(unset.key) = false }
         delta.set.each { set => if set.value.absent then standing(set.key) = true }
 
-    once(deltas.bind(_.set).filter(_.value.absent).map(_.key))
-    . filter(standing.at(_).or(false))
-    . bind: flag =>
-        descriptor.flags.at(flag).lay(List[Text]()) { known => List(known.option) }
+    once(deltas.bind(_.set).filter(_.value.absent).map(_.key)).filter(standing.at(_).or(false))
 
   // The tool's settings once every delta has had its say, in the order their keys were first
   // given: one which repeats has each value it was given and has not since lost, and any other
   // its last. An `unset` with no value takes every value of its key away.
   private def assigned(deltas: List[Model.Tool], descriptor: Builtins.Tool): List[Text] =
+    valued(deltas, descriptor).bind: (key, values) =>
+      descriptor.settings.at(key).lay(List[Text]()): known =>
+        values.bind { value => known.option.lay(List[Text]())(argument(_, value)) }
+
+  // The settings of the tool which have values once every delta has had its say, each with
+  // its values, by the keys a build file has for them.
+  def valued(deltas: List[Model.Tool], descriptor: Builtins.Tool): List[(Text, List[Text])] =
     val standing: Map[Text, List[Text]] = Map.build: standing =>
       deltas.each: delta =>
         delta.unset.each: unset =>
@@ -145,8 +163,7 @@ object Recipe:
                 else prior + List(value)
 
     once(deltas.bind(_.set).filter(_.value.present).map(_.key)).bind: key =>
-      descriptor.settings.at(key).lay(List[Text]()): known =>
-        standing.at(key).or(Nil).bind { value => known.option.lay(List[Text]())(argument(_, value)) }
+      if descriptor.settings.defines(key) then List((key, standing.at(key).or(Nil))) else Nil
 
   // A setting as the compiler is given it: an option which ends in a colon or an equals sign
   // takes its value in the same argument, and any other takes it in the next.
@@ -218,9 +235,12 @@ object Recipe:
           // The case which stands of each option the module has, or has in this universe.
           // An option's case says how the module is compiled and of which sources, and
           // nothing of what it is compiled against: an option is not seen from outside.
-          val cases: List[Model.Case] =
+          val chosen: List[(Model.Axis, Model.Case)] =
             (module.option + own.lay(List[Model.Axis]())(_.option)).bind: axis =>
-              choices.standing(step, axis).lay(List[Model.Case]())(List(_))
+              choices.standing(step, axis).lay(List[(Model.Axis, Model.Case)]()): standing =>
+                List((axis, standing))
+
+          val cases: List[Model.Case] = chosen.map(_(1))
 
           val omitted: Set[Text] = own.lay(List[Text]())(_.omit).to[Set]
           val dropped: Set[Text] = cases.bind(_.omit).to[Set]
@@ -244,9 +264,15 @@ object Recipe:
             module.require.filter { require => !obviated.has(require.module) } +
               own.lay(List[Model.Dependency]())(_.require)
 
-          val told: List[Model.Tool] =
-            Inheritance.deltas(toolchains, module.used(project)) + module.tool +
-              own.lay(List[Model.Tool]())(_.tool) + cases.bind(_.tool)
+          val heard: List[Said] =
+            Inheritance.lineage(toolchains, module.used(project)).bind { toolchain =>
+              toolchain.tool.map(Said(t"toolchain ${toolchain.name}", _)) } +
+              module.tool.map(Said(t"module", _)) +
+              own.lay(List[Model.Tool]())(_.tool).map(Said(t"universe", _)) +
+              chosen.bind { (axis, standing) =>
+                standing.tool.map(Said(t"option ${axis.name} ${standing.name}", _)) }
+
+          val told: List[Model.Tool] = heard.map(_.tool)
 
           // The compiler is declared as `scalac` or as `proscala`, and by whichever name the
           // module has it first: what that name has by default is heard before anything
@@ -317,4 +343,5 @@ object Recipe:
                 obstacles = obstacles,
                 crossings = included.bind { include =>
                               Plan.local(include.module, project.id).lay(List[Crossing]()): need =>
-                                include.cross.map(Crossing(_, need)) } )
+                                include.cross.map(Crossing(_, need)) },
+                said      = preset.map(Said(t"default", _)) + heard )

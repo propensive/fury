@@ -167,3 +167,188 @@ object Answering:
   def cancel(id: Text): Boolean =
     if Headless.find(id).absent then unanswerable(Api.Error.Reason.UnknownLaunch(id))
     Headless.cancel(id)
+
+  // The build a build file declares, or the refusal of one which has errors.
+  private def declared(workspace: Text): (Text, Model.Build) =
+    val read: Buildfile.Reading = reading(workspace)
+    val file: Text = read.file.encode
+    (file, read.build.or(unanswerable(Api.Error.Reason.Invalid(file))))
+
+  // The build file, whole; or, where modules are named, with those modules alone, and the
+  // projects which have them: a build file of many modules is more than can be read at once.
+  def model(workspace: Text, modules: Optional[List[Text]]): Api.Contents =
+    val (file, build) = declared(workspace)
+
+    modules.lay(Api.Contents(file, build)): named =>
+      val wanted: List[Plan.Step] = named.map(_.trim).filter(_ != t"").map: reference =>
+        Plan.local(reference, t"").let { step =>
+          val found: Boolean =
+            build.project.exists { project =>
+              project.id == step.project && project.module.exists(_.name == step.module) }
+
+          if found then step else Unset }
+        . or(unanswerable(Api.Error.Reason.UnknownModule(reference)))
+
+      val kept: List[Model.Project] = build.project.bind: project =>
+        val chosen: List[Model.Module] = project.module.filter: module =>
+          wanted.exists(_ == Plan.Step(project.id, module.name))
+
+        if chosen.nil then Nil else List(project.copy(module = chosen))
+
+      Api.Contents(file, build.copy(project = kept))
+
+  // The cases which are chosen, each given as `option=case`: of every module which has the
+  // option, as an editor's `set` line chooses.
+  private def choices(chosen: List[Text]): Recipe.Choices =
+    Recipe.Choices:
+      Map.build: everywhere =>
+        chosen.each: choice =>
+          choice.cut(t"=") match
+            case option :: standing :: Nil => everywhere(option.trim) = standing.trim
+            case _                         => ()
+
+  // One module as it is built for a universe: its recipe, by the names a build file has for
+  // what is in it, and all that is said of its tools.
+  def resolved
+    ( workspace: Text, module: Text, universe: Optional[Text], chosen: Optional[List[Text]] )
+  :   Api.Resolved =
+
+    val (file, build) = declared(workspace)
+    val realm: Text = universe.or(Plan.jvm)
+    val picked: Recipe.Choices = choices(chosen.or(Nil))
+    val step: Optional[Plan.Step] = Plan.local(module.trim, t"")
+
+    val found: Optional[(Model.Project, Model.Module, Recipe)] = step.let: step =>
+      build.project.seek(_.id == step.project).let: project =>
+        project.module.seek(_.name == step.module).let: written =>
+          Recipe(build, realm, picked).at(step).let((project, written, _))
+
+    found.lay(unanswerable(Api.Error.Reason.UnknownModule(module))): (project, written, recipe) =>
+      val own: Optional[Model.Universe] = written.within(realm)
+
+      val options: List[Api.Choice] =
+        (written.option + own.lay(List[Model.Axis]())(_.option)).bind: axis =>
+          picked.standing(recipe.step, axis).lay(List[Api.Choice]()): standing =>
+            List(Api.Choice(axis.name, standing.name, axis.`case`.map(_.name)))
+
+      // The tools something is said of, each once; the compiler by the name it is first
+      // declared with, which is the one whose defaults it has.
+      val named: List[Text] = List.build: named =>
+        var compiled: Boolean = false
+
+        val seen: Set[Text] = Set.build: seen =>
+          recipe.said.each: said =>
+            val name: Text = said.tool.name
+            val compiler: Boolean = Builtins.compilers.has(name)
+
+            if !seen.has(name) && !(compiler && compiled) then
+              seen.add(name)
+              if compiler then compiled = true
+              named.add(name)
+
+      val tools: List[Api.Told] = named.map: name =>
+        val compiler: Boolean = Builtins.compilers.has(name)
+
+        val deltas: List[Model.Tool] =
+          recipe.said.map(_.tool).filter: tool =>
+            tool.name == name || (compiler && Builtins.compilers.has(tool.name))
+
+        val settings: List[Api.Values] = Builtins.tools.at(name).lay(List[Api.Values]()): known =>
+          Recipe.valued(deltas, known).map { (key, values) => Api.Values(key, values) }
+
+        val options: List[Text] =
+          if compiler then recipe.options else if name == Rust.tool then recipe.rustc else Nil
+
+        Api.Told(name, Recipe.set(deltas), settings, options)
+
+      Api.Resolved
+        ( file       = file,
+          module     = recipe.step.reference,
+          universe   = realm,
+          built      = written.builds(realm),
+          toolchains = Inheritance.lineage(Inheritance.declared(build), written.used(project))
+                       . map(_.name),
+          sources    = recipe.sources,
+          java       = recipe.java,
+          rust       = recipe.rust,
+          resources  = recipe.resources,
+          includes   = recipe.includes.map(_.reference),
+          requires   = recipe.requires.map(_.reference),
+          external   = recipe.external,
+          supplied   = recipe.supplied,
+          plugins    = recipe.plugins.map(_.reference),
+          crossings  = recipe.crossings.map { crossing =>
+                         Api.Crossing(crossing.universe, crossing.step.reference) },
+          hosts      = written.hosts(project, realm),
+          options    = options,
+          tools      = tools,
+          said       = recipe.said.map { said => Api.Said(said.origin, said.tool) },
+          artifacts  = written.artifact,
+          obstacles  = recipe.obstacles )
+
+  // The plan of a build of `targets`, which is not carried out: each step after those it
+  // needs, or why there is none.
+  def plan(workspace: Text, targets: List[Text], universe: Optional[Text]): Api.Planned =
+    val (file, build) = declared(workspace)
+    val named: List[Text] = targets.map(_.trim).filter(_ != t"")
+    if named.nil then unanswerable(Api.Error.Reason.NoTargets)
+    val realm: Text = universe.or(Plan.jvm)
+
+    Plan.of(build, named, realm) match
+      case fault: Plan.Fault =>
+        Api.Planned(file, named, realm, false, fault.message, fault.bolt.text, Nil)
+
+      case planned: Plan.Planned =>
+        val steps: List[Api.PlannedStep] =
+          planned.steps.linearized.map: step =>
+            Api.PlannedStep
+              ( step.reference, planned.steps.successors(step).to[List].map(_.reference).order(_.s) )
+
+        Api.Planned(file, named, planned.universe, true, Unset, Unset, steps)
+
+  private def setting(name: Text, setting: Builtins.Setting, defaults: List[Model.Assignment])
+  :   Api.SettingWord =
+
+    Api.SettingWord
+      ( name, setting.option, setting.repeats,
+        defaults.filter(_.key == name).bind { assignment => assignment.value.lay(Nil)(List(_)) } )
+
+  // The names Fury knows, which a build file is held to.
+  def vocabulary(): Api.Vocabulary =
+    val tools: List[Api.ToolWord] = Builtins.names.to[List].order(_.s).map: name =>
+      Builtins.tools.at(name).lay(Api.ToolWord(name, false, Nil, Nil, Nil)): tool =>
+        val flags: List[Api.FlagWord] = tool.flags.to[List].order(_(0).s).map: (flag, known) =>
+          Api.FlagWord
+            ( flag, known.option, tool.standing.has(flag), known.effect == Builtins.Effect.Output )
+
+        val settings: List[Api.SettingWord] =
+          tool.settings.to[List].order(_(0).s).map { (key, known) => setting(key, known, tool.defaults) }
+
+        val edges: List[Api.EdgeWord] = tool.edges.to[List].order(_(0).s).map: (universe, edge) =>
+          Api.EdgeWord
+            ( universe, edge.components.to[List].order(_.s),
+              edge.settings.to[List].order(_(0).s).map { (key, known) => setting(key, known, Nil) } )
+
+        Api.ToolWord(name, true, flags, settings, edges)
+
+    val platforms: List[Api.Platform] =
+      Builtins.platforms.to[List].order(_(0).s).map { (name, triple) => Api.Platform(name, triple) }
+
+    val artifacts: List[Api.Deliverable] =
+      Builtins.deliverables.to[List].order(_(0).s).map: (name, parameter) =>
+        val platform: Text = parameter match
+          case Builtins.Parameter.None     => t"none"
+          case Builtins.Parameter.Optional => t"optional"
+          case Builtins.Parameter.Required => t"required"
+
+        Api.Deliverable(name, platform)
+
+    Api.Vocabulary
+      ( Builtins.universes.to[List].order(_.s), platforms, artifacts,
+        Builtins.kinds.to[List].order(_.s), tools,
+        Initializing.templates.map { template => Api.Template(template.name, template.description) } )
+
+  // The schema of a build file, as this Fury reads it.
+  def schema(): Api.Schema =
+    Api.Schema(safely(Schemas.signature), Schemas.source(t"build.schema.tel").or(t""))
+

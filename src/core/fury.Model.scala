@@ -54,6 +54,13 @@ object Model:
 
   def decode(tel: Tel): Build raises Tel.Error tracks Tel.Focus = tel.as[Build]
 
+  // The model is told to an agent as JSON (`Api.Contents`), and the schema which is published
+  // of that says only that a build is an object. Its fields are the keywords of a build file,
+  // which the build schema describes, and a JSON schema of them all is forty kilobytes which
+  // every client would be sent whenever it lists the tools; nor has it an end, since a case
+  // of an option may have options of its own.
+  given schematic: Build is Schematic over JsonSchema = () => JsonSchema.Object()
+
   case class Build
     ( registry:   List[Registry]   = Nil,
       command:    List[Command]    = Nil,
