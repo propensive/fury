@@ -288,7 +288,7 @@ steps it includes, a step as soon as those it needs are done, and up to four at 
 is reported as it ends, with what its compiler said of it, in the plan's order:
 
 ```
-fury: building abacist/core with Scala 3.11.0-73957e0a02a6938a-pro-1.12.0
+fury: building abacist/core with Scala 3.11.0-1290e9d4f654750c-pro-1.13.2
   ✓ beneficence/plugin: 5 files in 2s
   ✓ proscenium/universal: 1 file in 900ms
   ✓ proscenium/core: 26 files in 6s

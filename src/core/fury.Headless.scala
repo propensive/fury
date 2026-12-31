@@ -120,7 +120,10 @@ object Headless:
 
             // As a task of its own, which belongs to nothing: the request which launched it
             // has returned.
-            given Monitor = scala.caps.unsafe.unsafeAssumePure(unsupervised.orphanMonitor)
+            given Monitor =
+              scala.caps.unsafe.unsafeAssumePure:
+                scala.caps.unsafe.unsafeDiscardUses(unsupervised.orphanMonitor)
+
             val carried: Task[Unit] = scala.caps.unsafe.unsafeAssumePure(async(carry(launch)))
             launch
 
@@ -151,8 +154,11 @@ object Headless:
     given Stdio = Stdio(launch.stream, launch.stream, null, basicTermcap)
 
     try
-      unsafely:
-        supervise(Building.unattended(launch.asking.root, width, launch.asking, launch.id))
+      // The threads the build is supervised on are ended with it, and are nobody's to account
+      // for: the request which launched it has returned.
+      scala.caps.unsafe.unsafeDiscardUses:
+        unsafely:
+          supervise(Building.unattended(launch.asking.root, width, launch.asking, launch.id))
 
       launch.stream.flush()
     catch case error: Throwable =>
