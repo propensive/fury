@@ -9,7 +9,7 @@
 # `lira.tool` contract of the `lira-tool` jar, both of a propensive/lira release. The templates
 # of `fury init` are read from Jiku stores, by the `jiku-reader` jar of a propensive/jiku release.
 propensive/soundness	0.88.0
-propensive/pyrocosm	0.30.1-57dc81cf5177	1063bcd30a7e1a327f9858a006c0333a0ad930f7
+propensive/pyrocosm	0.31.0
 propensive/lira	0.8.0
 propensive/jiku	0.16.0
 propensive/xek	1.12.0	5d8e24d7c86fa1f7cb1f203a454420aeb1dbdd0a
