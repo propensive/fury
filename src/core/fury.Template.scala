@@ -162,8 +162,8 @@ object Template:
           if close < 0 then Unset else values.at(source.substring(open + 2, close).nn.tt)
 
         if value.absent then
-          builder.append(source.substring(from, open + 2).nn)
-          recur(open + 2)
+          builder.append(source.substring(from, open + 1).nn)
+          recur(open + 1)
         else
           builder.append(source.substring(from, open).nn)
           builder.append(value.or(t"").s)

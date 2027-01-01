@@ -785,10 +785,15 @@ object CompletionTests extends Suite(m"Fury completion tests"):
       test(m"braces which name no variable are text, and a text is gone over once"):
         val values: Map[Text, Text] = Map(t"a" -> t"{{b}}", t"b" -> t"x")
 
-        List(t"{{a}}{{b}}", t"{{c}}{{a}}", t"{{{{b}}}}", t"{{a", t"{{ a }}{{}}", t"a}}{{b").map:
-          Template.substitute(_, values)
+        val texts: List[Text] =
+          List
+            ( t"{{a}}{{b}}", t"{{c}}{{a}}", t"{{{{b}}}}", t"{{a", t"{{ a }}{{}}", t"a}}{{b",
+              t"{{{b}}" )
 
-      . assert(_ == List(t"{{b}}x", t"{{c}}{{b}}", t"{{x}}", t"{{a", t"{{ a }}{{}}", t"a}}{{b"))
+        texts.map(Template.substitute(_, values))
+
+      . assert:
+          _ == List(t"{{b}}x", t"{{c}}{{b}}", t"{{x}}", t"{{a", t"{{ a }}{{}}", t"a}}{{b", t"{x")
 
       test(m"a pattern is RE2, and matches the whole of a value or does not match it"):
         ( Template.accepts(t"a|ab", t"ab"), Template.accepts(t"a", t"ab"), Template.accepts(t"b", t"ab"),
