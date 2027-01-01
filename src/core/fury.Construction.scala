@@ -627,6 +627,9 @@ object Construction:
     val store: Text = provision.store
     val home: Text = provision.home
 
+    // Each source a step was keyed by, with the digest of its bytes as it was then read.
+    val sourced: TrieMap[Text, List[(Text, Text)]] = TrieMap()
+
     // A compiler plugin is given to a compiler as one jar, of what the step made and all it
     // needs to run: a plugin is known, to the compiler and to itself, by the one file it is.
     // It is made once, when the first step to use the plugin starts, which is after the
@@ -997,6 +1000,18 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     // by its interface; or by its content, where it has a macro or is what a step with a
     // macro is itself compiled against, since a macro runs what no interface shows.
     def keyed(recipe: Recipe, files: List[Text], javas: List[Text]): Text =
+      // Each source is in the key as a line which ends with the digest of its bytes, which
+      // is what whoever is told what the compiler said of it knows it by.
+      val scalas: List[Text] = files.map(Caching.line(t"source", root, _))
+      val others: List[Text] = javas.map(Caching.line(t"java", root, _))
+
+      def digested(file: Text, line: Text): (Text, Text) =
+        (file, line.skip(line.s.lastIndexOf(' ') + 1))
+
+      sourced(recipe.step.reference) =
+        List.from(files.stdlib.zip(scalas.stdlib).map(digested(_, _))) +
+          List.from(javas.stdlib.zip(others.stdlib).map(digested(_, _)))
+
       val against: List[Plan.Step] =
         among(distinct((recipe.includes + recipe.requires).bind(exports.at(_).or(Nil))))
 
@@ -1040,13 +1055,18 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       val crossings: List[Text] = crossed(recipe).bind: (universe, entries) =>
         entries.map { entry => t"cross $universe ${entry(1)}" }
 
-      Caching.key
-        ( tools + told + files.map(Caching.line(t"source", root, _)) +
-            javas.map(Caching.line(t"java", root, _)) + resources + libraries + plugins + needs +
-            crossings )
+      val read: List[Text] = tools + told + scalas + others + resources
+      Caching.key(read + libraries + plugins + needs + crossings)
 
-    // What was made is given its interface, and moved to its key (`Caching.commit`).
-    def seal(recipe: Recipe, pending: Text, key: Text, sources: Int, warnings: Int, millis: Long)
+    // What was made is given its interface, and moved to its key (`Caching.commit`), with
+    // what its compiler said of it.
+    def seal
+      ( recipe:  Recipe,
+        pending: Text,
+        key:     Text,
+        sources: Int,
+        notices: List[Compiler.Notice],
+        millis:  Long )
     :   Caching.Entry =
 
       val classes: Text = t"$pending/classes"
@@ -1055,7 +1075,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       val made: Caching.Entry =
         Caching.Entry
           ( key, pending, found(0), Caching.content(classes), Caching.macros(classes), sources,
-            warnings, millis )
+            notices.count { _ => true }, millis, false, Caching.noted(notices, root) )
 
       // The atoms the interface was made from are the file's, which are not made again.
       val atoms: Liras.Atoms = found(2).lay(Liras.Atoms.Opaque)(Liras.Atoms.Known(_))
@@ -1073,7 +1093,8 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       val made: Caching.Entry =
         Caching.Entry
           ( key, pending, result.interface, result.content, result.macros, sources,
-            result.run.notices.count { _ => true }, result.run.millis )
+            result.run.notices.count { _ => true }, result.run.millis, false,
+            Caching.noted(result.run.notices, root) )
 
       // Its atoms were made where it was compiled, and are made here again for its file, by
       // the thread which writes it.
@@ -1357,7 +1378,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         copy(recipe.resources, directory)
 
         if files.nil && javas.nil then
-          seal(recipe, pending, key, 0, 0, 0L)
+          seal(recipe, pending, key, 0, Nil, 0L)
           Verdict.Vacant
         else
           val jars: List[Text] = recipe.plugins.map(packaged(_))
@@ -1491,7 +1512,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
                       val kept: Optional[Caching.Entry] =
                         if run.result == Compiler.Result.Success && !run.cancelled
-                        then seal(recipe, pending, key, count, run.notices.count { _ => true }, run.millis)
+                        then seal(recipe, pending, key, count, run.notices, run.millis)
                         else
                           Caching.discard(pending)
                           Unset
@@ -1581,7 +1602,21 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             case Verdict.Unreached(_) | Verdict.Cancelled => Builds.Standing.Skipped
             case verdict => if verdict.done then Builds.Standing.Done else Builds.Standing.Failed )
 
+      heard(step, verdict)
       said(step, verdict)
+
+    // What the step's compiler said is the watch's to keep, for whatever publishes it: as
+    // it was said now, or as the entry records it of when the step was last compiled.
+    def heard(step: Plan.Step, verdict: Verdict): Unit =
+      val notices: Optional[List[Compiler.Notice]] = verdict match
+        case Verdict.Compiled(found, _, _, _) => found
+        case Verdict.Failed(found, _, _)      => found
+        case Verdict.Reused(entry)            => entry.said.let(Caching.notices(_, root))
+        case _                                => Unset
+
+      notices.let: notices =>
+        sourced.getOrElse[Optional[List[(Text, Text)]]](step.reference, Unset).let: sources =>
+          watch.hear(step.reference, Builds.Heard(sources, notices))
 
     def said(step: Plan.Step, verdict: Verdict): Unit = verdict match
       case Verdict.Compiled(found, sources, millis, origin) =>

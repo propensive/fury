@@ -58,10 +58,12 @@ object Configuring:
   // `compiler` is the tool the build file names for the module, and `release` the compiler
   // Fury in fact compiles with, whichever the build file asks for (`Construction`).
   // `classpath` has what the module is compiled against, and not what it makes, which is
-  // `output`. `stamp` is a digest of everything else, and is the same for every source of
-  // the module. `needs` has the modules it is compiled against directly, and `unbuilt` is
-  // whether something one of them makes, or one they need in turn, is not there: what a
-  // build of them would make, and a build of the module is not wanted for.
+  // `output`. `stamp` is a digest of everything else but `output`, and is the same for every
+  // source of the module: what the module last made is nothing its sources are typed
+  // against, so a module which is compiled again, as it is at each save, is not thereby
+  // another to whoever types it. `needs` has the modules it is compiled against directly,
+  // and `unbuilt` is whether something one of them makes, or one they need in turn, is not
+  // there: what a build of them would make, and a build of the module is not wanted for.
   case class Configuration
     ( build:     Text,
       module:    Text,
@@ -265,7 +267,7 @@ object Configuring:
       val stamp: Text =
         Digests.of
           ( build, name, shown.universe, settled.compiler, Dotty.version,
-            settled.options.join(t"\n"), classpath.join(t"\n"), sources.join(t"\n"), output,
+            settled.options.join(t"\n"), classpath.join(t"\n"), sources.join(t"\n"),
             if ready then t"ready" else t"wanting" )
 
       Configuration
@@ -276,9 +278,15 @@ object Configuring:
   // which are not its own: a digest of the build file and of each of their sources, as each
   // was last written. While it is the same, a build which could not make what the module is
   // compiled against would fail to again.
-  def state(path: Text)(using Environment): Optional[Text] =
+  def state(path: Text)(using Environment): Optional[Text] = read(path, false)
+
+  // And what a build of the module itself would read: its own sources too.
+  def whole(path: Text)(using Environment): Optional[Text] = read(path, true)
+
+  private def read(path: Text, own: Boolean)(using Environment): Optional[Text] =
     located(path).let: (index, shown, settled) =>
       def written(file: Text): Text = t"$file ${Disk.modified(file).or(0L)}"
-      val sources: List[Text] = settled.needs.bind(Construction.files(index.root, _))
+      val globs: List[Text] = if own then settled.needs + shown.globs else settled.needs
+      val sources: List[Text] = globs.bind(Construction.files(index.root, _))
 
       Digests.of(written(index.reading.file.encode), sources.map(written(_)).join(t"\n"))

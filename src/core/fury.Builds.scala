@@ -55,6 +55,10 @@ object Builds:
 
   private val kept: Int = 50
 
+  // What a step's compiler said, of what: each source the step was compiled from, with the
+  // digest of it as it was read, which is of its bytes (`Digests.of`); and every notice.
+  case class Heard(sources: List[(Text, Text)], notices: List[Compiler.Notice])
+
   final class Watch
     ( val id:      Text,
       val label:   Text,
@@ -70,6 +74,7 @@ object Builds:
     private val outcomes: Atomic.Ref[Text] = Atomic.Ref(t"")
     private val endings: Atomic[Long] = Atomic(0L)
     private val finished: Atomic[Int] = Atomic(0)
+    private val hearings: TrieMap[Text, Heard] = TrieMap()
 
     val count: Int = steps.nodes.size
 
@@ -91,6 +96,17 @@ object Builds:
         if standing == Standing.Done then fractions(step) = 1.0
         finished.since(_ + 1)
         revisions.since(_ + 1L)
+
+    // What a step's compiler said is known: now, or when the step was last compiled, where
+    // it was not compiled again. It is kept for whatever publishes it (`Counselling`).
+    def hear(step: Text, heard: Heard): Unit =
+      hearings(step) = heard
+      revisions.since(_ + 1L)
+
+    def heard(step: Text): Optional[Heard] = hearings.getOrElse[Optional[Heard]](step, Unset)
+
+    // The steps of which something is known to have been said, or nothing.
+    def hearing: List[Text] = steps.nodes.to[List].filter(hearings.contains(_))
 
     // The build is over, as `outcome`. It is over only once.
     def close(outcome: Text): Unit =

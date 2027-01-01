@@ -85,7 +85,10 @@ object Caching:
   private val filed: Text = t"step.lira"
 
   // What is recorded of an entry, beside what was made: `interface` and `content` as above,
-  // whether it has a macro, and what its compiler said of it.
+  // whether it has a macro, and what its compiler said of it: how many things, and, as
+  // `said`, what they were (`noted`), so that a step which is not compiled again can say
+  // them again. An entry which was made before they were kept has none, and of one which
+  // has something to say it is then not known what.
   case class Entry
     ( key:       Text,
       directory: Text,
@@ -95,7 +98,8 @@ object Caching:
       sources:   Int,
       warnings:  Int,
       millis:    Long,
-      unfiled:   Boolean = false ):
+      unfiled:   Boolean        = false,
+      said:      Optional[Text] = Unset ):
 
     def classes: Text = t"$directory/classes"
 
@@ -197,13 +201,98 @@ object Caching:
 
   private val recorded: Text = t"entry.tel"
 
+  // What a compiler said, as one word of an entry's record. Each notice is its importance
+  // (0 for a note, 1 for a warning, 2 for an error), its file, its message, its span as
+  // the one number it is, its markup and its code, with a unit separator between them, and
+  // a record separator between notices; the whole, as UTF-8, in the alphabet of Base64 which
+  // has no space in it, after an `n`, so that the word of a step of which nothing was said
+  // is not empty. A file beneath the root of the build is kept as where it is from there,
+  // after `./`, since an entry is the same entry wherever its build is kept; and any other
+  // as it is. What a notice says of other places, and of how it may be mended, is not
+  // kept.
+  private val unit: Char = '\u001f'
+  private val separator: Char = '\u001e'
+
+  // The parts of a text between each of a character and the next, the empty ones too.
+  private def parts(text: String, at: Char): List[String] =
+    var found: List[String] = Nil
+    var from: Int = 0
+    var next: Int = text.indexOf(at)
+
+    while next >= 0 do
+      found = text.substring(from, next).nn :: found
+      from = next + 1
+      next = text.indexOf(at, from)
+
+    (text.substring(from).nn :: found).reverse
+
+  def noted(notices: List[Compiler.Notice], root: Text): Text =
+    def plain(text: Text): Text = text.s.replace(unit, ' ').nn.replace(separator, ' ').nn.tt
+
+    val notes: List[Text] = notices.map: notice =>
+      val importance: Int = notice.importance match
+        case Compiler.Importance.Info    => 0
+        case Compiler.Importance.Warning => 1
+        case Compiler.Importance.Error   => 2
+
+      val file: Text =
+        if !notice.file.starts(t"$root/") then notice.file
+        else t"./${notice.file.skip(root.length + 1)}"
+
+      // A span is one number, which is how it is kept.
+      val span: Text = notice.span.lay(t"")(_.bits.toString.tt)
+
+      List
+        ( importance.toString.tt, plain(file), plain(notice.message), span,
+          plain(notice.markup.or(t"")), plain(notice.code.lay(t"")(_.text)) )
+
+      . join(unit.toString.tt)
+
+    val bytes: scala.Array[Byte] = notes.join(separator.toString.tt).s.getBytes("UTF-8").nn
+    t"n${java.util.Base64.getUrlEncoder.nn.withoutPadding.nn.encodeToString(bytes).nn.tt}"
+
+  // What such a word says, for a build whose root is `root`; or nothing, if it is not one.
+  def notices(said: Text, root: Text): Optional[List[Compiler.Notice]] =
+    def notice(note: String): Compiler.Notice = parts(note, unit) match
+      case grade :: place :: message :: extent :: markup :: bolt :: _ =>
+        val importance: Compiler.Importance = grade match
+          case "0" => Compiler.Importance.Info
+          case "1" => Compiler.Importance.Warning
+          case _   => Compiler.Importance.Error
+
+        val kept: Text = place.tt
+        val file: Text = if kept.starts(t"./") then t"$root/${kept.skip(2)}" else kept
+        // A span is made of the number it is, as it is where it travels (`Farm`).
+        val span: Optional[Span] =
+          if extent.isEmpty then Unset else extent.toLong.asInstanceOf[Span]
+
+        val code: Optional[fulminate.Bolt] =
+          if bolt.isEmpty then Unset else safely(fulminate.Bolt.parse(bolt.tt))
+
+        Compiler.Notice
+          ( importance, file, message.tt, span, if markup.isEmpty then Unset else markup.tt, code )
+
+      case _ =>
+        throw IllegalArgumentException("not a notice")
+
+    try
+      if !said.starts(t"n") then Unset else
+        val bytes: scala.Array[Byte] = java.util.Base64.getUrlDecoder.nn.decode(said.skip(1).s).nn
+        val text: String = String(bytes, "UTF-8")
+        if text.isEmpty then Nil else parts(text, separator).map(notice(_))
+
+    catch case _: Exception => Unset
+
   private def lines(entry: Entry, step: Text, universe: Text): List[Text] =
+    val said: List[Text] = entry.said.lay(List[Text]()): said => List(t"said $said")
+
     List
       ( t"key ${entry.key}", t"step $step", t"universe $universe",
         t"interface ${entry.interface}", t"content ${entry.content}",
         t"macros ${if entry.macros then t"yes" else t"no"}", t"sources ${entry.sources}",
         t"warnings ${entry.warnings}", t"millis ${entry.millis}",
-        t"made ${now().long}" )
+        t"made ${now().long}" ) +
+      said
 
   private def write(directory: Text, lines: List[Text]): Boolean =
     path(t"$directory/$recorded").lay(false)(Filing.replace(_, lines.join(t"", t"\n", t"\n")))
@@ -225,10 +314,16 @@ object Caching:
 
     fields.at(t"interface").let: interface =>
       fields.at(t"content").let: content =>
+        val warnings: Int = number(fields, t"warnings").toInt
+
+        // An entry from before what was said was kept says nothing of what it was, which is
+        // known all the same where there was nothing.
+        val said: Optional[Text] = fields.at(t"said").or(if warnings == 0 then t"n" else Unset)
+
         Entry
           ( key, directory, interface, content, fields.at(t"macros").or(t"no") == t"yes",
-            number(fields, t"sources").toInt, number(fields, t"warnings").toInt,
-            number(fields, t"millis"), unfiled )
+            number(fields, t"sources").toInt, warnings, number(fields, t"millis"), unfiled,
+            said )
 
   // The entry of a key, where one is there whole: its record is the last thing written before
   // it is moved to its key, so what has a record has everything. What the file holds is
