@@ -346,7 +346,37 @@ object Answering:
     Api.Vocabulary
       ( Builtins.universes.to[List].order(_.s), platforms, artifacts,
         Builtins.kinds.to[List].order(_.s), tools,
-        Initializing.templates.map { template => Api.Template(template.name, template.description) } )
+        templates() )
+
+  // Fury's own templates, but for any which cannot be used, each with what may be said of
+  // it: a choice with its values, the one which is the default first; a switch; and a
+  // variable with its pattern, and its default where it has one.
+  private def templates(): List[Api.Template] =
+    val bundle: Template.Bundle = Template.Bundle.Own
+
+    bundle.names.bind: name =>
+      bundle.template(name) match
+        case template: Template =>
+          val parameters: List[Api.TemplateParameter] = template.parameters.map:
+            case choice: Template.Choice =>
+              val values: List[Text] = choice.values.map(_(0))
+
+              Api.TemplateParameter
+                ( choice.name, t"choice", choice.description,
+                  choice.default :: values.filter(_ != choice.default), choice.default, Unset )
+
+            case switch: Template.Switch =>
+              Api.TemplateParameter(switch.name, t"switch", switch.description, Nil, Unset, Unset)
+
+            case variable: Template.Variable =>
+              Api.TemplateParameter
+                ( variable.name, t"variable", variable.description, Nil, variable.default,
+                  variable.pattern )
+
+          List(Api.Template(template.name, template.description, parameters))
+
+        case _ =>
+          Nil
 
   // The schema of a build file, as this Fury reads it.
   def schema(): Api.Schema =

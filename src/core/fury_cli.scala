@@ -193,20 +193,19 @@ private def dispatch()
 
     // A new project, from the template which is named, in the directory the command is run
     // in, and not in one above it which has a build file: or, with none named, the templates.
-    // They are offered for each word, as a command line is completed.
+    // What a template takes is its own to say, so the words are the command's to read; they
+    // are offered what they may be as a command line is completed. `--force` and `--from`
+    // are read here, which is what has them offered, and in the manual.
     case ui.Init() :: rest =>
-      rest.each(Initializing.suggest(_))
-      val force: Boolean = Initializing.force
-      val refused: List[Text] = unknown(rest, List(Initializing.ui.Force))
-      val named: List[Text] = said(rest)
+      val more: List[Text] = Fury.serviceSettings.bind: setting =>
+        (setting.flag.name :: setting.flag.aliases).map(Flag.serialize(_))
 
-      ambient:
-        named match
-          case _ if !refused.nil    => Fury.misuse(Initializing.synopsis, refused)
-          case Nil                  => Initializing.list()
-          case template :: Nil      =>
-            Initializing.run(summon[WorkingDirectory].directory(), template, force)
-          case _                    => Fury.misuse(Initializing.synopsis, Nil)
+      Initializing.suggest(rest, summon[Cli].workingDirectory.directory(), more)
+      Tool.flagPresent(Initializing.ui.Force)
+      summon[Cli].parameter[Text](Initializing.ui.From)(using summon, Discoverable.noSuggestions[Text])
+      val words: List[Text] = rest.map { (argument: Argument) => argument() }
+
+      ambient(Initializing.run(summon[WorkingDirectory].directory(), words, more))
 
     // The suggestions are made here, and not in the command: they are asked for as a command
     // line is completed, when no command runs.

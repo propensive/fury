@@ -1,0 +1,9 @@
+tel 1.0
+
+template native-app
+  description  a native executable, compiled by Scala Native
+  variable name
+    description  the name of the project, of its package and of its executables
+    pattern  [a-z][a-z0-9]*
+    default  hello
+  build  fury build {{name}}/app --artifact <os>/<arch>/{{name}}

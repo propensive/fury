@@ -1,0 +1,69 @@
+tel 1.0 specification.tel/tels:1.0.0
+name template
+
+# TEL schema for template.tel (fury.md §12c): a template of `fury init`, which is this file
+# and the Jiku store in `.jiku` beside it. The store holds the template's files at every
+# combination of what may be chosen; this file says what may be chosen, and what may be
+# written into the files once they are chosen.
+#
+# A `choice` and a `switch` are each an axis of the store, of the same name, and a `variable`
+# is free text which is put wherever a file, or its path, says `{{<name>}}`. Each is an
+# option of `fury init <template>`, written `--<name>`.
+#
+# What the schema cannot say, and Fury holds a template to when it reads one: the template
+# is named as its directory is; a parameter's name matches `[a-z][a-z0-9-]*`, is no other
+# parameter's, and is no option of `fury init` itself; every axis of the store is declared by
+# a `choice` or a `switch`, and each of those has an axis; the values of a `choice` are exactly
+# those of its axis; the axis of a `switch` has exactly the values `off`, which is its root,
+# and `on`, or `<name>-off` and `<name>-on`; a `pattern` is an RE2 regular expression; and a
+# `default` is a value its pattern accepts.
+#
+# Spacing note: a keyword is followed by two spaces where the rest of its line is one text,
+# spaces and all, as it is for `description`, `pattern`, `default` and `build`. After one
+# space, each word would be a text of its own.
+
+# A value of a choice, by the name its axis has for it: one beneath another is named as the
+# store names it, `xek/polyglot`. The root of the axis is what is chosen where nothing is said.
+record Value
+  description  A value of a choice, which is a value of its axis in the store
+
+  field name String
+  field description String optional
+
+record Choice
+  description  One of several values, `--<name> <value>`: an axis of the store
+
+  field name String
+  field description String
+  field value Value repeatable
+
+record Switch
+  description  Something which is so or is not, `--<name>`: an axis whose values are `off` and `on`
+
+  field name String
+  field description String
+
+# A variable with no default must be given. Its value is accepted only where the whole of it
+# matches the pattern, and is written as it is given: nothing in it is substituted again.
+record Variable
+  description  Free text, `--<name> <value>`, written wherever `{{<name>}}` is
+
+  field name String
+  field description String
+  field pattern String
+  field default String optional
+
+# `build` is the command which builds the project once it is written, which is said when it
+# has been; a variable may be named in it as in a file.
+record Template
+  description  A template: what it makes, what may be chosen of it, and how the result is built
+
+  field name String
+  field description String
+  field choice Choice optional repeatable
+  field switch Switch optional repeatable
+  field variable Variable optional repeatable
+  field build String optional
+
+document
+  field template Template

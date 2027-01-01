@@ -1,0 +1,7 @@
+tel 1.0
+
+# A library for the JVM. `fury build {{name}}/core` compiles it; a module which is to use it
+# says `include {{name}}/core`.
+project {{name}}
+  module core
+    source src/core/*.scala

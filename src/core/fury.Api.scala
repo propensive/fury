@@ -403,11 +403,28 @@ object Api:
       @memo(t"its edges, one for each universe it compiles for")
       edges: List[EdgeWord] )
 
+  case class TemplateParameter
+    ( @memo(t"the parameter, which `fury init <template>` takes as the option `--<name>`")
+      name: Text,
+      @memo(t"`choice`, which takes one of `values`; `switch`, which takes no value; or " +
+              t"`variable`, which takes text that `pattern` matches")
+      kind: Text,
+      @memo(t"what it says of the project")
+      description: Text,
+      @memo(t"the values of a choice, the default first")
+      values: List[Text],
+      @memo(t"what it is where it is not given; a variable which has none must be given")
+      default: Optional[Text],
+      @memo(t"the RE2 regular expression which the whole of a variable's value must match")
+      pattern: Optional[Text] )
+
   case class Template
     ( @memo(t"the template, as `fury init <name>` names it")
       name: Text,
       @memo(t"what it makes")
-      description: Text )
+      description: Text,
+      @memo(t"what may be said of it, each an option after its name")
+      parameters: List[TemplateParameter] )
 
   // What a build file may say which its schema cannot: the names Fury knows.
   case class Vocabulary

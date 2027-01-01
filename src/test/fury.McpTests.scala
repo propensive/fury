@@ -362,11 +362,19 @@ object McpTests extends Suite(m"Fury MCP tests"):
           flag(scalac, t"bare-equality").let(_.default),
           proscala.let(_.settings.seek(_.name == t"max-inlines").let(_.defaults)),
           vocabulary.tools.seek(_.name == t"kotlinc").let(_.described),
-          vocabulary.templates.map(_.name) )
+          vocabulary.templates.map(_.name),
+          vocabulary.templates.seek(_.name == t"js-app").let: template =>
+            template.parameters.map: parameter =>
+              (parameter.name, parameter.kind, parameter.default, parameter.pattern) )
 
       . assert:
           _ == ( true, t"required", true, (t"-Zbare-equality", true), false, List(t"32"), false,
-                 List(t"jar", t"js", t"native", t"android") )
+                 List
+                  ( t"android-app", t"js-app", t"js-library", t"jvm-app", t"jvm-library",
+                    t"native-app" ),
+                 List
+                  ( (t"minimized", t"switch", Unset, Unset),
+                    (t"name", t"variable", t"hello", t"[a-z][a-z0-9]*") ) )
 
       test(m"the schema of a build file is answered, with its signature"):
         val schema: Api.Schema = Answering.schema()

@@ -29,7 +29,7 @@ release:
 # inlined. fury-core externalizes only once released. Set GITHUB_TOKEN to lift the API rate limit.
 fury.jar: assembly
 	cp out/fury/launcher/assembly.dest/out.jar fury.jar
-	java -cp fury.jar soundness.repackage --github propensive/fury,propensive/lira,propensive/pyrocosm,propensive/soundness,propensive/proscala
+	java -cp fury.jar soundness.repackage --github propensive/fury,propensive/lira,propensive/jiku,propensive/pyrocosm,propensive/soundness,propensive/proscala
 
 # Package the repackaged JAR as a native executable for this machine with the pinned `xek` builder
 # (fetched into dist/xek and verified against etc/xek.tsv), requiring Java 25 as releases do.

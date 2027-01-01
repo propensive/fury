@@ -179,6 +179,20 @@ object settings:
     mvn"dev.propensive:synesthesia-core:$soundness",         // the MCP server
     mvn"dev.propensive:tasseomancy-core:$soundness")         // the chart of a build's steps
 
+  // A bundle of templates as resources: `<template>/template.tel`, `<template>/.jiku/config.tel`
+  // and everything beneath `<template>/.jiku/data`, copied to `target`, with an `index` which
+  // names each, a path to a line.
+  def bundle(source: os.Path, target: os.Path): Unit =
+    val listed = os.walk(source).filter(os.isFile(_)).map(_.relativeTo(source)).sorted.filter: path =>
+      path.segments.toList match
+        case _ :: "template.tel" :: Nil         => true
+        case _ :: ".jiku" :: "config.tel" :: Nil => true
+        case _ :: ".jiku" :: "data" :: _ :: _    => true
+        case _                                   => false
+
+    listed.foreach(path => os.copy.over(source / path, target / path, createFolders = true))
+    os.write.over(target / "index", listed.map(_.toString + "\n").mkString, createFolders = true)
+
   // The Pyrocosm family's standard command line (`Tool.standard`: about, install, quit, config
   // cascade), and the web front-end fury's daemon serves.
   def pyrocosmDeps(pyrocosm: String) = Seq(
@@ -193,6 +207,9 @@ object settings:
     mvn"dev.propensive:pyrocosm-mcp:$pyrocosm",      // the MCP server, as a service of the daemon
     mvn"dev.propensive:pyrocosm-web:$pyrocosm",
     mvn"dev.propensive:pyrocosm-charts:$pyrocosm")   // a chart in the theme's colours, redrawn
+
+  // The reader of a Jiku store, from which `fury init` derives a template's files.
+  def jikuDeps(jiku: String) = Seq(mvn"dev.propensive:jiku-reader:$jiku")
 
   // The test module's extra surface: a `Suite` and the BinTEL event stream a host reads.
   def testDeps(soundness: String) = soundnessDeps(soundness) ++ Seq(
@@ -214,6 +231,7 @@ object deps extends CruxModule:
   def pyrocosm: T[String] = Task(version("pyrocosm")())
   def lira: T[String] = Task(version("lira")())
   def xek: T[String] = Task(version("xek")())
+  def jiku: T[String] = Task(version("jiku")())
 
 // A module compiled with the pinned fork, against the pinned libraries.
 trait Fork extends CruxScalaModule:
@@ -295,8 +313,9 @@ object fury extends Project:
   // The libraries fury is built on, as released coordinates: the store, the hashing domains and
   // the manifest types of the `lira` jar, and the `lira.tool` contract, both of the propensive/lira
   // release pinned in etc/refs.
-  def libraries(soundness: String, pyrocosm: String, lira: String, xek: String) =
-    settings.soundnessDeps(soundness) ++ settings.pyrocosmDeps(pyrocosm) ++ Seq(
+  def libraries(soundness: String, pyrocosm: String, lira: String, xek: String, jiku: String) =
+    settings.soundnessDeps(soundness) ++ settings.pyrocosmDeps(pyrocosm)
+      ++ settings.jikuDeps(jiku) ++ Seq(
       mvn"dev.propensive:lira:$lira",
       mvn"dev.propensive:lira-tool:$lira",
       // What makes a jar an executable: xek's packager, as an Anthology toolchain
@@ -307,13 +326,13 @@ object fury extends Project:
 
   // Released as `dev.propensive:fury-core`: the engine, the model, the daemon's commands.
   object core extends Component(), Pyrocosmic("fury"), Publishing:
-    def mvnDeps = Task(libraries(deps.soundness(), deps.pyrocosm(), deps.lira(), deps.xek()))
+    def mvnDeps = Task(libraries(deps.soundness(), deps.pyrocosm(), deps.lira(), deps.xek(), deps.jiku()))
 
     // The schemas fury validates against are the repository's own, copied into a `schemas/`
     // resource directory so that `fury check` reads build.schema.tel from its jar.
     def schemaFiles = Task.Sources(
       Seq("build.schema.tel", "tool.schema.tel", "guarantees.schema.tel", "local.schema.tel",
-          "lock.schema.tel", "registry.schema.tel", "scalac.tool.tel")
+          "lock.schema.tel", "registry.schema.tel", "template.schema.tel", "scalac.tool.tel")
         .map(mill.api.BuildCtx.workspaceRoot / _)*)
 
     def publishedSchemas = Task.Source(mill.api.BuildCtx.workspaceRoot / "schemas" / "build")
@@ -336,12 +355,10 @@ object fury extends Project:
 
       os.copy.over(agentsGuide().path, Task.dest / "fury" / "agents.md", createFolders = true)
 
-      // The templates of `fury init`, as they are in the repository, with an index of them: a
-      // jar cannot be asked what is beneath a path, so each file is named, a path to a line.
-      val templates = templateFiles().path
-      val listed = os.walk(templates).filter(os.isFile(_)).map(_.relativeTo(templates)).sorted
-      os.copy.over(templates, Task.dest / "templates", createFolders = true)
-      os.write.over(Task.dest / "templates" / "index", listed.map(_.toString + "\n").mkString)
+      // The templates of `fury init`: of each, its `template.tel` and its Jiku store, which is
+      // the configuration and the records of `.jiku`, with an index of them, since a jar cannot
+      // be asked what is beneath a path. A store's working tree is not a part of it.
+      settings.bundle(templateFiles().path, Task.dest / "templates")
       super.resources() ++ Seq(PathRef(Task.dest))
 
   // The invocation point, ALONE in its own module (`src/launcher/fury_launcher.scala` — just the
@@ -353,7 +370,7 @@ object fury extends Project:
   object launcher extends Component():
     def mvnDeps = Task:
       mvn"dev.propensive:fury-core:${core.publishVersion()}"
-        +: libraries(deps.soundness(), deps.pyrocosm(), deps.lira(), deps.xek())
+        +: libraries(deps.soundness(), deps.pyrocosm(), deps.lira(), deps.xek(), deps.jiku())
 
     def finalMainClass = "fury.fury"
 
@@ -378,11 +395,17 @@ object fury extends Project:
     def specimenFiles = Task.Sources(
       Seq("build.tel", "local.tel", "scalac.tool.tel").map(mill.api.BuildCtx.workspaceRoot / _)*)
 
+    // A bundle of templates the suite reads, and writes out to read as a directory: it is
+    // beside the suite's sources, and is packaged as Fury's own bundle is.
+    def bundleFiles = Task.Source(moduleDir / "bundle")
+
     override def resources = Task:
       val directory = Task.dest / "specimens"
 
       specimenFiles().foreach: ref =>
         os.copy.over(ref.path, directory / ref.path.last, createFolders = true)
+
+      settings.bundle(bundleFiles().path, Task.dest / "bundle")
       super.resources() ++ Seq(PathRef(Task.dest))
 
 // The release: the library module's jar, with its POM and ivy.xml embedded under

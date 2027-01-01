@@ -1,0 +1,8 @@
+jiku 2 minimized
+
+@ 0 1 0 11587c1422f1bb211852257f51bf62b0
++ # `{{name}}.js`, one script which runs with `node`, or in a page. It is optimized, and then
++ # made smaller by Google's Closure compiler.
+
+@ 1 0 0 0eb8898fe307a06d17fe054549f76970
++       set optimizer closure

@@ -1,0 +1,9 @@
+tel 1.0
+
+# A program which runs on the JVM. `fury build {{name}}/app` compiles it and makes `{{name}}.jar`,
+# which holds everything it needs and runs with `java -jar`.
+project {{name}}
+  module app
+    source src/app/*.scala
+    artifact {{name}}.jar jvm-app
+      set main-class {{name}}.Main

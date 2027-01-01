@@ -1,0 +1,11 @@
+tel 1.0
+
+template js-app
+  description  a JavaScript program, as one script, compiled by Scala.js
+  switch minimized
+    description  the script is made as small as Google's Closure compiler makes it
+  variable name
+    description  the name of the project, of its package and of its script
+    pattern  [a-z][a-z0-9]*
+    default  hello
+  build  fury build {{name}}/app

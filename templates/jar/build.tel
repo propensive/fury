@@ -1,9 +1,0 @@
-tel 1.0
-
-# A program which runs on the JVM. `fury build hello/app` compiles it and makes `hello.jar`,
-# which holds everything it needs and runs with `java -jar`.
-project hello
-  module app
-    source src/app/*.scala
-    artifact hello.jar jvm-app
-      set main-class hello.Main

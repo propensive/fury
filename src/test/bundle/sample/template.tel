@@ -1,0 +1,28 @@
+tel 1.0
+
+template sample
+  description  a project which the suite makes, to see that it is made
+  choice package
+    description  how the program is delivered
+    value jar
+      description  a jar which `java -jar` runs
+    value xek
+      description  an executable
+    value xek/polyglot
+      description  an executable which fetches a whole JDK
+  switch minimized
+    description  it is made small
+  switch verbose
+    description  it says a great deal
+  variable name
+    description  the name of the project, and of its package
+    pattern  [a-z][a-z0-9]*
+    default  hello
+  variable owner
+    description  who owns it
+    pattern  [A-Z][a-z]+( [A-Z][a-z]+)*
+  variable where
+    description  the directory its notes are kept in
+    pattern  .*
+    default  notes
+  build  fury build {{name}}/app --artifact {{name}}.jar

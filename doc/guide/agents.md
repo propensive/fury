@@ -47,7 +47,7 @@ row  `modules`   `workspace`                                    the [modules][mo
 row  `model`     `workspace`, `modules?`                        the whole build file as it is written, every keyword of it; or with the modules `modules` alone
 row  `resolved`  `workspace`, `module`, `universe?`, `choices?`  one module as it is built: its sources, what it is compiled against, and what its tools are given, with who said so
 row  `plan`      `workspace`, `targets`, `universe?`            the [steps][step] a build of the modules `targets` would take, each after those it needs, without building
-row  `vocabulary`                                               the names a build file may use: the universes, the platforms, the artifact types, and each tool's flags and settings
+row  `vocabulary`                                               the names a build file may use: the universes, the platforms, the artifact types, and each tool's flags and settings; and the templates of `fury init`, each with the options it takes
 row  `schema`                                                   the schema of a build file, in TEL
 row  `launch`    `workspace`, `targets`, `universe?`, `fresh?`  starts a build of the modules `targets`, each as `project/module`, and answers at once with the launch
 row  `launched`  `id`                                           a launch: whether it is running, how it ended, all it has printed, and the builds it started

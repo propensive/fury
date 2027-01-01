@@ -1,0 +1,13 @@
+tel 1.0
+
+# An Android application. `fury build {{name}}/app` compiles it against the Android SDK which
+# `ANDROID_HOME` names, and makes `{{name}}.apk`, signed with a debug key, which `adb install`
+# puts on a device.
+project {{name}}
+  module app
+    source src/app/*.scala
+    host android.com/platform 34
+    artifact {{name}}.apk android-app
+      set main-class {{name}}.MainActivity
+      set package org.example.{{name}}
+      set label {{name}}

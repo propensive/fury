@@ -157,7 +157,7 @@ anything is said.
 ```tabular
 column  Subcommand
 column  What it does
-row  `fury init [<template>]`       writes a new project into the directory, from a template; alone, lists the templates; `--force` writes beside other files
+row  `fury init [<template>]`       writes a new project into the directory, from a template, with the options the template takes after its name; alone, lists the templates and their options; `--force` writes beside other files; `--from <directory>` takes the template from a directory of them
 row  `fury check`                   reads the build file, and reports what is wrong with it
 row  `fury build <module>…`         builds modules, and all they need; `--background` leaves it running and returns
 row  `fury cancel`                  stops every build which is under way
@@ -195,6 +195,8 @@ column  After
 column  What is offered
 row  `fury`                               every subcommand, and each command the build file declares
 row  `fury init`                          the templates
+row  `fury init <template>`               the options the template takes, but for those given already
+row  `fury init <template> --<choice>`    the values of the choice
 row  `fury build`                         the modules of the build file, but for those named already
 row  `fury build --universe`              the universes Fury knows of, and those the build file names
 row  `fury build --artifact`              the artifacts of the modules named, or of every module if none is
