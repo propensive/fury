@@ -80,8 +80,9 @@ object Configuring:
   // What does not change of a module's configuration while its build file does not: the
   // tool which compiles it, every option its compiler is given, the jars its plugins are,
   // what it is compiled against and where what it makes is kept, each step's as the link to
-  // what was last made of it, beneath `home`; and whether everything it takes from beyond
-  // the build is had, without which something is on no classpath.
+  // what was last made of it, beneath `home`; the globs which name the sources of the steps
+  // it `needs`, which are not its own; and whether everything it takes from beyond the
+  // build is had, without which something is on no classpath.
   private case class Settled
     ( compiler:  Text,
       options:   List[Text],
@@ -89,6 +90,7 @@ object Configuring:
       classpath: List[Text],
       output:    Text,
       home:      Text,
+      needs:     List[Text],
       whole:     Boolean )
 
   // What is kept of one build file, as it was last read.
@@ -196,10 +198,14 @@ object Configuring:
 
                 (needed.external + own).all(provision.beyond(_).present)
 
+          val needs: List[Text] =
+            provision.order.filter(_ != shown.step).bind: step =>
+              provision.recipes.at(step).lay(List[Text]())(_.sources)
+
           val settled: Settled =
             Settled
               ( compiler, options, jars, provision.classpath(recipe),
-                t"${provision.kept(shown.step)}/classes", provision.home, whole )
+                t"${provision.kept(shown.step)}/classes", provision.home, needs, whole )
 
           // What is not yet fetched would not be missed later: it is settled again until
           // nothing is wanting.
@@ -209,38 +215,56 @@ object Configuring:
       case _ =>
         Unset
 
+  // What is kept of the build file which encloses `path`, the module which has it as a
+  // source, and what is settled of that module.
+  private def located(path: Text)(using Environment): Optional[(Index, Shown, Settled)] =
+    indexed(path).let: index =>
+      index.shown.seek { shown => shown.globs.exists(names(index.root, _, path)) }.let: shown =>
+        val kept: Optional[Settled] =
+          index.settled.get(shown.step.reference).getOrElse(Unset)
+
+        kept.or(settle(index, shown)).let((index, shown, _))
+
   // The configuration of the source file at `path`, which is absolute; or nothing, if no
   // build file encloses it, the build file cannot be read, or no module has it as a source.
   // It is `ready` when everything the module is compiled against is there to be read: each
   // step it needs has been built, each plugin packed, and what is from beyond the build
   // fetched.
   def of(path: Text)(using Environment): Optional[Configuration] =
-    indexed(path).let: index =>
-      index.shown.seek { shown => shown.globs.exists(names(index.root, _, path)) }.let: shown =>
-        val name: Text = shown.step.reference
-        val kept: Optional[Settled] = index.settled.get(name).getOrElse(Unset)
+    located(path).let: (index, shown, settled) =>
+      val name: Text = shown.step.reference
 
-        kept.or(settle(index, shown)).let: settled =>
-          // What a step last made is said as where it is, and not as the link to it: what
-          // is made anew is then somewhere else, and whoever is told can see that it is. A
-          // step which was never made is said as its link, which is not there.
-          def made(entry: Text): Text =
-            if entry.starts(t"${settled.home}/") then Disk.aim(entry).or(entry) else entry
+      // What a step last made is said as where it is, and not as the link to it: what
+      // is made anew is then somewhere else, and whoever is told can see that it is. A
+      // step which was never made is said as its link, which is not there.
+      def made(entry: Text): Text =
+        if entry.starts(t"${settled.home}/") then Disk.aim(entry).or(entry) else entry
 
-          val classpath: List[Text] = settled.classpath.map(made(_))
-          val output: Text = made(settled.output)
-          val sources: List[Text] = shown.globs.bind(Construction.files(index.root, _))
-          val build: Text = index.reading.file.encode
-          val ready: Boolean = settled.whole && (classpath + settled.jars).all(Disk.exists(_))
+      val classpath: List[Text] = settled.classpath.map(made(_))
+      val output: Text = made(settled.output)
+      val sources: List[Text] = shown.globs.bind(Construction.files(index.root, _))
+      val build: Text = index.reading.file.encode
+      val ready: Boolean = settled.whole && (classpath + settled.jars).all(Disk.exists(_))
 
-          // Of the module and not of the source which was asked about: every source of a
-          // module has one stamp.
-          val stamp: Text =
-            Digests.of
-              ( build, name, shown.universe, settled.compiler, Dotty.version,
-                settled.options.join(t"\n"), classpath.join(t"\n"), sources.join(t"\n"), output,
-                if ready then t"ready" else t"wanting" )
+      // Of the module and not of the source which was asked about: every source of a
+      // module has one stamp.
+      val stamp: Text =
+        Digests.of
+          ( build, name, shown.universe, settled.compiler, Dotty.version,
+            settled.options.join(t"\n"), classpath.join(t"\n"), sources.join(t"\n"), output,
+            if ready then t"ready" else t"wanting" )
 
-          Configuration
-            ( build, name, shown.universe, settled.compiler, Dotty.version, settled.options,
-              classpath, sources, output, ready, stamp )
+      Configuration
+        ( build, name, shown.universe, settled.compiler, Dotty.version, settled.options,
+          classpath, sources, output, ready, stamp )
+
+  // What a build of the module of the source at `path` would read of the steps it needs,
+  // which are not its own: a digest of the build file and of each of their sources, as each
+  // was last written. While it is the same, a build which could not make what the module is
+  // compiled against would fail to again.
+  def state(path: Text)(using Environment): Optional[Text] =
+    located(path).let: (index, shown, settled) =>
+      def written(file: Text): Text = t"$file ${Disk.modified(file).or(0L)}"
+      val sources: List[Text] = settled.needs.bind(Construction.files(index.root, _))
+
+      Digests.of(written(index.reading.file.encode), sources.map(written(_)).join(t"\n"))

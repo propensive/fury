@@ -32,6 +32,8 @@
                                                                                                   */
 package fury
 
+import java.util.concurrent.atomic as juca
+
 import soundness.*
 
 import codepages.utf8Codepage
@@ -2869,12 +2871,29 @@ project plays
 
       . assert(_ == (false, true, true, true, true, true, true, true, true, true, true))
 
+      // The service, with a build which is only said to be begun: how many were, whether
+      // the last is still being carried out, and what it is said that a build would read.
+      class Quiet(release: Text) extends Counselling.Counsellor(release):
+        val begun: juca.AtomicInteger = juca.AtomicInteger(0)
+        val carrying: juca.AtomicBoolean = juca.AtomicBoolean(true)
+        val reading: juca.AtomicReference[Text] = juca.AtomicReference(t"as it was")
+
+        override protected def scanned: Int = 1
+        override protected def state(path: Text): Text = reading.get().nn
+
+        override protected def begin(found: Configuring.Configuration): Counselling.Begun =
+          begun.incrementAndGet()
+          carrying.set(true)
+
+          new Counselling.Begun:
+            def running: Boolean = carrying.get()
+
       test(m"asked by a front, the service says a source's configuration and then answers"):
         import probates.cancelProbate
 
         project(Nil): (root, _) =>
           val (near, far) = pyrocosm.Liaison.pair()
-          val service: Counselling.Counsellor = Counselling.Counsellor(t"1.2.3")
+          val service: Counselling.Counsellor = Quiet(t"1.2.3")
 
           // What the service says next, which is not that its link is alive.
           def next(): Optional[pyrocosm.Counsel] = far.receive() match
@@ -2929,6 +2948,55 @@ project plays
                 t"answer otter/1", t"failed otter/2 unknown" )
 
           result == expected
+
+      test(m"a module which is not ready is built once, and again when what it needs is written"):
+        import probates.cancelProbate
+
+        project(Nil): (root, _) =>
+          val (near, far) = pyrocosm.Liaison.pair()
+          val service: Quiet = Quiet(t"1.2.3")
+
+          // What the service says next which is neither that its link is alive, nor a
+          // configuration, nor an answer: that configurations are to be asked for again.
+          def refreshed(): Boolean = far.receive() match
+            case pyrocosm.Liaison.Parcel(_: pyrocosm.Counsel.Refresh, _, _) => true
+            case pyrocosm.Liaison.Parcel(_, _, _)                           => refreshed()
+            case _                                                          => false
+
+          // Hamlet is asked about, and the service has answered by the time this returns.
+          def ask(id: Text): Int =
+            far.post
+              ( pyrocosm.Counsel.Ask
+                  ( id, pyrocosm.Counsels.configuration, t"otter",
+                    t"$root/src/hamlet/hamlet.scala", 1, Unset, 100, Unset ) )
+
+            def answered(): Unit = far.receive() match
+              case pyrocosm.Liaison.Parcel(_: pyrocosm.Counsel.Answer, _, _) => ()
+              case pyrocosm.Liaison.Parcel(_, _, _)                          => answered()
+              case _                                                         => ()
+
+            answered()
+            Thread.sleep(100)
+            service.begun.get()
+
+          val seen: List[Int | Boolean] = supervised:
+            val conversing = async(service.converse(near))
+            val first: Int = ask(t"otter/1")
+            val during: Int = ask(t"otter/2")
+            service.carrying.set(false)
+            val ended: Boolean = refreshed()
+            val failed: Int = ask(t"otter/3")
+            service.reading.set(t"as it is now")
+            val written: Boolean = refreshed()
+            val again: Int = ask(t"otter/4")
+            far.close()
+            safely(conversing.await(5.0*Second))
+            List(first, during, ended, failed, written, again)
+
+          Leftovers.threads(5000L)
+          seen
+
+      . assert(_ == List(1, 1, true, 1, true, 2))
 
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):
