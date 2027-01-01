@@ -2695,6 +2695,180 @@ project plays
                 ( ( t"plays/hamlet for jvm", t"command dev", List(t"-Wunused:all"),
                     List(t"-Yexplicit-nulls") ) )
 
+    suite(m"A source's configuration"):
+      def write(file: Text, text: Text): Unit =
+        val path = java.nio.file.Paths.get(file.s).nn
+        java.nio.file.Files.createDirectories(path.getParent)
+        java.nio.file.Files.write(path, text.s.getBytes("UTF-8"))
+
+      // Hamlet needs Yorick, and has a mood; the ghost is for JavaScript alone.
+      def plays(said: List[Text]): Text =
+        val modules: List[Text] =
+          List
+            ( t"", t"project plays", t"  module yorick", t"    source src/yorick/*.scala", t"",
+              t"  module hamlet", t"    source src/hamlet/*.scala", t"    include yorick",
+              t"    tool scalac", t"      set deprecation", t"    option mood",
+              t"      case antic", t"      case sane", t"        source src/sanity/*.scala",
+              t"        tool scalac", t"          set explicit-nulls", t"", t"  module ghost",
+              t"    source src/ghost/*.scala", t"    universe sjsir", t"" )
+
+        (List(t"tel 1.0", t"") + said + modules).join(t"\n")
+
+      // A project in a scratch directory, with a cache of its own beside it, so that what
+      // is built of it is nobody else's: `block` is given its root and that environment.
+      def project[result](said: List[Text])(block: (Text, Environment) => result): result =
+        pyrocosm.Filing.temporary: scratch =>
+          val root: Text = t"${scratch.encode}/elsinore"
+          val cache: Text = t"${scratch.encode}/cache"
+          val real: Environment = environments.javaBaseEnvironment
+
+          val apart: Environment = name =>
+            if name == t"XDG_CACHE_HOME" then cache else real.variable(name)
+
+          write(t"$root/build.tel", plays(said))
+
+          write
+            ( t"$root/src/yorick/yorick.scala",
+              t"package elsinore\n\nobject Yorick:\n  def jest: Int = 1\n" )
+
+          write
+            ( t"$root/src/hamlet/hamlet.scala",
+              t"package elsinore\n\nobject Hamlet:\n  def line: Int = Yorick.jest + 1\n" )
+
+          write(t"$root/src/ghost/ghost.scala", t"package elsinore\n\nobject Ghost\n")
+          block(root, apart)
+
+      test(m"a glob names a file by its name alone, as it would be found"):
+        def named(glob: Text, file: Text): Boolean = Configuring.names(t"/elsinore", glob, file)
+
+        List
+          ( named(t"src/hamlet/*.scala", t"/elsinore/src/hamlet/hamlet.scala"),
+            named(t"src/hamlet/*.scala", t"/elsinore/src/hamlet/act1/scene.scala"),
+            named(t"src/hamlet/*.scala", t"/elsinore/src/hamlet/hamlet.java"),
+            named(t"src/hamlet/**", t"/elsinore/src/hamlet/act1/scene.scala"),
+            named(t"src/hamlet/**", t"/elsinore/src/hamletta/scene.scala"),
+            named(t"src/**/*.scala", t"/elsinore/src/hamlet/act1/scene.scala"),
+            named(t"src/**/*.scala", t"/elsinore/src/hamlet/act1/scene.java"),
+            named(t"src/skull.scala", t"/elsinore/src/skull.scala"),
+            named(t"src/skull.scala", t"/elsinore/src/skulls.scala") )
+
+      . assert(_ == List(true, false, false, true, false, true, false, true, false))
+
+      test(m"a source is of the module whose sources name it, for the universe it is shown for"):
+        project(Nil): (root, _) =>
+          val file: Text = t"$root/build.tel"
+
+          def found(source: Text): Optional[(Text, Text, Text)] =
+            Configuring.module(t"$root/$source")
+
+          ( found(t"src/hamlet/hamlet.scala") == (file, t"plays/hamlet", t"jvm"),
+            found(t"src/hamlet/unwritten.scala") == (file, t"plays/hamlet", t"jvm"),
+            found(t"src/ghost/ghost.scala") == (file, t"plays/ghost", t"sjsir"),
+            found(t"src/sanity/reason.scala").absent )
+
+      . assert(_ == (true, true, true, true))
+
+      test(m"a source of no module, and one of no build, has no configuration"):
+        project(Nil): (root, environment) =>
+          given Environment = environment
+
+          val nowhere: Optional[Configuring.Configuration] =
+            pyrocosm.Filing.temporary: scratch =>
+              write(t"${scratch.encode}/src/hamlet/hamlet.scala", t"object Hamlet\n")
+              Configuring.of(t"${scratch.encode}/src/hamlet/hamlet.scala")
+
+          ( Configuring.of(t"$root/src/claudius/claudius.scala").absent,
+            Configuring.of(t"$root/build.tel").absent, nowhere.absent )
+
+      . assert(_ == (true, true, true))
+
+      test(m"the cases the editor's block chooses are in what a source is compiled with"):
+        def told(said: List[Text]): (Boolean, Boolean, Boolean, List[Text]) =
+          project(said): (root, environment) =>
+            given Environment = environment
+
+            val none: (Boolean, Boolean, Boolean, List[Text]) =
+              (false, false, false, List[Text]())
+
+            Configuring.of(t"$root/src/hamlet/hamlet.scala").lay(none): configuration =>
+              // Every source of a module has the module's stamp.
+              val other: Optional[Text] =
+                Configuring.of(t"$root/src/sanity/reason.scala").let(_.stamp)
+
+              ( configuration.options.has(t"-deprecation"),
+                configuration.options.has(t"-Yexplicit-nulls"), other == configuration.stamp,
+                configuration.sources.map(_.skip(root.length)) )
+
+        (told(Nil), told(List(t"editor", t"  set mood sane")))
+
+      . assert:
+          _ == ( (true, false, false, List(t"/src/hamlet/hamlet.scala")),
+                 (true, true, true, List(t"/src/hamlet/hamlet.scala")) )
+
+      test(m"a module is ready once what it needs is built, and is told what its build was"):
+        import probates.cancelProbate
+        import stdios.muteStdio
+        import threads.platformThreads
+
+        project(Nil): (root, environment) =>
+          given Environment = environment
+          val hamlet: Text = t"$root/src/hamlet/hamlet.scala"
+
+          def asked(): Optional[Configuring.Configuration] = Configuring.of(hamlet)
+          val before: Optional[Configuring.Configuration] = asked()
+
+          val alone: Boolean =
+            Configuring.of(t"$root/src/yorick/yorick.scala").lay(false)(_.ready)
+
+          // Yorick's step, as Hamlet is compiled against it before it is built: the link to
+          // what will be made of it, which is not there.
+          val place: Int =
+            before.lay(-1)(_.classpath.stdlib.indexWhere(_.ends(t"/plays/yorick/classes")))
+
+          def yorick(told: Optional[Configuring.Configuration]): Optional[Text] =
+            told.let: told =>
+              if place < 0 then Unset else told.classpath.stdlib(place)
+
+          val unmade: Boolean = yorick(before).lay(false)(!Disk.exists(_))
+
+          val built: Boolean = supervised:
+            val asking: Builds.Asking =
+              Builds.ask(Building.root(root), List(t"plays/hamlet"), Unset, Nil, false)
+
+            Building.unattended(root, 80, asking) == Exit.Ok
+
+          // The build's sampler ends within a second of the build, and is waited for, so
+          // that it is not a thread the suite is found to have left.
+          Caching.settled(60000L)
+          Leftovers.threads(5000L)
+          val after: Optional[Configuring.Configuration] = asked()
+
+          // What the build gave the compiler, which it wrote beside what the step made: its
+          // options, then where to write, then what to compile against. The macros' manifest
+          // is what a configuration leaves out.
+          val written: List[Text] =
+            before.let { told => Disk.text(t"${Disk.parent(told.output)}/options") }.or(t"")
+            . cut(t"\n").filter(_ != t"")
+
+          val options: List[Text] =
+            List.from(written.stdlib.takeWhile(_ != t"-d"))
+            . filter(!_.starts(t"-Xmacro-settings:build.manifest="))
+
+          val against: List[Text] =
+            List.from(written.stdlib.dropWhile(_ != t"-classpath").drop(1)).bind(_.cut(t":"))
+
+          // After, it is what the build made, and no link.
+          ( before.lay(true)(_.ready), alone, built, after.lay(false)(_.ready),
+            after.lay(false)(_.options == options),
+            after.lay(false)(_.classpath == against) && !against.nil,
+            unmade,
+            yorick(after).lay(false) { made => Disk.aim(made).absent && Disk.exists(made) },
+            after.lay(false) { told => Disk.exists(told.output) },
+            before.let(_.output) != after.let(_.output),
+            before.let(_.stamp) != after.let(_.stamp) )
+
+      . assert(_ == (false, true, true, true, true, true, true, true, true, true, true))
+
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):
         SchemaError(SchemaError.Reason.Absent(t"none.schema.tel")).bolt.text
