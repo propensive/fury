@@ -435,34 +435,18 @@ object Construction:
           Recipe.Choices(), Unset, halt, true, Unset, asking, false, job )
         ( _() )
 
-  // `shown` is given the work, and carries it out as it is to be seen: behind the board, or
-  // as it is. `typed` is that someone is at a terminal, whose keys stop a build with no board.
-  private def conduct
-    ( build:    Model.Build,
-      plan:     Plan.Planned,
-      root:     Text,
-      columns:  Int,
-      manner:   Manner,
-      chosen:   Map[Text, List[Text]],
-      asked:    Optional[Text],
-      fresh:    Boolean,
-      ledger:   Optional[Ledger],
-      choices:  Recipe.Choices,
-      record:   Optional[Rebuilding.Account],
-      halt:     Halting.Halt,
-      quiet:    Boolean,
-      board:    Optional[Board],
-      asking:   Optional[Builds.Asking],
-      typed:    Boolean,
-      job:      Text )
-    ( shown: (() -> Map[Plan.Step, Verdict]) => Map[Plan.Step, Verdict] )
-    ( using Stdio, Environment, Monitor )
-  :   Exit | Tool.Failed.type | Tool.Aborted.type =
-
+  // What each step of a plan is compiled against and with, as far as that can be said without
+  // building anything: where what it makes is kept, what it puts on the classpath of a step
+  // which includes it, and the options its compiler is given whatever it made. `conduct`
+  // carries a plan out by this, and places each step's entry as it is made. With nothing
+  // placed, what a step made is the link to what was last made of it, which is what a
+  // document's configuration is told of (`Configuring`).
+  class Provision(build: Model.Build, plan: Plan.Planned, root: Text, choices: Recipe.Choices)
+    ( using Environment ):
     val recipes: Map[Plan.Step, Recipe] = Recipe(build, plan.universe, choices)
     val order: List[Plan.Step] = plan.steps.linearized
-    val store: Text = this.store
-    val home: Text = this.home(root)
+    val store: Text = Construction.store
+    val home: Text = Construction.home(root)
     val backend: Optional[Backend] = Backend.of(plan.universe)
 
     // The universe a step is built for: the plan's, as the step and those it is compiled
@@ -599,6 +583,53 @@ object Construction:
             (recipe.external + recipe.supplied).bind(beyond(_).or(Nil)) +
             android(recipe.step).lay(List[Text]())(List(_)) + standard )
 
+    // The options every step of the plan's universe is given, which the step does not say
+    // itself; and what a step's compiler is told whatever was built before it: those, the
+    // step's own, and what Fury asks for its own sake. The rest of what a compiler is given
+    // is of what was built: its plugins, and what its macros may know.
+    def universal(recipe: Recipe): List[Text] =
+      backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_))
+
+    def stated(recipe: Recipe): List[Text] = universal(recipe) + recipe.options + reporting
+    val rooted: List[Text] = List(t"-sourceroot", root)
+
+    // Where the one jar a compiler plugin is given as is kept, once it is made.
+    def packed(plugin: Plan.Step): Text = t"${kept(plugin)}/plugin.jar"
+
+  // `shown` is given the work, and carries it out as it is to be seen: behind the board, or
+  // as it is. `typed` is that someone is at a terminal, whose keys stop a build with no board.
+  private def conduct
+    ( build:    Model.Build,
+      plan:     Plan.Planned,
+      root:     Text,
+      columns:  Int,
+      manner:   Manner,
+      chosen:   Map[Text, List[Text]],
+      asked:    Optional[Text],
+      fresh:    Boolean,
+      ledger:   Optional[Ledger],
+      choices:  Recipe.Choices,
+      record:   Optional[Rebuilding.Account],
+      halt:     Halting.Halt,
+      quiet:    Boolean,
+      board:    Optional[Board],
+      asking:   Optional[Builds.Asking],
+      typed:    Boolean,
+      job:      Text )
+    ( shown: (() -> Map[Plan.Step, Verdict]) => Map[Plan.Step, Verdict] )
+    ( using Stdio, Environment, Monitor )
+  :   Exit | Tool.Failed.type | Tool.Aborted.type =
+
+    // What each step is compiled against and with is the provision's to say, which is had
+    // without a build too (`Configuring`).
+    val provision: Provision = Provision(build, plan, root, choices)
+    import provision.*
+    val store: Text = provision.store
+    val home: Text = provision.home
+
+    // Each source a step was keyed by, with the digest of its bytes as it was then read.
+    val sourced: TrieMap[Text, List[(Text, Text)]] = TrieMap()
+
     // A compiler plugin is given to a compiler as one jar, of what the step made and all it
     // needs to run: a plugin is known, to the compiler and to itself, by the one file it is.
     // It is made once, when the first step to use the plugin starts, which is after the
@@ -612,7 +643,7 @@ object Construction:
       packing:
         jars.getOrElseUpdate
           ( plugin.reference,
-            Jars.assemble(entries, t"${kept(plugin)}/plugin.jar").or(entries.join(t":")) )
+            Jars.assemble(entries, packed(plugin)).or(entries.join(t":")) )
 
     // The artifact another is made of: that of the module its module assembles, at the path
     // it is assembled from.
@@ -969,6 +1000,18 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
     // by its interface; or by its content, where it has a macro or is what a step with a
     // macro is itself compiled against, since a macro runs what no interface shows.
     def keyed(recipe: Recipe, files: List[Text], javas: List[Text]): Text =
+      // Each source is in the key as a line which ends with the digest of its bytes, which
+      // is what whoever is told what the compiler said of it knows it by.
+      val scalas: List[Text] = files.map(Caching.line(t"source", root, _))
+      val others: List[Text] = javas.map(Caching.line(t"java", root, _))
+
+      def digested(file: Text, line: Text): (Text, Text) =
+        (file, line.skip(line.s.lastIndexOf(' ') + 1))
+
+      sourced(recipe.step.reference) =
+        List.from(files.stdlib.zip(scalas.stdlib).map(digested(_, _))) +
+          List.from(javas.stdlib.zip(others.stdlib).map(digested(_, _)))
+
       val against: List[Plan.Step] =
         among(distinct((recipe.includes + recipe.requires).bind(exports.at(_).or(Nil))))
 
@@ -994,8 +1037,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         among(entries).map { step => t"plugin ${step.reference} ${entry(step).lay(t"absent")(_.content)}" } +
           entries.filter(!made.defines(_)).map { file => t"plugin ${Caching.digest(file)}" }
 
-      val universal: List[Text] =
-        backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_))
+      val universal: List[Text] = provision.universal(recipe)
 
       val told: List[Text] = (universal + recipe.options).map { option => t"option $option" }
 
@@ -1013,13 +1055,18 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       val crossings: List[Text] = crossed(recipe).bind: (universe, entries) =>
         entries.map { entry => t"cross $universe ${entry(1)}" }
 
-      Caching.key
-        ( tools + told + files.map(Caching.line(t"source", root, _)) +
-            javas.map(Caching.line(t"java", root, _)) + resources + libraries + plugins + needs +
-            crossings )
+      val read: List[Text] = tools + told + scalas + others + resources
+      Caching.key(read + libraries + plugins + needs + crossings)
 
-    // What was made is given its interface, and moved to its key (`Caching.commit`).
-    def seal(recipe: Recipe, pending: Text, key: Text, sources: Int, warnings: Int, millis: Long)
+    // What was made is given its interface, and moved to its key (`Caching.commit`), with
+    // what its compiler said of it.
+    def seal
+      ( recipe:  Recipe,
+        pending: Text,
+        key:     Text,
+        sources: Int,
+        notices: List[Compiler.Notice],
+        millis:  Long )
     :   Caching.Entry =
 
       val classes: Text = t"$pending/classes"
@@ -1028,7 +1075,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       val made: Caching.Entry =
         Caching.Entry
           ( key, pending, found(0), Caching.content(classes), Caching.macros(classes), sources,
-            warnings, millis )
+            notices.count { _ => true }, millis, false, Caching.noted(notices, root) )
 
       // The atoms the interface was made from are the file's, which are not made again.
       val atoms: Liras.Atoms = found(2).lay(Liras.Atoms.Opaque)(Liras.Atoms.Known(_))
@@ -1046,7 +1093,8 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
       val made: Caching.Entry =
         Caching.Entry
           ( key, pending, result.interface, result.content, result.macros, sources,
-            result.run.notices.count { _ => true }, result.run.millis )
+            result.run.notices.count { _ => true }, result.run.millis, false,
+            Caching.noted(result.run.notices, root) )
 
       // Its atoms were made where it was compiled, and are made here again for its file, by
       // the thread which writes it.
@@ -1308,8 +1356,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
       // What this build chose of how the step is compiled, for whatever keeps the build up.
       record.let: record =>
-        val chose: List[Text] =
-          backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_)) + recipe.options
+        val chose: List[Text] = provision.universal(recipe) + recipe.options
 
         record.note(recipe.step.reference, realm(recipe.step), key, chose)
 
@@ -1331,21 +1378,20 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
         copy(recipe.resources, directory)
 
         if files.nil && javas.nil then
-          seal(recipe, pending, key, 0, 0, 0L)
+          seal(recipe, pending, key, 0, Nil, 0L)
           Verdict.Vacant
         else
           val jars: List[Text] = recipe.plugins.map(packaged(_))
           val plugins: List[Text] = jars.map { jar => t"-Xplugin:$jar" }
 
-          val universal: List[Text] =
-            backend.lay(List[Text]())(_.options(fetched)).filter(!recipe.options.has(_))
+          val universal: List[Text] = provision.universal(recipe)
 
           val informed: List[Text] =
             manifest(recipe, key, universal + recipe.options).lay(List[Text]()): file =>
               List(t"-Xmacro-settings:build.manifest=$file")
 
           val options: List[Text] =
-            universal + recipe.options + reporting + plugins + informed + List(t"-sourceroot", root)
+            stated(recipe) + plugins + informed + rooted
 
           val entries: List[Text] = classpath(recipe)
 
@@ -1390,7 +1436,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
           val how: Atomic.Ref[Text] = Atomic.Ref(t"unknown")
           val took: Atomic[Long] = Atomic(-1L)
           val place: Atomic.Ref[Text] = Atomic.Ref(seat.lay(t"here")(_.name))
-          val told: List[Text] = universal + recipe.options + reporting
+          val told: List[Text] = stated(recipe)
           val carried: List[Text] = told.filter(_.starts(t"-Xplugin:")).map(_.skip(9))
 
           val job: Farm.Job =
@@ -1466,7 +1512,7 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
 
                       val kept: Optional[Caching.Entry] =
                         if run.result == Compiler.Result.Success && !run.cancelled
-                        then seal(recipe, pending, key, count, run.notices.count { _ => true }, run.millis)
+                        then seal(recipe, pending, key, count, run.notices, run.millis)
                         else
                           Caching.discard(pending)
                           Unset
@@ -1556,7 +1602,21 @@ journal.line(t"fury: not applied, being from beyond the build: ${unapplied.join(
             case Verdict.Unreached(_) | Verdict.Cancelled => Builds.Standing.Skipped
             case verdict => if verdict.done then Builds.Standing.Done else Builds.Standing.Failed )
 
+      heard(step, verdict)
       said(step, verdict)
+
+    // What the step's compiler said is the watch's to keep, for whatever publishes it: as
+    // it was said now, or as the entry records it of when the step was last compiled.
+    def heard(step: Plan.Step, verdict: Verdict): Unit =
+      val notices: Optional[List[Compiler.Notice]] = verdict match
+        case Verdict.Compiled(found, _, _, _) => found
+        case Verdict.Failed(found, _, _)      => found
+        case Verdict.Reused(entry)            => entry.said.let(Caching.notices(_, root))
+        case _                                => Unset
+
+      notices.let: notices =>
+        sourced.getOrElse[Optional[List[(Text, Text)]]](step.reference, Unset).let: sources =>
+          watch.hear(step.reference, Builds.Heard(sources, notices))
 
     def said(step: Plan.Step, verdict: Verdict): Unit = verdict match
       case Verdict.Compiled(found, sources, millis, origin) =>

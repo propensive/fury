@@ -32,6 +32,8 @@
                                                                                                   */
 package fury
 
+import java.util.concurrent.atomic as juca
+
 import soundness.*
 
 import codepages.utf8Codepage
@@ -2694,6 +2696,583 @@ project plays
           _ == List
                 ( ( t"plays/hamlet for jvm", t"command dev", List(t"-Wunused:all"),
                     List(t"-Yexplicit-nulls") ) )
+
+    suite(m"A source's configuration"):
+      def write(file: Text, text: Text): Unit =
+        val path = java.nio.file.Paths.get(file.s).nn
+        java.nio.file.Files.createDirectories(path.getParent)
+        java.nio.file.Files.write(path, text.s.getBytes("UTF-8"))
+
+      // Hamlet needs Yorick, and has a mood; the ghost is for JavaScript alone.
+      def plays(said: List[Text]): Text =
+        val modules: List[Text] =
+          List
+            ( t"", t"project plays", t"  module yorick", t"    source src/yorick/*.scala", t"",
+              t"  module hamlet", t"    source src/hamlet/*.scala", t"    include yorick",
+              t"    tool scalac", t"      set deprecation", t"    option mood",
+              t"      case antic", t"      case sane", t"        source src/sanity/*.scala",
+              t"        tool scalac", t"          set explicit-nulls", t"", t"  module ghost",
+              t"    source src/ghost/*.scala", t"    universe sjsir", t"" )
+
+        (List(t"tel 1.0", t"") + said + modules).join(t"\n")
+
+      // A project in a scratch directory, with a cache of its own beside it, so that what
+      // is built of it is nobody else's: `block` is given its root and that environment.
+      def project[result](said: List[Text])(block: (Text, Environment) => result): result =
+        pyrocosm.Filing.temporary: scratch =>
+          val root: Text = t"${scratch.encode}/elsinore"
+          val cache: Text = t"${scratch.encode}/cache"
+          val real: Environment = environments.javaBaseEnvironment
+
+          val apart: Environment = name =>
+            if name == t"XDG_CACHE_HOME" then cache else real.variable(name)
+
+          write(t"$root/build.tel", plays(said))
+
+          write
+            ( t"$root/src/yorick/yorick.scala",
+              t"package elsinore\n\nobject Yorick:\n  def jest: Int = 1\n" )
+
+          write
+            ( t"$root/src/hamlet/hamlet.scala",
+              t"package elsinore\n\nobject Hamlet:\n  def line: Int = Yorick.jest + 1\n" )
+
+          write(t"$root/src/ghost/ghost.scala", t"package elsinore\n\nobject Ghost\n")
+          block(root, apart)
+
+      test(m"a glob names a file by its name alone, as it would be found"):
+        def named(glob: Text, file: Text): Boolean = Configuring.names(t"/elsinore", glob, file)
+
+        List
+          ( named(t"src/hamlet/*.scala", t"/elsinore/src/hamlet/hamlet.scala"),
+            named(t"src/hamlet/*.scala", t"/elsinore/src/hamlet/act1/scene.scala"),
+            named(t"src/hamlet/*.scala", t"/elsinore/src/hamlet/hamlet.java"),
+            named(t"src/hamlet/**", t"/elsinore/src/hamlet/act1/scene.scala"),
+            named(t"src/hamlet/**", t"/elsinore/src/hamletta/scene.scala"),
+            named(t"src/**/*.scala", t"/elsinore/src/hamlet/act1/scene.scala"),
+            named(t"src/**/*.scala", t"/elsinore/src/hamlet/act1/scene.java"),
+            named(t"src/skull.scala", t"/elsinore/src/skull.scala"),
+            named(t"src/skull.scala", t"/elsinore/src/skulls.scala") )
+
+      . assert(_ == List(true, false, false, true, false, true, false, true, false))
+
+      test(m"a source is of the module whose sources name it, for the universe it is shown for"):
+        project(Nil): (root, _) =>
+          val file: Text = t"$root/build.tel"
+
+          def found(source: Text): Optional[(Text, Text, Text)] =
+            Configuring.module(t"$root/$source")
+
+          ( found(t"src/hamlet/hamlet.scala") == (file, t"plays/hamlet", t"jvm"),
+            found(t"src/hamlet/unwritten.scala") == (file, t"plays/hamlet", t"jvm"),
+            found(t"src/ghost/ghost.scala") == (file, t"plays/ghost", t"sjsir"),
+            found(t"src/sanity/reason.scala").absent )
+
+      . assert(_ == (true, true, true, true))
+
+      test(m"a source of no module, and one of no build, has no configuration"):
+        project(Nil): (root, environment) =>
+          given Environment = environment
+
+          val nowhere: Optional[Configuring.Configuration] =
+            pyrocosm.Filing.temporary: scratch =>
+              write(t"${scratch.encode}/src/hamlet/hamlet.scala", t"object Hamlet\n")
+              Configuring.of(t"${scratch.encode}/src/hamlet/hamlet.scala")
+
+          ( Configuring.of(t"$root/src/claudius/claudius.scala").absent,
+            Configuring.of(t"$root/build.tel").absent, nowhere.absent )
+
+      . assert(_ == (true, true, true))
+
+      test(m"the cases the editor's block chooses are in what a source is compiled with"):
+        def told(said: List[Text]): (Boolean, Boolean, Boolean, List[Text]) =
+          project(said): (root, environment) =>
+            given Environment = environment
+
+            val none: (Boolean, Boolean, Boolean, List[Text]) =
+              (false, false, false, List[Text]())
+
+            Configuring.of(t"$root/src/hamlet/hamlet.scala").lay(none): configuration =>
+              // Every source of a module has the module's stamp.
+              val other: Optional[Text] =
+                Configuring.of(t"$root/src/sanity/reason.scala").let(_.stamp)
+
+              ( configuration.options.has(t"-deprecation"),
+                configuration.options.has(t"-Yexplicit-nulls"), other == configuration.stamp,
+                configuration.sources.map(_.skip(root.length)) )
+
+        (told(Nil), told(List(t"editor", t"  set mood sane")))
+
+      . assert:
+          _ == ( (true, false, false, List(t"/src/hamlet/hamlet.scala")),
+                 (true, true, true, List(t"/src/hamlet/hamlet.scala")) )
+
+      test(m"a module is ready once what it needs is built, and is told what its build was"):
+        import probates.cancelProbate
+        import stdios.muteStdio
+        import threads.platformThreads
+
+        project(Nil): (root, environment) =>
+          given Environment = environment
+          val hamlet: Text = t"$root/src/hamlet/hamlet.scala"
+
+          def asked(): Optional[Configuring.Configuration] = Configuring.of(hamlet)
+          val before: Optional[Configuring.Configuration] = asked()
+
+          val alone: Boolean =
+            Configuring.of(t"$root/src/yorick/yorick.scala").lay(false)(_.ready)
+
+          // Yorick's step, as Hamlet is compiled against it before it is built: the link to
+          // what will be made of it, which is not there.
+          val place: Int =
+            before.lay(-1)(_.classpath.stdlib.indexWhere(_.ends(t"/plays/yorick/classes")))
+
+          def yorick(told: Optional[Configuring.Configuration]): Optional[Text] =
+            told.let: told =>
+              if place < 0 then Unset else told.classpath.stdlib(place)
+
+          val unmade: Boolean = yorick(before).lay(false)(!Disk.exists(_))
+
+          val built: Boolean = supervised:
+            val asking: Builds.Asking =
+              Builds.ask(Building.root(root), List(t"plays/hamlet"), Unset, Nil, false)
+
+            Building.unattended(root, 80, asking) == Exit.Ok
+
+          // The build's sampler ends within a second of the build, and is waited for, so
+          // that it is not a thread the suite is found to have left.
+          Caching.settled(60000L)
+          Leftovers.threads(5000L)
+          val after: Optional[Configuring.Configuration] = asked()
+
+          // What the build gave the compiler, which it wrote beside what the step made: its
+          // options, then where to write, then what to compile against. The macros' manifest
+          // is what a configuration leaves out.
+          val written: List[Text] =
+            before.let { told => Disk.text(t"${Disk.parent(told.output)}/options") }.or(t"")
+            . cut(t"\n").filter(_ != t"")
+
+          val options: List[Text] =
+            List.from(written.stdlib.takeWhile(_ != t"-d"))
+            . filter(!_.starts(t"-Xmacro-settings:build.manifest="))
+
+          val against: List[Text] =
+            List.from(written.stdlib.dropWhile(_ != t"-classpath").drop(1)).bind(_.cut(t":"))
+
+          // After, it is what the build made, and no link.
+          ( before.lay(true)(_.ready), before.lay(Nil)(_.needs), before.lay(false)(_.unbuilt),
+            after.lay(true)(_.unbuilt), after.lay(Nil)(Counselling.targets(_)),
+            alone, built, after.lay(false)(_.ready),
+            after.lay(false)(_.options == options),
+            after.lay(false)(_.classpath == against) && !against.nil,
+            unmade,
+            yorick(after).lay(false) { made => Disk.aim(made).absent && Disk.exists(made) },
+            after.lay(false) { told => Disk.exists(told.output) },
+            before.let(_.output) != after.let(_.output),
+            before.let(_.stamp) != after.let(_.stamp) )
+
+      . assert: result =>
+          result == ( false, List(t"plays/yorick"), true, false, List(t"plays/hamlet"), true, true,
+                      true, true, true, true, true, true, true, true )
+
+      // The service, with a build which is only said to be begun: how many were, whether
+      // the last is still being carried out, and what it is said that a build would read.
+      class Quiet(release: Text) extends Counselling.Counsellor(release):
+        val begun: juca.AtomicInteger = juca.AtomicInteger(0)
+        val carrying: juca.AtomicBoolean = juca.AtomicBoolean(true)
+        val reading: juca.AtomicReference[Text] = juca.AtomicReference(t"as it was")
+        val built: juca.AtomicReference[Text] = juca.AtomicReference(t"")
+        val stopped: juca.AtomicInteger = juca.AtomicInteger(0)
+
+        override protected def scanning: Long = 0L
+        override protected def state(path: Text): Text = reading.get().nn
+        override protected def whole(path: Text): Text = reading.get().nn
+
+        override protected def begin(found: Configuring.Configuration, modules: List[Text])
+        :   Counselling.Begun =
+
+          begun.incrementAndGet()
+          built.set(modules.join(t" "))
+          carrying.set(true)
+
+          new Counselling.Begun:
+            def token: Text = t"fury/launch-${begun.get()}"
+            def title: Text = t"Building for ${found.module}"
+            def running: Boolean = carrying.get()
+            def permille: Optional[Int] = 250
+            def stage: Text = t"plays/yorick"
+
+            def stop(): Unit =
+              stopped.incrementAndGet()
+              carrying.set(false)
+
+      test(m"asked by a front, the service says a source's configuration and then answers"):
+        import probates.cancelProbate
+
+        project(Nil): (root, _) =>
+          val (near, far) = pyrocosm.Liaison.pair()
+          val service: Counselling.Counsellor = Quiet(t"1.2.3")
+
+          // What the service says next, which is not that its link is alive, nor how far a
+          // build has got.
+          def next(): Optional[pyrocosm.Counsel] = far.receive() match
+            case pyrocosm.Liaison.Parcel(pyrocosm.Counsel.Beat(_), _, _)     => next()
+            case pyrocosm.Liaison.Parcel(_: pyrocosm.Counsel.Activity, _, _) => next()
+            case pyrocosm.Liaison.Parcel(message, _, _)                      => message
+            case _                                                           => Unset
+
+          def ask(id: Text, source: Text): Unit =
+            far.post
+              ( pyrocosm.Counsel.Ask
+                  ( id, pyrocosm.Counsels.configuration, t"otter", t"$root/$source", 1, Unset,
+                    100, Unset ) )
+
+            . unit
+
+          val heard: List[Optional[pyrocosm.Counsel]] = supervised:
+            val conversing = async(service.converse(near))
+            val registered: Optional[pyrocosm.Counsel] = next()
+            ask(t"otter/1", t"src/hamlet/hamlet.scala")
+            val said: Optional[pyrocosm.Counsel] = next()
+            val answered: Optional[pyrocosm.Counsel] = next()
+            ask(t"otter/2", t"src/claudius/claudius.scala")
+            val refused: Optional[pyrocosm.Counsel] = next()
+            far.close()
+            safely(conversing.await(5.0*Second))
+            List(registered, said, answered, refused)
+
+          // The thread which watches for a change ends within a second of the link.
+          Leftovers.threads(5000L)
+
+          heard.map:
+            case pyrocosm.Counsel.Register(tool, _, _, interests) =>
+              t"register $tool ${interests.map(_.method).join(t",")}"
+
+            case said: pyrocosm.Counsel.Configured =>
+              val ready: Text = if said.ready then t"ready" else t"wanting"
+              t"configured ${said.session} ${said.module} ${said.universe} $ready"
+
+            case pyrocosm.Counsel.Answer(id, _, _, _, _) =>
+              t"answer $id"
+
+            case pyrocosm.Counsel.Failed(id, reason, _) =>
+              t"failed $id $reason"
+
+            case _ =>
+              t"-"
+
+      . assert: result =>
+          val expected: List[Text] =
+            List
+              ( t"register fury configuration,textDocument/didSave",
+                t"configured otter plays/hamlet jvm wanting",
+                t"answer otter/1", t"failed otter/2 unknown" )
+
+          result == expected
+
+      test(m"a module which is not ready is built once, and again when what it needs is written"):
+        import probates.cancelProbate
+
+        project(Nil): (root, _) =>
+          val (near, far) = pyrocosm.Liaison.pair()
+          val service: Quiet = Quiet(t"1.2.3")
+
+          // What the service says next which is neither that its link is alive, nor a
+          // configuration, nor an answer: that configurations are to be asked for again.
+          def refreshed(): Boolean = far.receive() match
+            case pyrocosm.Liaison.Parcel(_: pyrocosm.Counsel.Refresh, _, _) => true
+            case pyrocosm.Liaison.Parcel(_, _, _)                           => refreshed()
+            case _                                                          => false
+
+          // Hamlet is asked about, and the service has answered by the time this returns.
+          def ask(id: Text): Int =
+            far.post
+              ( pyrocosm.Counsel.Ask
+                  ( id, pyrocosm.Counsels.configuration, t"otter",
+                    t"$root/src/hamlet/hamlet.scala", 1, Unset, 100, Unset ) )
+
+            def answered(): Unit = far.receive() match
+              case pyrocosm.Liaison.Parcel(_: pyrocosm.Counsel.Answer, _, _) => ()
+              case pyrocosm.Liaison.Parcel(_, _, _)                          => answered()
+              case _                                                         => ()
+
+            answered()
+            Thread.sleep(100)
+            service.begun.get()
+
+          val seen: List[Int | Boolean | Text] = supervised:
+            val conversing = async(service.converse(near))
+            val first: Int = ask(t"otter/1")
+            val needed: Text = service.built.get().nn
+            val during: Int = ask(t"otter/2")
+            service.carrying.set(false)
+            val ended: Boolean = refreshed()
+            val failed: Int = ask(t"otter/3")
+            service.reading.set(t"as it is now")
+            val written: Boolean = refreshed()
+            val again: Int = ask(t"otter/4")
+            far.close()
+            safely(conversing.await(5.0*Second))
+            List(first, needed, during, ended, failed, written, again)
+
+          Leftovers.threads(5000L)
+          seen
+
+      . assert(_ == List(1, t"plays/yorick", 1, true, 1, true, 2))
+
+      test(m"a build which is begun is said to the front as it is carried out, and when it is over"):
+        import probates.cancelProbate
+
+        project(Nil): (root, _) =>
+          val (near, far) = pyrocosm.Liaison.pair()
+          val service: Quiet = Quiet(t"1.2.3")
+
+          // What the service says next of work which is under way.
+          def said(): Optional[pyrocosm.Counsel.Activity] = far.receive() match
+            case pyrocosm.Liaison.Parcel(activity: pyrocosm.Counsel.Activity, _, _) => activity
+            case pyrocosm.Liaison.Parcel(_, _, _)                                   => said()
+            case _                                                                  => Unset
+
+          val heard: List[Optional[pyrocosm.Counsel.Activity]] = supervised:
+            val conversing = async(service.converse(near))
+
+            far.post
+              ( pyrocosm.Counsel.Ask
+                  ( t"otter/1", pyrocosm.Counsels.configuration, t"otter",
+                    t"$root/src/hamlet/hamlet.scala", 1, Unset, 100, Unset ) )
+
+            val begun: Optional[pyrocosm.Counsel.Activity] = said()
+            service.carrying.set(false)
+            val over: Optional[pyrocosm.Counsel.Activity] = said()
+            far.close()
+            safely(conversing.await(5.0*Second))
+            List(begun, over)
+
+          Leftovers.threads(5000L)
+
+          heard.map: activity =>
+            activity.lay(t"-"): activity =>
+              val standing: Text = if activity.done then t"over" else t"under way"
+              val far: Int = activity.permille.or(-1)
+              t"${activity.token}: ${activity.title}, $far, ${activity.stage}, $standing"
+
+      . assert: said =>
+          said == List
+                   ( t"fury/launch-1: Building for plays/hamlet, 250, plays/yorick, under way",
+                     t"fury/launch-1: Building for plays/hamlet, 1000, , over" )
+
+      test(m"what a compiler said is kept as one word, and read again for a build elsewhere"):
+        val notices: List[Compiler.Notice] =
+          List
+            ( Compiler.Notice
+                ( Compiler.Importance.Error, t"/denmark/src/hamlet/hamlet.scala",
+                  t"value nothing is not a member of Int",
+                  Span.line(Ordinal.zerary(5), Ordinal.zerary(19), 19), t"**nothing**" ),
+              Compiler.Notice
+                ( Compiler.Importance.Warning, t"/elsewhere/ghost.scala", t"two\nlines", Unset ) )
+
+        val word: Text = Caching.noted(notices, t"/denmark")
+
+        val read: Optional[List[Text]] = Caching.notices(word, t"/norway").let: notices =>
+          notices.map: notice =>
+            val line: Int = notice.span.let(_.startLine).let(_.n1).or(0)
+            t"${notice.file}|${notice.message}|$line|${notice.markup.or(t"")}"
+
+        val found: Optional[pyrocosm.Finding] = notices match
+          case notice :: _ => Counselling.finding(notice)
+          case _           => Unset
+
+        ( word.contains(t" ") || word.contains(t"\n"), read,
+          Caching.notices(Caching.noted(Nil, t"/denmark"), t"/norway"),
+          Caching.notices(t"not a word", t"/norway").absent,
+          found.let(_.gravity), found.let(_.line), found.let(_.column), found.let(_.endLine),
+          found.let(_.endColumn) )
+
+      . assert: result =>
+          val read: Optional[List[Text]] =
+            List
+              ( t"/norway/src/hamlet/hamlet.scala|value nothing is not a member of Int|6|**nothing**",
+                t"/elsewhere/ghost.scala|two\nlines|0|" )
+
+          val nothing: Optional[List[Compiler.Notice]] = Nil
+
+          val gravity: Optional[pyrocosm.Gravity] = pyrocosm.Gravity.Error
+          def place(ordinal: Int): Optional[Int] = ordinal
+
+          result == (false, read, nothing, true, gravity, place(6), place(20), place(6), place(39))
+
+      test(m"a build tells its watch what a compiler said, and says it again of a step it kept"):
+        import probates.cancelProbate
+        import stdios.muteStdio
+        import threads.platformThreads
+
+        project(Nil): (root, environment) =>
+          given Environment = environment
+          val yorick: Text = t"$root/src/yorick/yorick.scala"
+
+          // A match which is not of every case is compiled, and something is said of it.
+          write
+            ( yorick,
+              t"""package elsinore
+
+object Yorick:
+  def jest(skull: Option[Int]): Int = skull match
+    case Some(wit) => wit
+""" )
+
+          def built()(using Monitor): Optional[Builds.Heard] =
+            val asking: Builds.Asking =
+              Builds.ask(Building.root(root), List(t"plays/yorick"), Unset, Nil, false)
+
+            Building.unattended(root, 80, asking)
+
+            asking.watches match
+              case watch :: _ => watch.heard(t"plays/yorick")
+              case _          => Unset
+
+          val heard: (Optional[Builds.Heard], Optional[Builds.Heard]) = supervised:
+            val first: Optional[Builds.Heard] = built()
+            (first, built())
+
+          Caching.settled(60000L)
+          Leftovers.threads(5000L)
+          val digest: Optional[Text] = Disk.data(yorick).let(pyrocosm.Digests.of(_))
+          val sources: Optional[List[(Text, Text)]] = digest.let { digest => List((yorick, digest)) }
+
+          // What was said, and of which file: the compiler's count of what it said is of none.
+          def said(heard: Optional[Builds.Heard]): List[Text] =
+            heard.lay(Nil)(_.notices.map { notice => t"${notice.file}: ${notice.message}" })
+
+          ( heard(0).let(_.sources) == sources, !said(heard(0)).nil,
+            heard(0).lay(false)(_.notices.exists(_.file == yorick)),
+            heard(1).let(_.sources) == sources, said(heard(1)) == said(heard(0)) )
+
+      . assert(_ == (true, true, true, true, true))
+
+      test(m"a source which is saved has its module built once, and again when it is saved anew"):
+        import probates.cancelProbate
+
+        project(Nil): (root, _) =>
+          val (near, far) = pyrocosm.Liaison.pair()
+          val service: Quiet = Quiet(t"1.2.3")
+
+          def until(condition: => Boolean, attempts: Int = 100): Unit =
+            if attempts > 0 && !condition then
+              Thread.sleep(50)
+              until(condition, attempts - 1)
+
+          // Yorick needs nothing, so is ready whatever has been built.
+          def save(): Unit =
+            far.post(pyrocosm.Counsel.Saved(t"otter", t"$root/src/yorick/yorick.scala", 1, t"-"))
+            . unit
+
+          val seen: List[Int | Text] = supervised:
+            val conversing = async(service.converse(near))
+            far.receive()
+            save()
+            until(service.begun.get() == 1)
+            val first: Int = service.begun.get()
+            val module: Text = service.built.get().nn
+            save()
+            Thread.sleep(500)
+            val same: Int = service.begun.get() + service.stopped.get()
+            service.reading.set(t"as it is now")
+            save()
+            until(service.begun.get() == 2)
+            val anew: Int = service.begun.get()
+            val stopped: Int = service.stopped.get()
+            service.carrying.set(false)
+            save()
+            Thread.sleep(500)
+            val over: Int = service.begun.get()
+            far.close()
+            safely(conversing.await(5.0*Second))
+            List(first, module, same, anew, stopped, over)
+
+          Leftovers.threads(5000L)
+          seen
+
+      . assert(_ == List(1, t"plays/yorick", 1, 2, 1, 2))
+
+      test(m"what a compiler said of a source is published when it is open, and when it is opened"):
+        import probates.cancelProbate
+
+        project(Nil): (root, _) =>
+          val (near, far) = pyrocosm.Liaison.pair()
+          val service: Quiet = Quiet(t"1.2.3")
+          val yorick: Text = t"$root/src/yorick/yorick.scala"
+          val hamlet: Text = t"$root/src/hamlet/hamlet.scala"
+
+          def watch(): Builds.Watch =
+            val steps: Dag[Text] = unsafely(Dag(Set(t"plays/yorick")) { step => Set[Text]() })
+            Builds.open(t"plays/yorick", root, steps, Map(t"plays/yorick" -> 1.0))
+
+          def notice(file: Text): Compiler.Notice =
+            Compiler.Notice
+              ( Compiler.Importance.Warning, file, t"alas",
+                Span.line(Ordinal.zerary(2), Ordinal.zerary(4), 4) )
+
+          def open(file: Text): Unit =
+            far.post
+              ( pyrocosm.Counsel.Opened(t"otter", file, t"scala", 1, Unset),
+                pyrocosm.Counsels.payload(t"package elsinore\n") )
+
+            . unit
+
+          // What is published next: of which source, of which text, and how many findings.
+          def published(): Text = far.receive() match
+            case pyrocosm.Liaison.Parcel(said: pyrocosm.Counsel.Publish, payload, _) =>
+              val count: Int =
+                payload.let(pyrocosm.Counsels.findings(_)).lay(-1)(_.findings.count { _ => true })
+
+              val session: Text = said.session.or(t"every session")
+              val file: Text = said.path.skip(root.length + 1)
+              t"$file ${said.grade} ${said.digest.or(t"-")} $count, $session"
+
+            case pyrocosm.Liaison.Parcel(_, _, _) =>
+              published()
+
+            case _ =>
+              t"-"
+
+          val seen: List[Text] = supervised:
+            val conversing = async(service.converse(near))
+            far.receive()
+            open(yorick)
+            val first: Builds.Watch = watch()
+
+            first.hear
+              ( t"plays/yorick",
+                Builds.Heard
+                  ( List((yorick, t"alpha"), (hamlet, t"beta")),
+                    List(notice(yorick), notice(hamlet), notice(hamlet)) ) )
+
+            first.close(Builds.built)
+            val open1: Text = published()
+            open(hamlet)
+            val later: Text = published()
+            val second: Builds.Watch = watch()
+
+            second.hear
+              ( t"plays/yorick",
+                Builds.Heard(List((yorick, t"gamma"), (hamlet, t"delta")), List(notice(hamlet))) )
+
+            second.close(Builds.built)
+            val none: Text = published()
+            val one: Text = published()
+            far.close()
+            safely(conversing.await(5.0*Second))
+            List(open1, later, none, one)
+
+          Leftovers.threads(5000L)
+          seen
+
+      . assert: seen =>
+          seen == List
+                   ( t"src/yorick/yorick.scala Full alpha 1, every session",
+                     t"src/hamlet/hamlet.scala Full beta 2, every session",
+                     t"src/yorick/yorick.scala Full gamma 0, every session",
+                     t"src/hamlet/hamlet.scala Full delta 1, every session" )
 
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):
