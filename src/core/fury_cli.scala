@@ -60,7 +60,7 @@ val Fury: Tool =
         t"and runs them through tools, memoized in the content-addressed store, on this " +
         t"machine or across a swarm of them.",
       web      = Watching.web,
-      services = List(Farm.service, McpServer.service),
+      services = List(Farm.service, McpServer.service, Counselling.service),
       own      = fury.ui.own.map(_.name).to[Set] )
 
 object ui:

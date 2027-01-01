@@ -2869,6 +2869,67 @@ project plays
 
       . assert(_ == (false, true, true, true, true, true, true, true, true, true, true))
 
+      test(m"asked by a front, the service says a source's configuration and then answers"):
+        import probates.cancelProbate
+
+        project(Nil): (root, _) =>
+          val (near, far) = pyrocosm.Liaison.pair()
+          val service: Counselling.Counsellor = Counselling.Counsellor(t"1.2.3")
+
+          // What the service says next, which is not that its link is alive.
+          def next(): Optional[pyrocosm.Counsel] = far.receive() match
+            case pyrocosm.Liaison.Parcel(pyrocosm.Counsel.Beat(_), _, _) => next()
+            case pyrocosm.Liaison.Parcel(message, _, _)                  => message
+            case _                                                       => Unset
+
+          def ask(id: Text, source: Text): Unit =
+            far.post
+              ( pyrocosm.Counsel.Ask
+                  ( id, pyrocosm.Counsels.configuration, t"otter", t"$root/$source", 1, Unset,
+                    100, Unset ) )
+
+            . unit
+
+          val heard: List[Optional[pyrocosm.Counsel]] = supervised:
+            val conversing = async(service.converse(near))
+            val registered: Optional[pyrocosm.Counsel] = next()
+            ask(t"otter/1", t"src/hamlet/hamlet.scala")
+            val said: Optional[pyrocosm.Counsel] = next()
+            val answered: Optional[pyrocosm.Counsel] = next()
+            ask(t"otter/2", t"src/claudius/claudius.scala")
+            val refused: Optional[pyrocosm.Counsel] = next()
+            far.close()
+            safely(conversing.await(5.0*Second))
+            List(registered, said, answered, refused)
+
+          // The thread which watches for a change ends within a second of the link.
+          Leftovers.threads(5000L)
+
+          heard.map:
+            case pyrocosm.Counsel.Register(tool, _, _, interests) =>
+              t"register $tool ${interests.map(_.method).join(t",")}"
+
+            case said: pyrocosm.Counsel.Configured =>
+              val ready: Text = if said.ready then t"ready" else t"wanting"
+              t"configured ${said.session} ${said.module} ${said.universe} $ready"
+
+            case pyrocosm.Counsel.Answer(id, _, _, _, _) =>
+              t"answer $id"
+
+            case pyrocosm.Counsel.Failed(id, reason, _) =>
+              t"failed $id $reason"
+
+            case _ =>
+              t"-"
+
+      . assert: result =>
+          val expected: List[Text] =
+            List
+              ( t"register fury configuration", t"configured otter plays/hamlet jvm wanting",
+                t"answer otter/1", t"failed otter/2 unknown" )
+
+          result == expected
+
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):
         SchemaError(SchemaError.Reason.Absent(t"none.schema.tel")).bolt.text

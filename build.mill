@@ -205,6 +205,7 @@ object settings:
     mvn"dev.propensive:pyrocosm-bus:$pyrocosm",      // the swarm's wire types
     mvn"dev.propensive:pyrocosm-swarm:$pyrocosm",    // the swarm every daemon is a node of
     mvn"dev.propensive:pyrocosm-mcp:$pyrocosm",      // the MCP server, as a service of the daemon
+    mvn"dev.propensive:pyrocosm-lsp:$pyrocosm",      // the language server's link to the hub
     mvn"dev.propensive:pyrocosm-web:$pyrocosm",
     mvn"dev.propensive:pyrocosm-charts:$pyrocosm")   // a chart in the theme's colours, redrawn
 
