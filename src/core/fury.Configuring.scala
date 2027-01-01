@@ -59,7 +59,9 @@ object Configuring:
   // Fury in fact compiles with, whichever the build file asks for (`Construction`).
   // `classpath` has what the module is compiled against, and not what it makes, which is
   // `output`. `stamp` is a digest of everything else, and is the same for every source of
-  // the module.
+  // the module. `needs` has the modules it is compiled against directly, and `unbuilt` is
+  // whether something one of them makes, or one they need in turn, is not there: what a
+  // build of them would make, and a build of the module is not wanted for.
   case class Configuration
     ( build:     Text,
       module:    Text,
@@ -71,7 +73,9 @@ object Configuring:
       sources:   List[Text],
       output:    Text,
       ready:     Boolean,
-      stamp:     Text )
+      stamp:     Text,
+      needs:     List[Text] = Nil,
+      unbuilt:   Boolean    = false )
 
   // A module an editor may be shown a source of: its step, the universe it is shown for,
   // and the globs which name its Scala sources, for that universe and the block's choices.
@@ -81,8 +85,9 @@ object Configuring:
   // tool which compiles it, every option its compiler is given, the jars its plugins are,
   // what it is compiled against and where what it makes is kept, each step's as the link to
   // what was last made of it, beneath `home`; the globs which name the sources of the steps
-  // it `needs`, which are not its own; and whether everything it takes from beyond the
-  // build is had, without which something is on no classpath.
+  // it `needs`, which are not its own, and the steps it is compiled against itself
+  // (`direct`); and whether everything it takes from beyond the build is had, without
+  // which something is on no classpath.
   private case class Settled
     ( compiler:  Text,
       options:   List[Text],
@@ -91,6 +96,7 @@ object Configuring:
       output:    Text,
       home:      Text,
       needs:     List[Text],
+      direct:    List[Text],
       whole:     Boolean )
 
   // What is kept of one build file, as it was last read.
@@ -202,10 +208,14 @@ object Configuring:
             provision.order.filter(_ != shown.step).bind: step =>
               provision.recipes.at(step).lay(List[Text]())(_.sources)
 
+          val direct: List[Text] =
+            import sortingAlgorithms.timsort
+            plan.steps.successors(shown.step).to[List].map(_.reference).order(_.s)
+
           val settled: Settled =
             Settled
               ( compiler, options, jars, provision.classpath(recipe),
-                t"${provision.kept(shown.step)}/classes", provision.home, needs, whole )
+                t"${provision.kept(shown.step)}/classes", provision.home, needs, direct, whole )
 
           // What is not yet fetched would not be missed later: it is settled again until
           // nothing is wanting.
@@ -246,6 +256,10 @@ object Configuring:
       val build: Text = index.reading.file.encode
       val ready: Boolean = settled.whole && (classpath + settled.jars).all(Disk.exists(_))
 
+      // What a step of the build makes is beneath `home`, and is there once it is built.
+      val unbuilt: Boolean =
+        settled.classpath.filter(_.starts(t"${settled.home}/")).exists(!Disk.exists(_))
+
       // Of the module and not of the source which was asked about: every source of a
       // module has one stamp.
       val stamp: Text =
@@ -256,7 +270,7 @@ object Configuring:
 
       Configuration
         ( build, name, shown.universe, settled.compiler, Dotty.version, settled.options,
-          classpath, sources, output, ready, stamp )
+          classpath, sources, output, ready, stamp, settled.direct, unbuilt )
 
   // What a build of the module of the source at `path` would read of the steps it needs,
   // which are not its own: a digest of the build file and of each of their sources, as each

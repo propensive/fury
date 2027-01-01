@@ -51,12 +51,15 @@ import pyrocosm.{Counsel, Counsels, Interest, LspService}
 // of is written, it says that configurations should be asked for again, and the front asks
 // for each document which is open.
 //
-// A source whose module is not ready has that module built (`Headless`), from disk, as soon
-// as it is asked about: the build fetches what the module takes from beyond the build and
-// makes what it is compiled against, and when it ends, however it ends, the front is told
-// to ask again. A build which did not make the module ready is not begun again until
-// something it would read has been written, so that what cannot be built is not built
-// without end.
+// A source whose module is not ready has what the module is compiled against built
+// (`Headless`), from disk, as soon as it is asked about: the modules it needs, and not the
+// module, whose own sources may not compile and are not what is wanted. When the build
+// ends, however it ends, the front is told to ask again. Where what the module needs is
+// all there and it is still not ready, something of its own is missing which only a build
+// of it has: a file from beyond the build which it alone takes, or a plugin's jar; then
+// the module is built. A build which did not make the module ready is not begun again
+// until something it would read has been written, so that what cannot be built is not
+// built without end.
 //
 // A build which is begun here is said to the front as work which is under way (`Activity`):
 // what it is of, how far it has got and the step it is on, as often as either changes, and
@@ -101,6 +104,13 @@ object Counselling:
         found.release, found.options, found.classpath, found.sources, found.output,
         found.ready, found.stamp )
 
+  // What is built for a module which is not ready: the modules it is compiled against, while
+  // something of theirs is not there; and the module itself once they are all there, since
+  // only a build of it fetches what it alone takes from beyond the build, and packs its
+  // plugins.
+  def targets(found: Configuring.Configuration): List[Text] =
+    if found.unbuilt && !found.needs.nil then found.needs else List(found.module)
+
   // What a module is known by among those which were not ready.
   private def key(found: Configuring.Configuration): Text =
     t"${found.build}\n${found.module}\n${found.universe}"
@@ -130,13 +140,14 @@ object Counselling:
     // How long it is between looks at what a build would read.
     protected def scanning: Long = patience
 
-    // A build of a module is begun, as the daemon builds for a caller which is not at a
-    // terminal: the module itself, since only a build of it fetches what it alone takes
-    // from beyond the build. Whether the module's own sources compile is not what is
-    // wanted of it, and does not matter to it.
-    protected def begin(found: Configuring.Configuration): Begun =
+    // A build of `modules` is begun for a module, as the daemon builds for a caller which is
+    // not at a terminal.
+    protected def begin(found: Configuring.Configuration, modules: List[Text]): Begun =
       val launch: Headless.Launch =
-        Headless.launch(Disk.parent(found.build), List(found.module), found.universe, false)
+        Headless.launch(Disk.parent(found.build), modules, found.universe, false)
+
+      val named: Text =
+        if modules == List(found.module) then found.module else t"what ${found.module} needs"
 
       // The build is watched once it has a plan, which is a moment after it is launched.
       def watched: Optional[Builds.Watch] = launch.asking.watches match
@@ -145,7 +156,7 @@ object Counselling:
 
       new Begun:
         def token: Text = t"fury/${launch.id}"
-        def title: Text = t"Building ${found.module}"
+        def title: Text = t"Building $named"
         def running: Boolean = launch.running
         def permille: Optional[Int] = watched.let(_.fraction*1000.0).let(_.toInt)
 
@@ -161,13 +172,15 @@ object Counselling:
       val read: Optional[Text] = try Configuring.state(path) catch case _: Exception => Unset
       read.or(t"")
 
-    // A module which is not ready is built, unless a build of it is being carried out, or
-    // one has ended and nothing it would read has been written since.
+    // What a module which is not ready is compiled against is built, unless a build for it
+    // is being carried out, or one of the same modules has ended and nothing it would read
+    // has been written since.
     private def provide(path: Text, found: Configuring.Configuration): Unit =
-      val now: Text = state(path)
+      val modules: List[Text] = targets(found)
+      val now: Text = t"${state(path)} ${modules.join(t" ")}"
 
       def begun(): Wanting =
-        val wanted: Wanting = Wanting(path, begin(found), now)
+        val wanted: Wanting = Wanting(path, begin(found, modules), now)
         tell(wanted)
         wanted
 

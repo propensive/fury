@@ -2860,7 +2860,9 @@ project plays
             List.from(written.stdlib.dropWhile(_ != t"-classpath").drop(1)).bind(_.cut(t":"))
 
           // After, it is what the build made, and no link.
-          ( before.lay(true)(_.ready), alone, built, after.lay(false)(_.ready),
+          ( before.lay(true)(_.ready), before.lay(Nil)(_.needs), before.lay(false)(_.unbuilt),
+            after.lay(true)(_.unbuilt), after.lay(Nil)(Counselling.targets(_)),
+            alone, built, after.lay(false)(_.ready),
             after.lay(false)(_.options == options),
             after.lay(false)(_.classpath == against) && !against.nil,
             unmade,
@@ -2869,7 +2871,9 @@ project plays
             before.let(_.output) != after.let(_.output),
             before.let(_.stamp) != after.let(_.stamp) )
 
-      . assert(_ == (false, true, true, true, true, true, true, true, true, true, true))
+      . assert: result =>
+          result == ( false, List(t"plays/yorick"), true, false, List(t"plays/hamlet"), true, true,
+                      true, true, true, true, true, true, true, true )
 
       // The service, with a build which is only said to be begun: how many were, whether
       // the last is still being carried out, and what it is said that a build would read.
@@ -2877,17 +2881,21 @@ project plays
         val begun: juca.AtomicInteger = juca.AtomicInteger(0)
         val carrying: juca.AtomicBoolean = juca.AtomicBoolean(true)
         val reading: juca.AtomicReference[Text] = juca.AtomicReference(t"as it was")
+        val built: juca.AtomicReference[Text] = juca.AtomicReference(t"")
 
         override protected def scanning: Long = 0L
         override protected def state(path: Text): Text = reading.get().nn
 
-        override protected def begin(found: Configuring.Configuration): Counselling.Begun =
+        override protected def begin(found: Configuring.Configuration, modules: List[Text])
+        :   Counselling.Begun =
+
           begun.incrementAndGet()
+          built.set(modules.join(t" "))
           carrying.set(true)
 
           new Counselling.Begun:
             def token: Text = t"fury/launch-${begun.get()}"
-            def title: Text = t"Building ${found.module}"
+            def title: Text = t"Building for ${found.module}"
             def running: Boolean = carrying.get()
             def permille: Optional[Int] = 250
             def stage: Text = t"plays/yorick"
@@ -2985,9 +2993,10 @@ project plays
             Thread.sleep(100)
             service.begun.get()
 
-          val seen: List[Int | Boolean] = supervised:
+          val seen: List[Int | Boolean | Text] = supervised:
             val conversing = async(service.converse(near))
             val first: Int = ask(t"otter/1")
+            val needed: Text = service.built.get().nn
             val during: Int = ask(t"otter/2")
             service.carrying.set(false)
             val ended: Boolean = refreshed()
@@ -2997,12 +3006,12 @@ project plays
             val again: Int = ask(t"otter/4")
             far.close()
             safely(conversing.await(5.0*Second))
-            List(first, during, ended, failed, written, again)
+            List(first, needed, during, ended, failed, written, again)
 
           Leftovers.threads(5000L)
           seen
 
-      . assert(_ == List(1, 1, true, 1, true, 2))
+      . assert(_ == List(1, t"plays/yorick", 1, true, 1, true, 2))
 
       test(m"a build which is begun is said to the front as it is carried out, and when it is over"):
         import probates.cancelProbate
@@ -3042,8 +3051,8 @@ project plays
 
       . assert: said =>
           said == List
-                   ( t"fury/launch-1: Building plays/hamlet, 250, plays/yorick, under way",
-                     t"fury/launch-1: Building plays/hamlet, 1000, , over" )
+                   ( t"fury/launch-1: Building for plays/hamlet, 250, plays/yorick, under way",
+                     t"fury/launch-1: Building for plays/hamlet, 1000, , over" )
 
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):
