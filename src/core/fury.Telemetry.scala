@@ -276,7 +276,9 @@ object Telemetry:
 
     // The sampler is under no supervisor: a build does not wait for it to end, and it ends
     // by itself within a second of the session's being closed.
-    given Monitor = scala.caps.unsafe.unsafeAssumePure(unsupervised.orphanMonitor)
+    given Monitor =
+      scala.caps.unsafe.unsafeAssumePure:
+        scala.caps.unsafe.unsafeDiscardUses(unsupervised.orphanMonitor)
 
     val sampler: Task[Unit] =
       scala.caps.unsafe.unsafeAssumePure:

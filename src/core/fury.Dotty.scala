@@ -129,7 +129,7 @@ object Dotty:
       only.let { path => notice.copy(file = path) }.or(notice)
 
     // As for the Scala compiler, below: the thread it runs on has the stack it is to have.
-    given Threading = threads.stackThreads(stack)
+    given Threading = scala.caps.unsafe.unsafeDiscardUses(threads.stackThreads(stack))
 
     safely:
       supervise:
@@ -212,7 +212,7 @@ object Dotty:
     // without saying that it has, so the run would never be seen to end. Its thread, which
     // Anthology starts under the monitor it is given, is therefore one with a deep stack: that
     // which the build file gives the tool, or `Dotty.stack`.
-    given Threading = threads.stackThreads(stack)
+    given Threading = scala.caps.unsafe.unsafeDiscardUses(threads.stackThreads(stack))
 
     if stop.stopped then Run(Compiler.Result.Failure, Nil, 0L, true) else safely:
       supervise:

@@ -327,8 +327,13 @@ object Caching:
         true
 
     if begin then
-      given Threading = threads.stackThreads(deep)
-      given Monitor = scala.caps.unsafe.unsafeAssumePure(unsupervised.orphanMonitor)
+      // Its thread is the machine's, as its monitor is nobody's: neither is what queued the
+      // work's to account for.
+      given Threading = scala.caps.unsafe.unsafeDiscardUses(threads.stackThreads(deep))
+
+      given Monitor =
+        scala.caps.unsafe.unsafeAssumePure:
+          scala.caps.unsafe.unsafeDiscardUses(unsupervised.orphanMonitor)
 
       try
         val writer: Task[Unit] = scala.caps.unsafe.unsafeAssumePure(async(drain()))

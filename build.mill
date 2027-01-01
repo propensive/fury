@@ -19,7 +19,7 @@ object settings:
   // `org.scala-lang` artifact to it, since the pinned libraries name the release each was built
   // with. The fork stays TASTy-compatible across its patch releases, which is what every such
   // pin assumes.
-  val scalaVersion = "3.11.0-73957e0a02a6938a-pro-1.12.0"
+  val scalaVersion = "3.11.0-1290e9d4f654750c-pro-1.13.2"
 
   // This build's version. A release's version is declared once, by its tag: the release
   // (release.sh in propensive/.github) and a snapshot (snapshot.sh) both name it in
@@ -236,15 +236,12 @@ trait Component(dependencies: PublishModule*) extends Fork:
   def moduleDeps: Seq[PublishModule] = dependencies
   def sources = Task.Sources(moduleDir)
 
-  // The beneficence plugin writes `META-INF/givens/<typeclass>` and `META-INF/services/probably.Suite`
-  // into every module that contributes an entry, so each is a *fragment* of a build-wide index rather
-  // than a whole file. Mill's default assembly rules are last-one-wins, which silently truncates
-  // them: with Soundness arriving as a few dozen component jars that collide on those entries, the
-  // givens index would lose almost everything, and `beneficence` reads it at runtime through
-  // `getResources`. Concatenate instead, exactly as the Soundness build does. Every fragment ends
-  // with a newline, so the empty separator is correct.
+  // Probably's plugin writes `META-INF/services/probably.Suite` into every module that
+  // contributes an entry, so each is a *fragment* of a build-wide index rather than a whole file.
+  // Mill's default assembly rules are last-one-wins, which silently truncates them. Concatenate
+  // instead, exactly as the Soundness build does (`mergeRules`). Every fragment ends with a
+  // newline, so the empty separator is correct.
   override def assemblyRules = super.assemblyRules ++ Seq(
-    mill.javalib.Assembly.Rule.AppendPattern("META-INF/givens/.*"),
     mill.javalib.Assembly.Rule.AppendPattern("META-INF/services/.*"))
 
 // Mixed into the library module that is released (`core`) — the module the `launcher` then pulls
@@ -364,7 +361,7 @@ object fury extends Project:
     // assembled JAR; the executable is built from this jar by xek.
     def prependShellScript = ""
 
-  // A `Suite` is not a main class (Soundness #1963): the beneficence plugin writes the
+  // A `Suite` is not a main class (Soundness #1963): Probably's plugin writes the
   // `META-INF/services/probably.Suite` index a host reads to discover suites, so the plugin must
   // run on this module or `fume run -c` finds nothing. `fury.runTests` is a plain-`java` entry
   // point that drives `Tests.invoke` in-process, for `make test-plain`.
@@ -372,7 +369,7 @@ object fury extends Project:
     def mvnDeps = Task:
       settings.testDeps(deps.soundness()) ++ settings.pyrocosmDeps(deps.pyrocosm())
         ++ Seq(mvn"dev.propensive:pyrocosm-harness:${deps.pyrocosm()}")
-    def scalacPluginMvnDeps = Task(Seq(mvn"dev.propensive:beneficence-plugin:${deps.soundness()}"))
+    def scalacPluginMvnDeps = Task(Seq(mvn"dev.propensive:probably-plugin:${deps.soundness()}"))
     def finalMainClass = "fury.runTests"
 
     // The repository's specimen files the suite validates and decodes, copied into a `specimens/`

@@ -55,6 +55,14 @@ import strategies.throwUnsafely
 // files carry. The bolt codes of a representative few of Fury's errors, findings and diagnostics
 // are checked as they are written.
 object Tests extends Suite(m"Fury tests"):
+  // `supervise`, on threads which are ended before it returns, and so are not a test's to
+  // account for: a test is to be pure.
+  private def supervised[result](block: Monitor ?=> result)(using Probate.Shared, Codepoint)
+  :   result =
+
+    import threads.platformThreads
+    scala.caps.unsafe.unsafeDiscardUses(supervise(block))
+
   private def declared(arg: Model.Argument): (Text, Optional[Text]) = (arg.name, arg.default)
 
   private def decoded(tel: Tel): Model.Build = Model.decode(tel)
@@ -2019,7 +2027,7 @@ project plays
           val socket: java.net.ServerSocket = java.net.ServerSocket(0)
           try socket.getLocalPort finally socket.close()
 
-        supervise:
+        supervised:
           val identity: Peer.Identity = Peer.identity
           val token: Text = Peer.token.or(t"")
           val serving = async(Farm.service.serve(port, _ => Unset))
@@ -2461,7 +2469,7 @@ project plays
 
         val run: Dotty.Run =
           unsafely:
-            supervise:
+            supervised:
               directory.toString.tt.as[Path on Linux].pipe: target =>
                 Dotty.compile(Nil, Dotty.jars(Dotty.library), sources, target, Dotty.stack)(progress, stop)
 
@@ -2478,7 +2486,7 @@ project plays
 
         val run: Dotty.Run =
           unsafely:
-            supervise:
+            supervised:
               directory.toString.tt.as[Path on Linux].pipe: target =>
                 Dotty.compile(Nil, Dotty.jars(Dotty.library), sources, target, Dotty.stack)(nothing, stop)
 

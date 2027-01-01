@@ -113,14 +113,15 @@ object Construction:
   // thread's stack holds of a long one, so the work is given a thread with a deep stack; and
   // should that not be enough, the notices are shown without their sources.
   private def rendered(notices: List[Compiler.Notice], root: Text): List[Block] =
-    given Threading = threads.stackThreads(512.mib)
+    given Threading = scala.caps.unsafe.unsafeDiscardUses(threads.stackThreads(512.mib))
     def plain: List[Block] = Notices.diagnostics(notices, _ => Unset, root)
 
     val work: () -> List[Block] = () =>
       try Notices.diagnostics(notices, path(_).let(Filing.text(_)), root)
       catch case _: (StackOverflowError | Exception) => plain
 
-    safely(supervise(async(work()).await())).or(plain)
+    // The thread is ended before the diagnostics are returned: not the caller's to account for.
+    scala.caps.unsafe.unsafeDiscardUses(safely(supervise(async(work()).await()))).or(plain)
 
   private def distinct(entries: List[Text]): List[Text] =
     List.build: distinct =>
@@ -319,7 +320,8 @@ object Construction:
 
     // Behind the board, where there is one; a terminal which will not show it costs the
     // board and not the wait (`Boards.showing`).
-    unsafely(supervise(Boards.showing(board)(waited())))
+    // (The threads it is supervised on are ended before it returns.)
+    scala.caps.unsafe.unsafeDiscardUses(unsafely(supervise(Boards.showing(board)(waited()))))
 
   def store(using Environment): Text = unsafely(Fury.cachePath(t"build").assume).encode
 
@@ -364,7 +366,7 @@ object Construction:
       conduct
         ( build, plan, root, columns, manner, chosen, asked, fresh, ledger, choices, record,
           halt, quiet, board, asking, typed, job ): work =>
-        unsafely(supervise(Boards.showing(board)(work())))
+        scala.caps.unsafe.unsafeDiscardUses(unsafely(supervise(Boards.showing(board)(work()))))
 
   // Who asked for a build at a terminal, as a job says it.
   private def invoker(using Environment): Text = pyrocosm.Invoker.detect match
