@@ -2878,7 +2878,7 @@ project plays
         val carrying: juca.AtomicBoolean = juca.AtomicBoolean(true)
         val reading: juca.AtomicReference[Text] = juca.AtomicReference(t"as it was")
 
-        override protected def scanned: Int = 1
+        override protected def scanning: Long = 0L
         override protected def state(path: Text): Text = reading.get().nn
 
         override protected def begin(found: Configuring.Configuration): Counselling.Begun =
@@ -2886,7 +2886,11 @@ project plays
           carrying.set(true)
 
           new Counselling.Begun:
+            def token: Text = t"fury/launch-${begun.get()}"
+            def title: Text = t"Building ${found.module}"
             def running: Boolean = carrying.get()
+            def permille: Optional[Int] = 250
+            def stage: Text = t"plays/yorick"
 
       test(m"asked by a front, the service says a source's configuration and then answers"):
         import probates.cancelProbate
@@ -2895,11 +2899,13 @@ project plays
           val (near, far) = pyrocosm.Liaison.pair()
           val service: Counselling.Counsellor = Quiet(t"1.2.3")
 
-          // What the service says next, which is not that its link is alive.
+          // What the service says next, which is not that its link is alive, nor how far a
+          // build has got.
           def next(): Optional[pyrocosm.Counsel] = far.receive() match
-            case pyrocosm.Liaison.Parcel(pyrocosm.Counsel.Beat(_), _, _) => next()
-            case pyrocosm.Liaison.Parcel(message, _, _)                  => message
-            case _                                                       => Unset
+            case pyrocosm.Liaison.Parcel(pyrocosm.Counsel.Beat(_), _, _)     => next()
+            case pyrocosm.Liaison.Parcel(_: pyrocosm.Counsel.Activity, _, _) => next()
+            case pyrocosm.Liaison.Parcel(message, _, _)                      => message
+            case _                                                           => Unset
 
           def ask(id: Text, source: Text): Unit =
             far.post
@@ -2997,6 +3003,47 @@ project plays
           seen
 
       . assert(_ == List(1, 1, true, 1, true, 2))
+
+      test(m"a build which is begun is said to the front as it is carried out, and when it is over"):
+        import probates.cancelProbate
+
+        project(Nil): (root, _) =>
+          val (near, far) = pyrocosm.Liaison.pair()
+          val service: Quiet = Quiet(t"1.2.3")
+
+          // What the service says next of work which is under way.
+          def said(): Optional[pyrocosm.Counsel.Activity] = far.receive() match
+            case pyrocosm.Liaison.Parcel(activity: pyrocosm.Counsel.Activity, _, _) => activity
+            case pyrocosm.Liaison.Parcel(_, _, _)                                   => said()
+            case _                                                                  => Unset
+
+          val heard: List[Optional[pyrocosm.Counsel.Activity]] = supervised:
+            val conversing = async(service.converse(near))
+
+            far.post
+              ( pyrocosm.Counsel.Ask
+                  ( t"otter/1", pyrocosm.Counsels.configuration, t"otter",
+                    t"$root/src/hamlet/hamlet.scala", 1, Unset, 100, Unset ) )
+
+            val begun: Optional[pyrocosm.Counsel.Activity] = said()
+            service.carrying.set(false)
+            val over: Optional[pyrocosm.Counsel.Activity] = said()
+            far.close()
+            safely(conversing.await(5.0*Second))
+            List(begun, over)
+
+          Leftovers.threads(5000L)
+
+          heard.map: activity =>
+            activity.lay(t"-"): activity =>
+              val standing: Text = if activity.done then t"over" else t"under way"
+              val far: Int = activity.permille.or(-1)
+              t"${activity.token}: ${activity.title}, $far, ${activity.stage}, $standing"
+
+      . assert: said =>
+          said == List
+                   ( t"fury/launch-1: Building plays/hamlet, 250, plays/yorick, under way",
+                     t"fury/launch-1: Building plays/hamlet, 1000, , over" )
 
     suite(m"Bolt codes"):
       test(m"an absent schema is the first variant of the schema error"):

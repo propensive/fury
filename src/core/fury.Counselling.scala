@@ -58,28 +58,41 @@ import pyrocosm.{Counsel, Counsels, Interest, LspService}
 // something it would read has been written, so that what cannot be built is not built
 // without end.
 //
-// **Not yet.** It publishes nothing a compiler said (§4), and the build it begins is shown
-// where the daemon's builds are, and not in the editor.
+// A build which is begun here is said to the front as work which is under way (`Activity`):
+// what it is of, how far it has got and the step it is on, as often as either changes, and
+// that it is over when it is.
+//
+// **Not yet.** It publishes nothing a compiler said (§4).
 object Counselling:
   // How often it is looked at whether a configuration may have changed, in milliseconds.
   val interval: Long = 1000L
 
-  // How many times it is looked at whether a configuration may have changed, between
-  // looking at whether what a build would read has: that is to ask when each source was
-  // written, which is more to ask.
-  val patience: Int = 5
+  // And how often while a build which was begun here is being carried out, so that how far
+  // it has got is said as it gets there.
+  val brisk: Long = 200L
 
-  // A build which was begun for a module which was not ready: all that is asked of it is
-  // whether it is still being carried out.
+  // How long it is between looks at whether what a build would read has been written, in
+  // milliseconds: that is to ask when each source was written, which is more to ask.
+  val patience: Long = 5000L
+
+  // A build which was begun for a module which was not ready: the name the front knows its
+  // progress by and what it is said to be; whether it is still being carried out; and how
+  // far it has got, in thousandths, and the step it is on, where either is known.
   abstract class Begun:
+    def token: Text
+    def title: Text
     def running: Boolean
+    def permille: Optional[Int]
+    def stage: Text
 
   // A module which was not ready when it was last asked about: a source of it, the build
   // which was begun for it, and what that build had to read (`Configuring.state`), as it
-  // was when the build began and as it was when it was last looked at.
+  // was when the build began and as it was when it was last looked at. `told` is what was
+  // last said of how far the build had got.
   private final class Wanting(val path: Text, val begun: Begun, val state: Text):
     val seen: juca.AtomicReference[Text] = juca.AtomicReference(state)
     val over: juca.AtomicBoolean = juca.AtomicBoolean(false)
+    val told: juca.AtomicReference[Text] = juca.AtomicReference(t"")
 
   // What the front is given of a source: Fury's own account of it, for a session's document.
   def said(session: Text, path: Text, found: Configuring.Configuration): Counsel.Configured =
@@ -114,8 +127,8 @@ object Counselling:
     def interests: List[Interest] =
       List(Interest(Counsels.configuration, t"primary", List(t"scala"), Nil, false, 100))
 
-    // How often what a build would read is looked at, in looks at everything else.
-    protected def scanned: Int = patience
+    // How long it is between looks at what a build would read.
+    protected def scanning: Long = patience
 
     // A build of a module is begun, as the daemon builds for a caller which is not at a
     // terminal: the module itself, since only a build of it fetches what it alone takes
@@ -125,8 +138,21 @@ object Counselling:
       val launch: Headless.Launch =
         Headless.launch(Disk.parent(found.build), List(found.module), found.universe, false)
 
+      // The build is watched once it has a plan, which is a moment after it is launched.
+      def watched: Optional[Builds.Watch] = launch.asking.watches match
+        case watch :: _ => watch
+        case _          => Unset
+
       new Begun:
+        def token: Text = t"fury/${launch.id}"
+        def title: Text = t"Building ${found.module}"
         def running: Boolean = launch.running
+        def permille: Optional[Int] = watched.let(_.fraction*1000.0).let(_.toInt)
+
+        def stage: Text = watched.lay(t""): watch =>
+          watch.standing(Builds.Standing.Compiling) match
+            case step :: _ => step
+            case _         => t""
 
     // What a build of the module of a source would read of what the module needs.
     protected def state(path: Text): Text =
@@ -140,12 +166,33 @@ object Counselling:
     private def provide(path: Text, found: Configuring.Configuration): Unit =
       val now: Text = state(path)
 
+      def begun(): Wanting =
+        val wanted: Wanting = Wanting(path, begin(found), now)
+        tell(wanted)
+        wanted
+
       def next(before: Wanting | Null): Wanting =
-        if before == null then Wanting(path, begin(found), now)
-        else if !before.begun.running && before.state != now then Wanting(path, begin(found), now)
+        if before == null then begun()
+        else if !before.begun.running && before.state != now then begun()
         else before
 
       wanting.compute(key(found), (_, before) => next(before)).unit
+
+    // How far a build has got is said if it is not what was last said of it; and that it
+    // is over, once.
+    private def tell(wanted: Wanting): Unit =
+      val begun: Begun = wanted.begun
+
+      if begun.running then
+        val permille: Optional[Int] = begun.permille
+        val stage: Text = begun.stage
+        val now: Text = t"${permille.or(0)} $stage"
+
+        if wanted.told.getAndSet(now).nn != now
+        then activity(begun.token, begun.title, permille, stage, false).unit
+
+      else if wanted.told.getAndSet(t"over").nn != t"over" then
+        activity(begun.token, begun.title, 1000, t"", true).unit
 
     // A source's configuration is said, and then the request is answered; a file of no
     // build, or of no module of its build, is one Fury knows nothing of. A module which is
@@ -181,6 +228,7 @@ object Counselling:
 
       wanting.forEach: (_, module) =>
         val wanted: Wanting = module.nn
+        tell(wanted)
 
         if !wanted.over.get() then
           if !wanted.begun.running then
@@ -195,21 +243,30 @@ object Counselling:
 
       changed
 
+    // Whether a build which was begun here is being carried out.
+    private def busy: Boolean =
+      var found: Boolean = false
+      wanting.forEach: (_, module) => if module.nn.begun.running then found = true
+      found
+
     // While there is a front, it is looked at each second whether what was said may have
-    // changed, and the front is told if it may have.
+    // changed, and the front is told if it may have; and more often while a build which was
+    // begun here is being carried out.
     override def joined(): Unit =
       if watching.compareAndSet(false, true) then
         val watch: Thread = Thread(new Runnable:
           def run(): Unit =
             var builds: Int = ended
-            var looks: Int = 0
+            var scanned: Long = java.lang.System.currentTimeMillis
 
             try
               while attached do
-                Thread.sleep(interval)
-                looks += 1
+                Thread.sleep(if busy then brisk else interval)
+                val now: Long = java.lang.System.currentTimeMillis
+                val thorough: Boolean = now - scanned >= scanning
+                if thorough then scanned = now
 
-                if stale(builds, looks%scanned == 0) then
+                if stale(builds, thorough) then
                   builds = ended
                   refresh(Counsels.configuration).unit
 
