@@ -1,0 +1,9 @@
+tel 1.0
+
+template jvm-app
+  description  a program which runs on the JVM, as a jar
+  variable name
+    description  the name of the project, of its package and of its jar
+    pattern  [a-z][a-z0-9]*
+    default  hello
+  build  fury build {{name}}/app

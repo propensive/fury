@@ -619,26 +619,126 @@ so with an `unset`.
 look above that directory for a build file, as every other command does: a project is
 being made here.
 
-**A template is a few files which are a project as they stand**, a build file and a source
-which says hello, kept in the repository under `templates/<name>` exactly as they are to be
-written. The build copies them into Fury's jar with an index of their paths. Nothing in a
-file is changed for whoever asks: what is written is what the suite checked, and the suite
-holds every template's build file to `fury check`.
+**A template is named for what it makes**, as `<what it is for>-<what it is>`: `jvm-app`,
+`jvm-library`, `js-app`, `js-library`, `native-app`, `android-app`. Two templates differ in
+the source a project starts from. What differs only in the build file, or in how the result
+is packaged, is a parameter of one template.
+
+**A template is a `template.tel` and a Jiku store**, in a directory of its name:
+`templates/<name>/template.tel` and `templates/<name>/.jiku`. The store
+([Jiku](https://github.com/propensive/jiku)) holds the template's files as documents which
+vary along independent axes, each kept as the lines which differ from its parent's. An axis
+is one thing which may be chosen of the template, its root is what is chosen where nothing
+is said, and a point is one combination; so the files of a combination are derived, and no
+copy of them is kept for each. Fury only reads a store, with the `jiku-reader` library; a
+template is written with the `jiku` tool, in a working tree (`files/`) which is not
+committed.
+
+```tel
+tel 1.0
+
+template jvm-app
+  description  a program which runs on the JVM, as a jar
+  choice package
+    description  how the program is delivered
+    value jar
+      description  a jar which `java -jar` runs
+    value xek
+      description  an executable
+  switch minimized
+    description  it is made as small as it can be
+  variable name
+    description  the name of the project, and of its package
+    pattern  [a-z][a-z0-9]*
+    default  hello
+  build  fury build {{name}}/app
+```
+
+(This one is an illustration of the format; what Fury's own templates take is listed by
+`fury init`.) A keyword is followed by two spaces where the rest of its line is one text,
+spaces and all. The schema is `template.schema.tel`.
+
+- A `choice` is an axis of the store, of the same name, and its `value`s are exactly the
+  values of that axis, each by the name the store has for it: one beneath another is
+  `xek/polyglot`. It is the option `--<name> <value>`, and is the axis's root where it is not
+  given.
+- A `switch` is an axis which has exactly two values: `off`, its root, and `on`. It is the
+  option `--<name>`, which chooses `on`. No two axes of a Jiku store may have a value of one
+  name, so where a template has more than one switch, the values of each are
+  `<name>-off` and `<name>-on`.
+- A `variable` is free text, and no part of the store. It is the option
+  `--<name> <value>`; one with no `default` must be given. Its `pattern` is an RE2 regular
+  expression, and a value is accepted only where the whole of it matches.
+- `build` is the command which builds what was written, which is said once it has been.
+
+**Variables are substituted after the files are derived**, in each file, in its path, and
+in `build`. `{{name}}` is replaced by the value of the variable `name`; `{{other}}` is text,
+and is left as it is, wherever `other` is no variable of the template. The text is gone over
+once: a value is written as it was given, and nothing in it is replaced in its turn. There
+is nothing else: no condition, no loop and no code, since whatever varies by a condition is
+an axis of the store. Once its variables have their values, every path must be one within
+the project: relative, with a name for each of its parts, none of which is `.` or `..` or
+begins with a `.`. That is held whatever a pattern accepts.
+
+**A template is held to its store when it is read**, and is not used if they disagree: every
+axis is declared by a `choice` or a `switch`, and each of those has an axis; a choice's
+values are its axis's; a parameter's name matches `[a-z][a-z0-9-]*`, is no other's, and is
+not `force` or `from`; a pattern is RE2, which has no backreference and does not look ahead;
+and a default is accepted by its pattern. At the point which is chosen the store must have
+no work outstanding, which is a stale passage, a conflict, or a change with no one place:
+what Jiku derives there is not a file anybody wrote. The suite derives every point of every
+one of Fury's templates, and holds the build file of each to `fury check`.
+
+**A bundle is a directory of templates.** Fury's own is `templates` in the repository,
+which the build copies into the jar: each `template.tel`, and of each store its
+`config.tel` and what is under `data`, with an index of their paths, since a jar cannot be
+asked what is beneath one. `fury init --from <directory> <template>` uses another bundle,
+which is a directory from the one the command is run in.
 
 **The directory must be empty**, but for what begins with a `.`, as `.git` does. `--force`
 writes the files beside whatever else is there. Whatever is said, **no file is written
 over**: where one of the template's files is there already, the command names it and writes
-nothing. Everything is looked at before anything is written. What refuses is ↯/f.33.25,
-with status 34.
+nothing. Everything is looked at before anything is written.
 
-The first templates are `jar`, `js`, `native` and `android`, each plain Scala compiled by
-`scalac`. Those which need Soundness (an xek command-line application, a web application)
-wait for a build file to be able to name Soundness in a line, which it cannot until a
-coordinate is resolved (§7): today that is a block of a module for every one of its jars.
+What refuses is ↯/f.33.25, with status 34, and its variant says why:
 
-**To come:** a template whose files are made by a program, from options its user is asked
-for. Such a template names the program, which may be a script (§12a), beside or in place of
-files; one with files alone stays the simplest case of it, and nothing here need change.
+```tabular
+column  Variant
+column  What is refused
+row  1   a template which the bundle does not have
+row  2   a directory which is not empty, without `--force`
+row  3   a file which is there already
+row  4   a template with no files, or a file which could not be written
+row  5   an option which the template does not have
+row  6   a value which a choice does not have, or one given to a switch
+row  7   a value which a variable's pattern does not accept
+row  8   a variable which must be given, and has no value
+row  9   a path which, with its variables' values, is not one within the project
+row  10  a bundle which has no templates
+row  11  a `template.tel` which cannot be read, or is not what its schema allows
+row  12  a store which cannot be read
+row  13  an axis of the store which no choice or switch declares
+row  14  a choice or a switch which the store has no axis for
+row  15  a choice whose values are not its axis's
+row  16  a switch whose axis does not have `off` and `on`
+row  17  a parameter's name which may not be one
+row  18  two parameters of one name
+row  19  a pattern which is not an RE2 regular expression
+row  20  a default which its pattern does not accept
+row  21  a point at which the store has work outstanding, or cannot be derived
+row  22  a template which is not named as its directory is
+```
+
+Fury's templates are each plain Scala compiled by `scalac`, and each takes `--name`. Only
+`js-app` has a parameter of the store, `--minimized`, which sets the optimizer to `closure`.
+`jvm-app` has no `--package xek`, since an executable of xek's is made of a program written
+to run as one, which a template of plain Scala is not. Those which need Soundness wait
+for a build file to be able to name Soundness in a line, which it cannot until a coordinate
+is resolved (§7).
+
+**To come:** a bundle named as a package is (`propensive.dev/soundness-init`), which Fury
+fetches; and `fury config init add <bundle>` and `remove`, for the bundles which are looked
+in without being named. Both wait for a package to be fetched by its name (§7).
 
 ## 13. Decisions recorded
 
@@ -697,8 +797,10 @@ Kept here so they are not relitigated; the section that explains each is in brac
 22. A built-in tool may have defaults, which `unset` takes away; `proscala` is the Scala
     compiler with those Soundness is written for, capture and separation checking among
     them (§12b).
-23. `fury init` writes a template's files as they are, into an empty directory, and never
-    over a file (§12c).
+23. A template of `fury init` is a `template.tel` and a Jiku store: what is chosen is an
+    axis of the store, and free text is a variable, substituted once, after the files are
+    derived, and held to an RE2 pattern. No template runs code. The files are written into
+    an empty directory, and never over a file (§12c).
 
 ## 14. Layout
 

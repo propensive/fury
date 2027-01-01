@@ -1,0 +1,8 @@
+tel 1.0
+
+template stale
+  description  a template whose store was left with work to do
+  choice flavour
+    description  how it tastes
+    value plain
+    value sweet

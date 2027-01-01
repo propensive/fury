@@ -1,0 +1,10 @@
+tel 1.0
+
+# A JavaScript program, compiled by Scala.js. `fury build {{name}}/app` compiles it and makes
+# `{{name}}.js`, one script which runs with `node`, or in a page.
+project {{name}}
+  module app
+    source src/app/*.scala
+    universe sjsir
+    artifact {{name}}.js js-app
+      set main-class {{name}}.Main

@@ -1,0 +1,8 @@
+tel 1.0
+
+# A library for JavaScript, compiled by Scala.js. `fury build {{name}}/core` compiles it; a
+# module which is to use it says `include {{name}}/core`.
+project {{name}}
+  module core
+    source src/core/*.scala
+    universe sjsir

@@ -92,6 +92,17 @@ object Schemas:
     case schema: Tels       => schema
     case error: SchemaError => abort(error)
 
+  // The schema of a template's `template.tel` (`Template`), reconstructed once.
+  private lazy val templated: Tels | SchemaError =
+    recover:
+      case error: SchemaError => error
+
+    . protect(load(t"template.schema.tel"))
+
+  def template: Tels raises SchemaError = templated match
+    case schema: Tels       => schema
+    case error: SchemaError => abort(error)
+
   // The signature of the schema Fury reads (TEL §8.1): what the first line of a build file
   // written against it says after `tel 1.0`.
   def signature: Text raises SchemaError =

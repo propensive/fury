@@ -30,7 +30,7 @@ which says hello. Run it in a new directory, with the name of a template:
 
 ```sh
 mkdir hello && cd hello
-fury init jar
+fury init jvm-app
 ```
 
 ```
@@ -44,17 +44,43 @@ fury: build it with `fury build hello/app`
 column  Template
 column  What it makes
 column  What the machine needs
-row  `jar`      a program which runs on the JVM, as a jar
-row  `js`       a JavaScript module, compiled by Scala.js
-row  `native`   a native executable, compiled by Scala Native   `clang`
-row  `android`  an Android application, as a package            the Android SDK, at `ANDROID_HOME`
+row  `jvm-app`      a program which runs on the JVM, as a jar
+row  `jvm-library`  a library for the JVM, which other modules build upon
+row  `js-app`       a JavaScript program, as one script, compiled by Scala.js
+row  `js-library`   a library for JavaScript, compiled by Scala.js
+row  `native-app`   a native executable, compiled by Scala Native   `clang`
+row  `android-app`  an Android application, as a package            the Android SDK, at `ANDROID_HOME`
 ```
 
-`fury init` alone lists them. The files are written into the directory the command is run
-in, which must have nothing in it but files and directories whose names begin with a `.`, as
-`.git` does. `--force` writes them beside whatever else is there. A file which is there
-already is never written over: the command then says which, writes nothing, and ends with
-status 34.
+`fury init` alone lists them, each with the options it takes, which are written after its
+name. Every template takes `--name`, which is the name of the project, of its package and of
+what it makes, and is `hello` where it is not given; `js-app` takes `--minimized` too, for a
+script which Google's Closure compiler has made smaller.
+
+```sh
+fury init js-app --name calc --minimized
+```
+
+An option is one of three kinds, and `fury init` says which values each takes:
+
+```tabular
+column  Option
+column  What it is
+row  `--<choice> <value>`    one of the values the template has for it; the first where it is not given
+row  `--<switch>`            something which is so where it is written
+row  `--<variable> <value>`  text, which must match the pattern the template has for it
+```
+
+The files are written into the directory the command is run in, which must have nothing in
+it but files and directories whose names begin with a `.`, as `.git` does. `--force` writes
+them beside whatever else is there. A file which is there already is never written over: the
+command then says which, writes nothing, and ends with status 34.
+
+`fury init --from <directory> <template>` takes the template from a directory of templates
+of your own, in place of Fury's. A template is a `template.tel`, which says what it takes,
+and a [Jiku](https://github.com/propensive/jiku) store, which holds its files at every
+combination of what may be chosen; nothing in one is a program. The
+[design](../fury.md#12c-fury-init-a-project-from-a-template) says how one is written.
 
 The rest of this page builds a project up by hand, which is the way to learn what a
 template's two files say.

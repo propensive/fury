@@ -133,7 +133,8 @@ object McpServer extends pyrocosm.McpServer(t"fury"):
   @about
     ( "The names a build file may use which its schema does not give: the universes, the " +
       "platforms, the artifact types, and each tool with its flags and settings, the option " +
-      "each stands for, and which are set by default; and the templates of `fury init`" )
+      "each stands for, and which are set by default; and the templates of `fury init`, each " +
+      "with the options it takes" )
   def vocabulary(): Api.Vocabulary = Answering.vocabulary()
 
   @tool

@@ -469,7 +469,10 @@ project plays
     Leftovers.begin()
 
     suite(m"Shipped schemas"):
-      List(t"build", t"tool", t"guarantees", t"local", t"lock", t"registry").each: name =>
+      val names: List[Text] =
+        List(t"build", t"tool", t"guarantees", t"local", t"lock", t"registry", t"template")
+
+      names.each: name =>
         test(m"$name.schema.tel reconstructs and passes the validity battery"):
           Schemas.load(t"$name.schema.tel")
 

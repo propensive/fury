@@ -1,0 +1,9 @@
+tel 1.0
+
+template jvm-library
+  description  a library for the JVM, which other modules build upon
+  variable name
+    description  the name of the project, and of its package
+    pattern  [a-z][a-z0-9]*
+    default  hello
+  build  fury build {{name}}/core

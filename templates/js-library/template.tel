@@ -1,0 +1,9 @@
+tel 1.0
+
+template js-library
+  description  a library for JavaScript, compiled by Scala.js, which other modules build upon
+  variable name
+    description  the name of the project, and of its package
+    pattern  [a-z][a-z0-9]*
+    default  hello
+  build  fury build {{name}}/core

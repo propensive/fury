@@ -1,0 +1,11 @@
+format 2
+tree files
+axis
+  name flavour
+  kind custom
+  prefer own
+  value
+    name plain
+  value
+    name sweet
+    parent plain

@@ -1,0 +1,7 @@
+tel 1.0
+
+project {{name}}
+  module app
+    source src/app/*.scala
+    artifact {{name}}.jar jvm-app
+      set main-class {{name}}.Main
