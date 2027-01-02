@@ -37,7 +37,8 @@ import java.util.concurrent.atomic as juca
 
 import soundness.*
 
-import pyrocosm.{Counsel, Counsels, Finding, Findings, Grade, Gravity, Interest, LspService}
+import pyrocosm.{Block, Counsel, Counsels, Finding, Findings, Grade, Gravity, Interest}
+import pyrocosm.{LspService, TerminalRenderer, Tone}
 
 // Fury's part in the language server (doc/lsp.md §2 to §4), which every daemon of Fury runs
 // from its start: it links to the machine's hub, where the front is, says what a source is
@@ -165,6 +166,35 @@ object Counselling:
         endColumn = span.let(_.endColumn).let(_.n1),
         code      = notice.code.let(_.text) )
 
+  // What is wrong with a build file as the front is told it: a problem which keeps it from
+  // being read, or a finding of the lint, with its message as plain words, and where it is,
+  // which is a line and a column, each from one.
+  def finding(problem: Block.Diagnostic): Finding =
+    import pyrocosm.standardRendering.given
+
+    val gravity: Gravity = problem.tone match
+      case Tone.Failure => Gravity.Error
+      case Tone.Warning => Gravity.Warning
+      case _            => Gravity.Information
+
+    Finding
+      ( gravity = gravity,
+        message = TerminalRenderer().plain(problem.message, 10000).trim,
+        line    = problem.location.let(_.line),
+        column  = problem.location.let(_.column),
+        code    = problem.code.let(_.text) )
+
+  // What an editor is alerted with when a build file cannot be built from: the first thing
+  // which is wrong with it, where it is, and how many more there are.
+  def alert(file: Text, wrong: List[Finding]): Optional[Text] = wrong match
+    case first :: more =>
+      val place: Text = first.line.lay(file): line => t"$file:$line"
+      val others: Text = if more.nil then t"" else t" (and ${more.count(_ => true)} more)"
+      t"Fury cannot build from $place: ${first.message}$others"
+
+    case Nil =>
+      Unset
+
   // What a module is known by among those a build was begun for.
   private def key(found: Configuring.Configuration): Text =
     t"${found.build}\n${found.module}\n${found.universe}"
@@ -181,6 +211,11 @@ object Counselling:
     // The build files it has spoken of, each with when it was written as it was read.
     private val spoken: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
     private val watching: juca.AtomicBoolean = juca.AtomicBoolean(false)
+
+    // The build files whose problems have been said, each for a session, with when it was
+    // written as it was read.
+    private val surveyed: juc.ConcurrentHashMap[Text, java.lang.Long] = juc.ConcurrentHashMap()
+    private val troubled: juc.ConcurrentHashMap[Text, java.lang.Boolean] = juc.ConcurrentHashMap()
 
     // The modules which were not ready when last asked about, and those which were built
     // for what their compiler would say, each by build file, module and universe; and of
@@ -405,6 +440,8 @@ object Counselling:
 
       if request.method != Counsels.configuration then request.fail(LspService.unknown).unit
       else
+        survey(request.session, request.path)
+
         val found: Optional[Configuring.Configuration] =
           try Configuring.of(request.path) catch case _: Exception => Unset
 
@@ -416,6 +453,32 @@ object Counselling:
           if !found.ready then provide(request.path, found) else
             wanting.remove(key(found))
             compile(request.path, found, false)
+
+    // What is wrong with the build file of a source is said when the source is asked about,
+    // once for a session and for the file as it was then written: its problems and the
+    // lint's findings are published as the build file's own, which no editor need have
+    // open; and an editor is alerted if any of them is an error, since nothing of the build
+    // can then be built, and nothing would otherwise say why no source of it is typed. A
+    // build file with nothing wrong is published only if something was, which takes that
+    // away. One which cannot be read is spoken of, so that configurations are asked for
+    // again when it is written.
+    private def survey(session: Text, path: Text): Unit =
+      try
+        Buildfile.in(Disk.parent(path)).let: reading =>
+          val file: Text = reading.file.encode
+          val now: java.lang.Long = java.lang.Long.valueOf(written(file)).nn
+
+          if surveyed.put(t"$session\n$file", now) != now then
+            val all: List[Finding] = (reading.problems + reading.findings).map(finding(_))
+            if reading.build.absent then spoken.put(file, now)
+
+            if !all.nil || troubled.containsKey(file) then
+              if all.nil then troubled.remove(file) else troubled.put(file, java.lang.Boolean.TRUE)
+              publish(Unset, file, Grade.Full, Unset, Caching.digest(file), Findings(all))
+
+            alert(file, all.filter(_.gravity == Gravity.Error)).let: message =>
+              notice(t"error", message, true)
+      catch case _: Exception => ()
 
     // Whether a build has ended since `builds` had, or a build file which was spoken of has
     // been written since, or a build which was begun here is over: what was said may then

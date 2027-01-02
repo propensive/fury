@@ -1464,15 +1464,18 @@ project plays
       test(m"proscala has what Soundness is written for, with nothing said of it"):
         val options = sound(Nil)
 
+        val wanted: List[Text] =
+          List
+            ( t"-Zdeterministic", t"-Zdeclared-cases", t"-Yno-predef", t"-Ycc-new",
+              t"-Yexplicit-nulls", t"-language:experimental.separationChecking" )
+
         ( options.filter(_.starts(t"-Zb")), options.count(_.starts(t"-Z")),
-          options.count(_.starts(t"-language:")),
-          List(t"-Zdeterministic", t"-Yno-predef", t"-Ycc-new", t"-Yexplicit-nulls",
-               t"-language:experimental.separationChecking").filter(!options.has(_)),
+          options.count(_.starts(t"-language:")), wanted.filter(!options.has(_)),
           List(t"-Zliterate-literals", t"-Zbare-patterns", t"-Yimports:").filter: option =>
             options.exists(_.starts(option)) )
 
       . assert:
-          _ == ( List(t"-Zbare-any", t"-Zbare-equality"), 20, 11, Nil, Nil )
+          _ == ( List(t"-Zbare-any", t"-Zbare-equality"), 21, 11, Nil, Nil )
 
       test(m"scalac with nothing said of it has no options, as before"):
         Recipe(decoded(soundly(Nil).sub(t"tool proscala", t"tool scalac").read[Tel]))
@@ -2969,6 +2972,92 @@ project plays
                 t"answer otter/1", t"failed otter/2 unknown" )
 
           result == expected
+
+      test(m"a build file which cannot be read is published with what is wrong, and alerted"):
+        import probates.cancelProbate
+
+        project(List(t"nonsense of no keyword", t"")): (root, _) =>
+          val (near, far) = pyrocosm.Liaison.pair()
+          val service: Counselling.Counsellor = Quiet(t"1.2.3")
+
+          def next(): Optional[pyrocosm.Liaison.Parcel] = far.receive() match
+            case pyrocosm.Liaison.Parcel(pyrocosm.Counsel.Beat(_), _, _) => next()
+            case parcel: pyrocosm.Liaison.Parcel                         => parcel
+            case _                                                       => Unset
+
+          def ask(id: Text, session: Text): Unit =
+            far.post
+              ( pyrocosm.Counsel.Ask
+                  ( id, pyrocosm.Counsels.configuration, session, t"$root/src/hamlet/hamlet.scala",
+                    1, Unset, 100, Unset ) )
+
+            . unit
+
+          // The first which asks is told, and answered with nothing; asked again by the same
+          // editor, nothing more is said of the file; and another editor is told as the
+          // first was.
+          val heard: List[Optional[pyrocosm.Liaison.Parcel]] = supervised:
+            val conversing = async(service.converse(near))
+            next()
+            ask(t"otter/1", t"otter")
+            val first: List[Optional[pyrocosm.Liaison.Parcel]] = List(next(), next(), next())
+            ask(t"otter/2", t"otter")
+            val second: Optional[pyrocosm.Liaison.Parcel] = next()
+            ask(t"stoat/1", t"stoat")
+            val third: Optional[pyrocosm.Liaison.Parcel] = next()
+            far.close()
+            safely(conversing.await(5.0*Second))
+            first + List(second, third)
+
+          Leftovers.threads(5000L)
+
+          heard.map: parcel =>
+            parcel.let(_.message) match
+              case pyrocosm.Counsel.Publish(session, path, _, version, digest, _) =>
+                val findings: Int =
+                  parcel.let(_.payload).let(pyrocosm.Counsels.findings(_)).lay(0): slice =>
+                    slice.findings.count(_.gravity == pyrocosm.Gravity.Error)
+
+                val whole: Boolean = session.absent && version.absent && digest.present
+                val wrong: Text = (findings > 0).toString.tt
+                t"publish ${path.skip(root.length)} ${whole.toString.tt} $wrong"
+
+              case pyrocosm.Counsel.Notice(importance, message, show) =>
+                val said: Boolean = message.starts(t"Fury cannot build from $root/build.tel")
+                t"notice $importance ${show.toString.tt} ${said.toString.tt}"
+
+              case pyrocosm.Counsel.Failed(id, reason, _) =>
+                t"failed $id $reason"
+
+              case _ =>
+                t"-"
+
+      . assert: result =>
+          val expected: List[Text] =
+            List
+              ( t"publish /build.tel true true", t"notice error true true",
+                t"failed otter/1 unknown", t"failed otter/2 unknown",
+                t"publish /build.tel true true" )
+
+          result == expected
+
+      test(m"what is wrong with a build file is said as where it is and what it is"):
+        val problem: pyrocosm.Block.Diagnostic =
+          pyrocosm.Block.Diagnostic
+            ( pyrocosm.Tone.Failure, pyrocosm.Block.Location(t"/elsinore/build.tel", 114, 5),
+              List(pyrocosm.Block.Paragraph(pyrocosm.Inline.text(t"scalac has no such flag"))) )
+
+        val found: pyrocosm.Finding = Counselling.finding(problem)
+
+        ( found.gravity, found.message, found.line, found.column,
+          Counselling.alert(t"/elsinore/build.tel", List(found, found)),
+          Counselling.alert(t"/elsinore/build.tel", Nil).absent )
+
+      . assert: result =>
+          val alert: Text =
+            t"Fury cannot build from /elsinore/build.tel:114: scalac has no such flag (and 1 more)"
+
+          result == (pyrocosm.Gravity.Error, t"scalac has no such flag", 114, 5, alert, true)
 
       test(m"a module which is not ready is built once, and again when what it needs is written"):
         import probates.cancelProbate

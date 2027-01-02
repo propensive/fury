@@ -197,6 +197,7 @@ object Builtins:
               t"bare-patterns"        -> output(t"-Zbare-patterns"),
               t"check-inlined-closures" -> output(t"-Zcheck-inlined-closures"),
               t"check-sam-closures"   -> output(t"-Zcheck-sam-closures"),
+              t"declared-cases"       -> output(t"-Zdeclared-cases"),
               t"deterministic"        -> output(t"-Zdeterministic"),
               t"diagnostic-givens"    -> output(t"-Zdiagnostic-givens"),
               t"distinct-unions"      -> output(t"-Zdistinct-unions"),
@@ -243,9 +244,9 @@ object Builtins:
 
     val behaviours: List[Text] =
       List
-        ( t"alias-captures", t"bare-any", t"bare-equality", t"deterministic",
-          t"diagnostic-givens", t"distinct-unions", t"explanation-givens", t"frozen-pure",
-          t"gatherable-patterns", t"gatherable-varargs", t"given-prefixes",
+        ( t"alias-captures", t"bare-any", t"bare-equality", t"declared-cases",
+          t"deterministic", t"diagnostic-givens", t"distinct-unions", t"explanation-givens",
+          t"frozen-pure", t"gatherable-patterns", t"gatherable-varargs", t"given-prefixes",
           t"inline-source-maps", t"opaque-mutability", t"pure-iarrays", t"retains-bounds",
           t"retains-skolems", t"scrutinee-binders", t"spreadable-varargs",
           t"unboxed-pure-types", t"union-captures" )
